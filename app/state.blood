@@ -23,7 +23,7 @@ pub struct State {
     commits: Vec<bloodline.core.Commit> = []
     /// The graph beside each commit, and the part of it still being worked out.
     lines: Vec<bloodline.core.GraphRow> = []
-    graph: bloodline.core.Graph = bloodline.core.Graph.new()
+    graph: bloodline.core.Graph = bloodline.core.Graph.new(MAX_LANES)
     rows: RowList = RowList {}
     /// The commits a search leaves, as places in `commits`.
     query: str = ""
@@ -44,6 +44,7 @@ pub struct State {
     picked: Option<bloodline.core.Commit> = .None
     files: Vec<bloodline.core.FileChange> = []
     files_ready: bool = false
+    files_failed: bool = false
     file_rows: RowList = RowList {}
 
     /// The number of the newest request of each kind. Answers with an older one are ignored.

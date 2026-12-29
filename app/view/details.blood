@@ -5,8 +5,7 @@ namespace bloodline
 priv const MAX_MESSAGE: u64 = 20_000
 
 pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
-    let title = if s.pick == .WorkingTree { "Pick a commit to see its files" } else if !s.files_ready { "Reading files" } else if s.files.len() == 1 { "1 file" } else { "${s.files.len()} files" }
-    v.row("title", ui.Box { h: .Fixed { pt: FILES_TITLE }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", title, .Fill, k.quiet) }
+    v.row("title", ui.Box { h: .Fixed { pt: FILES_TITLE }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
     let room = s.layout().files - 2.0 * CARD_PAD - 36.0
     let at = s.file_rows.shown()
     v.list("files", ui.Box { h: .Fill }, at) { mut v =>
@@ -20,6 +19,15 @@ pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+priv fn files_title(s: State) -> str {
+    if s.pick == .WorkingTree { return "Pick a commit to see its files" }
+    if s.files_failed { return "Couldn't read the files. Click again to retry" }
+    // A tag can stand for something else than a commit, which the history never shows.
+    if s.picked is .None { return if s.loading { "Still reading the history" } else { "This isn't a commit in the history" } }
+    if !s.files_ready { return "Reading files" }
+    if s.files.len() == 1 { "1 file" } else { "${s.files.len()} files" }
 }
 
 priv fn file_text(f: bloodline.core.FileChange) -> str {
@@ -46,7 +54,7 @@ pub fn draw_message(s: State, k: Look, mut v: ui.View<Msg>) {
     // The key holds the id, so another commit's message starts at the top.
     v.scroll("message-${c.id}", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
         let who = if c.author.is_empty() { "" } else { "${c.author} <${c.email}>" }
-        v.text_box("who", "${short(c.id)}  $who  ${ago(s.now, c.time)}", .Fill, .Hug, k.quiet)
+        v.text_box("who", "${short(c.id)}  ${visible(who)}  ${ago(s.now, c.time)}", .Fill, .Hug, k.quiet)
         let text = if c.message.len() > MAX_MESSAGE { "${std.sys.decode_utf8_lossy(std.bytes.of_str(c.message)[0..MAX_MESSAGE].to_vec())}…" } else { c.message.clone() }
         v.text_box("text", text, .Fill, .Hug, k.plain)
     }

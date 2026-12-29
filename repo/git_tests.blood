@@ -181,3 +181,33 @@ test "run_paths without paths touches nothing" { provide { std.sys.Host } {
     let _ = real(t).run_paths(t.root, ["add", "-A"], [])?
     assert t.git(["ls-files"])? == ""
 } }
+
+@timeout(ms: 9000)
+test "stop ends a read that is running, but not a change" { provide { std.sys.Host, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let g = shell(t)
+    let latest = std.sync.Atomic.new<u64>(1)
+    let before = std.sys.Clock.now()
+    scope {
+        let reading = fork { (try g.read(t.root, ["-c", "sleep 7.0417"])) is .Err(.Cancelled) }
+        let changing = fork { (try g.run(t.root, ["-c", "sleep 0.6; echo done"])) is .Ok(_) }
+        let following = fork { (try g.stream(t.root, ["-c", "sleep 7.0417"], Halt { latest, mine: 1 }, { _ => () })) is .Err(.Cancelled) }
+        std.sys.Clock.sleep(std.time.millis(200))
+        g.stop()
+        let read = std.tasks.Task.join(move reading)
+        let followed = std.tasks.Task.join(move following)
+        assert read is .Ok(true) && followed is .Ok(true)
+        assert std.sys.Clock.now() - before < 2_000_000_000
+        assert std.tasks.Task.join(move changing) is .Ok(true)
+    }
+} }
+
+@timeout(ms: 5000)
+test "read answers like run" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    assert shell(t).read(t.root, ["-c", BOTH_STREAMS])?.len() == 1_000_000
+    let got = try real(t).read(t.root, ["rev-parse", "nothing"])
+    assert got is .Err(.Git { output, code: 128, .. }) && output.contains("ambiguous argument")
+} }

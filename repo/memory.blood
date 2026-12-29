@@ -24,4 +24,5 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault } { script.stashes.clone() }
     fn head(place: Place) -> Option<str> fails { Fault } { script.head.clone() }
     fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault } { script.files.clone() }
+    fn stop() {}
 }

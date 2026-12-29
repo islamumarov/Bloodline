@@ -49,7 +49,7 @@ priv fn read(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Ans
     got
 }
 
-priv fn files_of(seq: u64) -> Ask { .Files { seq, place: some_place("/r"), id: "c$seq", parent: .None } }
+priv fn files_of(seq: u64) -> Ask { .Files { seq, place: some_place("/r"), id: "c$seq", parent: .None, untracked: .None } }
 
 test "read_lane skips a request replaced by a newer one of the same kind" { provide { Pipe } {
     let script = bloodline.repo.Script { files: [some_file("a")] }
@@ -59,7 +59,7 @@ test "read_lane skips a request replaced by a newer one of the same kind" { prov
 } }
 
 test "refs come with stashes and the commit that is checked out" { provide { Pipe } {
-    let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try" }
+    let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try", base: "b" }
     let script = bloodline.repo.Script { refs: [some_branch("main", "a")], stashes: [move stash], head: .Some("a") }
     let got = read(move script, [.Refs { seq: 4, place: some_place("/r") }])
     assert got.len() == 1 && got[0] is .Refs { seq: 4, refs, stashes, head } && refs[0].name == "main" && stashes[0].commit == "s" && head == .Some("a")
@@ -72,17 +72,67 @@ test "opening answers with the place or with the failure" { provide { Pipe } {
     assert bad.len() == 1 && bad[0] is .Failed { kind: .Open, .. }
 } }
 
+test "a stash's new files come after its changed ones" { provide { Pipe } {
+    let script = bloodline.repo.Script { files: [some_file("a")] }
+    let got = read(move script, [.Files { seq: 1, place: some_place("/r"), id: "s", parent: .Some("b"), untracked: .Some("u") }])
+    // The canned answer is the same for both, so each file is there twice.
+    assert got.len() == 1 && got[0] is .Files { files, .. } && files.len() == 2
+} }
+
 test "asking for a history makes it the newest before it is queued" {
-    let reads = std.sync.Channel.unbounded<Ask>()
-    let histories = std.sync.Channel.unbounded<Ask>()
-    let latest = std.sync.Atomic.new<u64>(1)
-    assert !hand_out([.History(.History { seq: 2, place: some_place("/r") })], reads, histories, latest)
-    assert latest.load(.Acquire) == 2
-    assert histories.try_recv() is .Ok(.History { seq: 2, .. })
-    // Other work has a lane of its own and leaves the running history alone.
-    assert !hand_out([.Read(.Open { path: "/x" })], reads, histories, latest)
-    assert latest.load(.Acquire) == 2 && reads.try_recv() is .Ok(.Open { .. })
-    assert hand_out([.Quit], reads, histories, latest)
-    std.sync.Channel.release(move reads)
-    std.sync.Channel.release(move histories)
+    let q = Queues.new()
+    assert !hand_out([.History(.History { seq: 2, place: some_place("/r") })], q)
+    assert q.latest.load(.Acquire) == 2
+    assert q.histories.try_recv() is .Ok(.History { seq: 2, .. })
+    // Other work has lanes of its own and leaves the running history alone.
+    assert !hand_out([.Read(.Open { path: "/x" })], q)
+    assert q.latest.load(.Acquire) == 2 && q.reads.try_recv() is .Ok(.Open { .. })
+    assert hand_out([.Quit], q)
+    q.release()
+}
+
+test "files don't wait for branches, which can take long to count" {
+    let q = Queues.new()
+    let _ = hand_out([.Read(.Refs { seq: 1, place: some_place("/r") }), .Read(files_of(1))], q)
+    assert q.files.try_recv() is .Ok(.Files { .. }) && q.reads.try_recv() is .Ok(.Refs { .. }) && q.reads.try_recv() is .Err(_)
+    q.release()
+}
+
+test "answers that take long are spread over several turns, and none is lost" { provide { std.sys.Host, Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    let s = State.new()
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    for i in 0..5 { post(out, wake.write, .History { seq: 1, part: [some_commit("c$i")] }) }
+    // Without any time to spend, a turn still takes one, and asks for another turn.
+    for i in 1..6 {
+        assert !take_answers(mut s, wake, out, q, 0)
+        assert s.commits.len() == i
+        if i < 5 { assert waiting(wake) }
+    }
+    std.sync.Channel.release(move out)
+    q.release()
+} }
+
+test "answers that are quick are all taken in one turn" { provide { std.sys.Host, Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    let s = State.new()
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    for i in 0..5 { post(out, wake.write, .History { seq: 1, part: [some_commit("c$i")] }) }
+    let _ = take_answers(mut s, wake, out, q, 1_000_000_000)
+    assert s.commits.len() == 5 && !waiting(wake)
+    std.sync.Channel.release(move out)
+    q.release()
+} }
+
+/// Whether the window would be woken again.
+priv fn waiting(wake: Wake) -> bool needs { Pipe } {
+    // Reading an empty pipe would wait for ever, so there is always one byte to find.
+    let _ = Pipe.write(wake.write, [1u8]) ?? 0
+    let more = wake.clear() > 1
+    if more { let _ = Pipe.write(wake.write, [1u8]) ?? 0 }
+    more
 }

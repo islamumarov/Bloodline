@@ -8,7 +8,7 @@ priv fn ends(lines: Vec<GraphLine>) -> Vec<(u32, u32)> {
 }
 
 test "branch and merge" {
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let m = g.push("M", ["A", "B"])
     assert m.node == 0 && ends(m.bottom) == [(0, 0), (0, 1)] && m.top.len() == 0 && m.width == 2
     let b = g.push("B", ["C"])
@@ -20,7 +20,7 @@ test "branch and merge" {
 }
 
 test "straight line stays in lane 0 and keeps its colour" {
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let first = g.push("3", ["2"])
     let second = g.push("2", ["1"])
     let last = g.push("1", [])
@@ -31,7 +31,7 @@ test "straight line stays in lane 0 and keeps its colour" {
 }
 
 test "two unrelated roots" {
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let _ = g.push("a2", ["a1"])
     let b = g.push("b1", [])
     assert b.node == 1 && ends(b.top) == [(0, 0)] && ends(b.bottom) == [(0, 0)]
@@ -41,14 +41,14 @@ test "two unrelated roots" {
 }
 
 test "three-parent merge" {
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let m = g.push("M", ["A", "B", "C"])
     assert m.node == 0 && ends(m.bottom) == [(0, 0), (0, 1), (0, 2)] && m.width == 3
     assert m.bottom[0].color != m.bottom[1].color && m.bottom[1].color != m.bottom[2].color
 }
 
 test "a merge joins a lane that already waits for its parent" {
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let _ = g.push("X", ["B"])
     // Lane 0 waits for B. M sits in lane 1 and points into lane 0, which also goes on by itself.
     let m = g.push("M", ["A", "B"])
@@ -56,7 +56,7 @@ test "a merge joins a lane that already waits for its parent" {
 }
 
 test "a freed lane is used again" {
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let _ = g.push("M", ["A", "B", "C"])
     let _ = g.push("B", [])
     let tip = g.push("T", ["C"])
@@ -91,7 +91,7 @@ priv fn random_history(seed: u64, n: u64) -> Vec<Vec<u64>> {
 
 test "every line leads from a commit to its parent" (seed: u64) {
     let history = random_history(seed, 120)
-    let g = Graph.new()
+    let g = Graph.new(1000)
     let rows: Vec<GraphRow> = []
     for i in 0..history.len() {
         let parents: Vec<str> = []
@@ -142,4 +142,22 @@ priv fn joints(lines: Vec<GraphLine>, upper: bool) -> Vec<(u32, u8)> {
     }
     out.sort()
     out
+}
+
+test "columns past the last one are shared, and stored only once" {
+    // 100 branches from one commit, then a merge of 100, then the 100 again.
+    let g = Graph.new(6)
+    let rows: Vec<GraphRow> = []
+    let many: Vec<str> = []
+    for i in 0..100 { many.push("m$i") }
+    for i in 0..100 { rows.push(g.push("t$i", ["base"])) }
+    rows.push(g.push("base", many))
+    for i in 0..100 { rows.push(g.push("m$i", [])) }
+    for row in rows {
+        assert row.node < 6 && row.width <= 6 && row.top.len() <= 11 && row.bottom.len() <= 11
+        for l in row.top { assert l.from < 6 && l.to < 6 }
+        for l in row.bottom { assert l.from < 6 && l.to < 6 }
+    }
+    // What is left out must not cut a line that is drawn.
+    assert ends(rows[99].bottom) == ends(rows[98].bottom) && ends(rows[100].top) == [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)]
 }

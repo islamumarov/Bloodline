@@ -54,6 +54,18 @@ Found in the review of Tasks 1 to 4. None can lose work.
 - Task 6: a failed open must not clear `loading` while another repository's history is still arriving.
 - Task 18: opening a folder that doesn't exist says "git: No such file or directory". Name the folder instead.
 - Task 20: if no window can be opened, say so and exit. Today the loop would wait on the empty wake pipe.
+- Task 13: Git before 2.45 may follow only one level of a tag on another tag (not reproduced). Check with the oldest Git the app accepts.
+- Task 19: mark what is picked in the sidebar. Set a smallest window size: at 400 pt wide the subjects vanish.
+- Task 19: write out characters that change direction in the message panel too, as names and subjects do.
+- Task 20: in a clone without file contents (`--filter=blob:none`) and without network, a commit with an edited rename shows Git's error instead of its files. Trying again without `-M` would work.
+
+Interfaces that changed after the review of Tasks 5 and 6:
+
+- `Git.read` is for commands that change nothing and `Git.run` for the ones that do. `Repo.stop()` ends every read when the window closes and lets a running change finish, so Task 12 and later must use `Git.run`, `run_input` or `run_paths` for changes.
+- `Queues` holds the channels of all lanes. `hand_out(work, queues)` picks the lane. Files have a lane of their own.
+- `Graph.new(columns)` limits how many columns a row describes.
+- `Stash` has `base` and `untracked`. New files in a stash are in the commit `untracked`.
+- `take_answers` stops after 4 ms and goes on in the next turn.
 
 ## Files
 

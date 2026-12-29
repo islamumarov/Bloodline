@@ -3,21 +3,37 @@ namespace bloodline
 priv const DOT: f32 = 4.0
 /// More labels than this on one commit are only counted.
 priv const MAX_LABELS: u64 = 3
+priv const LONGEST_LABEL: f32 = 220.0
+/// With less room than this, a label is counted instead of drawn.
+priv const LEAST_LABEL: f32 = 60.0
+/// The space inside a label on both sides together, and between two things in a row.
+priv const LABEL_PAD: f32 = 12.0
+priv const ROW_GAP: f32 = 8.0
+/// Room for "+12".
+priv const MORE: f32 = 30.0
+priv const AUTHOR: f32 = 130.0
+priv const AGE: f32 = 64.0
 
 pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
     let chips = Chips.new(k, mut v)
     let at = s.rows.shown()
+    let l = s.layout()
+    // What labels and subject share, but for the graph.
+    let shared = l.files + GAP + l.message - 2.0 * CARD_PAD - 16.0 - AUTHOR - AGE - 3.0 * ROW_GAP
     v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
         for row in at.first..at.end {
             let .Some(i) = s.commit_at(row) else { continue }
             let c = s.commits[i]
             let picked = s.pick is .Commit { id } && id == c.id
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }, style: if picked { k.picked } else { k.row } }) { mut v =>
-                draw_graph(s.lines[i], !s.query.is_empty(), mut v)
-                draw_labels(s, k, chips, c.id, mut v)
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }, style: if picked { k.picked } else { k.row } }) { mut v =>
+                let alone = !s.query.is_empty()
+                let left = shared - if alone { LANE } else { graph_width(s.lines[i]) }
+                draw_graph(s.lines[i], alone, mut v)
+                // The subject keeps half of it, or a few words where there is plenty.
+                draw_labels(s, k, chips, c.id, std.num.max(left * 0.5, left - 320.0), mut v)
                 k.one_line(mut v, "subject", c.subject, .Fill, k.plain)
-                k.one_line(mut v, "author", c.author, .Fixed { pt: 130.0 }, k.quiet)
-                k.one_line(mut v, "time", ago(s.now, c.time), .Fixed { pt: 64.0 }, k.quiet)
+                k.one_line(mut v, "author", c.author, .Fixed { pt: AUTHOR }, k.quiet)
+                k.one_line(mut v, "time", ago(s.now, c.time), .Fixed { pt: AGE }, k.quiet)
             }
             v.on_click(.Row { part: .History, row })
         }
@@ -31,7 +47,8 @@ priv fn draw_graph(g: bloodline.core.GraphRow, alone: bool, mut v: ui.View<Msg>)
     v.canvas_static("graph", ui.Size { w: if alone { LANE } else { graph_width(g) }, h: ROW_HEIGHT }) { mut c => paint_graph(g, alone, mut c) }
 }
 
-/// A canvas takes 256 strokes at most. With the lanes limited, a row stays well below that.
+/// A canvas takes 256 strokes at most. With at most `MAX_LANES` columns and two strokes for a
+/// curve, a row stays below that.
 pub fn paint_graph(g: bloodline.core.GraphRow, alone: bool, mut c: ui.canvas.Ctx) {
     let middle = ROW_HEIGHT / 2.0
     if !alone {
@@ -47,14 +64,15 @@ priv fn lane_x(lane: u32) -> f32 { (std.num.min(lane, MAX_LANES - 1).to_f32() + 
 
 /// One line across half a row. It leaves and arrives upright, so rows join without a corner.
 priv fn half(mut c: ui.canvas.Ctx, l: bloodline.core.GraphLine, y0: f32, y1: f32) {
-    // Everything past the last column would lie on top of each other.
-    if l.from >= MAX_LANES && l.to >= MAX_LANES { return }
     let a = ui.canvas.Pt.new(lane_x(l.from), y0)
     let b = ui.canvas.Pt.new(lane_x(l.to), y1)
     let st = ui.canvas.StrokeStyle { width: 2.0, ink: lane_color(l.color) }
     if l.from == l.to { c.line(a, b, st); return }
-    let bend = (y0 + y1) / 2.0
-    c.cubic_bezier(a, ui.canvas.Pt.new(a.x, bend), ui.canvas.Pt.new(b.x, bend), b, st)
+    // An S made of two arcs that meet halfway.
+    let half = ui.canvas.Pt.new((a.x + b.x) / 2.0, (y0 + y1) / 2.0)
+    let quarter = (y1 - y0) / 4.0
+    c.quad_bezier(a, ui.canvas.Pt.new(a.x, half.y - quarter), half, st)
+    c.quad_bezier(half, ui.canvas.Pt.new(b.x, half.y + quarter), b, st)
 }
 
 @derive(Copy)
@@ -79,17 +97,48 @@ priv fn chip(mut v: ui.View<Msg>, ground: ui.Color, edge: ui.Color, ink: ui.Colo
     }
 }
 
-priv fn draw_chip(mut v: ui.View<Msg>, n: u64, name: str, c: Chip) {
-    v.row_at("label", n, ui.Box { w: .Hug, h: .Fixed { pt: 17.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: c.box }) { mut v => v.text("name", ui.tokens.fit(name, 32, .Middle), c.text) }
+/// `width` is all the room the label has.
+priv fn draw_chip(mut v: ui.View<Msg>, n: u64, name: str, width: f32, c: Chip) {
+    let text = shorten(name, v.measure_text(name, ui.Font.sized(11.0, 0)), width - LABEL_PAD)
+    v.row_at("label", n, ui.Box { w: .Hug, h: .Fixed { pt: 17.0 }, align: .Center, pad: ui.Insets.xy(LABEL_PAD / 2.0, 0.0), style: c.box }) { mut v => v.text("name", text, c.text) }
 }
 
-/// The branches and tags on a commit.
-priv fn draw_labels(s: State, k: Look, chips: Chips, id: str, mut v: ui.View<Msg>) {
-    if is_detached(s) && s.head is .Some(h) && h == id { draw_chip(mut v, MAX_LABELS, "HEAD", chips.current) }
-    let .Some(on) = s.labels.get_view_str(id) else { return }
-    for n in 0..std.num.min(on.len(), MAX_LABELS) {
-        let r = s.refs[on[n]]
-        draw_chip(mut v, n, r.name, if r.current { chips.current } else { match r.kind { .Branch => chips.branch, .Remote => chips.remote, .Tag => chips.tag } })
+/// How wide each label may be, for those that are drawn. The first one always is.
+pub fn fit_labels(widths: Vec<f32>, room: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let left = room
+    for n in 0..std.num.min(widths.len(), MAX_LABELS) {
+        let wanted = std.num.min(widths[n], LONGEST_LABEL)
+        let least = std.num.min(wanted, LEAST_LABEL)
+        // The ones that don't fit are counted, which takes room too.
+        let free = if n + 1 < widths.len() { left - MORE } else { left }
+        if n > 0 && free < least { break }
+        let got = std.num.max(std.num.min(wanted, free), least)
+        out.push(got)
+        left -= got + ROW_GAP
     }
-    if on.len() > MAX_LABELS { v.text("more", "+${on.len() - MAX_LABELS}", k.quiet) }
+    out
+}
+
+/// The branches and tags on a commit, in `room` or less.
+priv fn draw_labels(s: State, k: Look, chips: Chips, id: str, room: f32, mut v: ui.View<Msg>) {
+    let left = room
+    if is_detached(s) && s.head is .Some(h) && h == id {
+        draw_chip(mut v, MAX_LABELS, "HEAD", LEAST_LABEL, chips.current)
+        left -= LEAST_LABEL
+    }
+    let .Some(on) = s.labels.get_view_str(id) else { return }
+    let names: Vec<str> = []
+    let widths: Vec<f32> = []
+    // One more than can be drawn tells whether some are left over.
+    for n in 0..std.num.min(on.len(), MAX_LABELS + 1) {
+        names.push(visible(s.refs[on[n]].name))
+        widths.push(v.measure_text(names[n], ui.Font.sized(11.0, 0)) + LABEL_PAD)
+    }
+    let fitting = fit_labels(widths, left)
+    for n in 0..fitting.len() {
+        let r = s.refs[on[n]]
+        draw_chip(mut v, n, names[n], fitting[n], if r.current { chips.current } else { match r.kind { .Branch => chips.branch, .Remote => chips.remote, .Tag => chips.tag } })
+    }
+    if on.len() > fitting.len() { v.text("more", "+${on.len() - fitting.len()}", k.quiet) }
 }

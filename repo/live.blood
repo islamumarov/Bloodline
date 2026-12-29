@@ -10,11 +10,11 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         read_history(git, place, halt, on_part)?
     }
     fn refs(place: Place) -> Vec<bloodline.core.Ref> fails { Fault } {
-        let out = git.run(place.root, ["for-each-ref", "--format=${bloodline.core.REF_FORMAT}", "refs/heads", "refs/remotes", "refs/tags"])?
+        let out = git.read(place.root, ["for-each-ref", "--format=${bloodline.core.REF_FORMAT}", "refs/heads", "refs/remotes", "refs/tags"])?
         bloodline.core.parse_refs(out) catch { _ => fail unreadable("branches") }
     }
     fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault } {
-        let out = git.run(place.root, ["stash", "list", "-z", "--no-show-signature", "--encoding=UTF-8", "--format=${bloodline.core.STASH_FORMAT}"])?
+        let out = git.read(place.root, ["stash", "list", "-z", "--no-show-signature", "--encoding=UTF-8", "--format=${bloodline.core.STASH_FORMAT}"])?
         bloodline.core.parse_stashes(out) catch { _ => fail unreadable("stashes") }
     }
     fn head(place: Place) -> Option<str> fails { Fault } { read_head(git, place)? }
@@ -26,15 +26,18 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
             .None => { args.push("--root"); args.push("--no-commit-id") }
         }
         args.push(id.clone())
-        bloodline.core.parse_diff_tree(git.run(place.root, args)?) catch { _ => fail unreadable("a list of files") }
+        // On its own line, so `catch` can't swallow what Git says went wrong.
+        let out = git.read(place.root, args)?
+        bloodline.core.parse_diff_tree(out) catch { _ => fail unreadable("a list of files") }
     }
+    fn stop() { git.stop() }
 }
 
 // A layer's `let` takes a call but not a struct literal.
 priv fn new_git(move program: str, move env: Vec<str>) -> Git { Git { program, env } }
 
 priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) needs { std.sys.Process } fails { Fault } {
-    let refs = g.run(place.root, ["for-each-ref", "--count=1", "refs/heads", "refs/tags", "refs/remotes"])?
+    let refs = g.read(place.root, ["for-each-ref", "--count=1", "refs/heads", "refs/tags", "refs/remotes"])?
     let head = read_head(g, place)? is .Some(_)
     if refs.len() == 0 && !head { return }
     let args: Vec<str> = ["log", "--branches", "--tags", "--remotes"]
@@ -57,7 +60,7 @@ priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodl
 priv fn unreadable(what: str) -> Fault { .Io { message: "Git wrote $what this app can't read" } }
 
 priv fn read_head(g: Git, place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } {
-    match try g.run(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
+    match try g.read(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
         .Ok(id) => .Some(std.sys.decode_utf8_lossy(id).trim().clone())
         .Err(.Git { code: 1, .. }) => .None
         .Err(e) => fail e

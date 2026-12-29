@@ -9,7 +9,7 @@ priv const COLORS: u64 = 8
 pub struct GraphLine { from: u32, to: u32, color: u8 }
 
 /// `top` lines run from the row's upper edge to its middle, `bottom` lines from the middle down.
-/// `width` is how many lanes the row takes up.
+/// `width` is how many columns the row takes up. Lanes that don't fit share the last one.
 pub struct GraphRow { node: u32, color: u8, top: Vec<GraphLine>, bottom: Vec<GraphLine>, width: u32 }
 
 /// `waits_for` is the id of the next commit in this lane, or empty when the lane is free.
@@ -19,9 +19,12 @@ pub struct Graph {
     priv lanes: Vec<Lane> = []
     /// How many times a lane has become busy. Picks the next colour.
     priv started: u64 = 0
+    priv last: u32
 }
 
-pub fn Graph.new() -> Graph { Graph {} }
+/// Rows never get wider than `columns`. With hundreds of branches they would hold hundreds of
+/// lines each, which nobody could tell apart.
+pub fn Graph.new(columns: u32) -> Graph { Graph { last: std.num.max(columns, 1) - 1 } }
 
 /// Places the next commit. Commits must come before their parents, as Git lists them.
 pub fn Graph.push(mut g: Graph, id: str, parents: Vec<str>) -> GraphRow {
@@ -34,8 +37,8 @@ pub fn Graph.push(mut g: Graph, id: str, parents: Vec<str>) -> GraphRow {
         if g.lanes[i].waits_for.is_empty() { continue }
         let ends_here = g.lanes[i].waits_for == id
         // A branch tip has nothing above it.
-        if i != node || known is .Some(_) { top.push(line(i, if ends_here { node } else { i }, g.lanes[i].color)) }
-        if ends_here { g.lanes[i].waits_for = "" } else { bottom.push(line(i, i, g.lanes[i].color)) }
+        if i != node || known is .Some(_) { g.add(mut top, i, if ends_here { node } else { i }, g.lanes[i].color) }
+        if ends_here { g.lanes[i].waits_for = "" } else { g.add(mut bottom, i, i, g.lanes[i].color) }
     }
     for k in 0..parents.len() {
         let lane = node
@@ -45,18 +48,28 @@ pub fn Graph.push(mut g: Graph, id: str, parents: Vec<str>) -> GraphRow {
         } else {
             lane = g.waiting(parents[k]) ?? g.start(parents[k])
         }
-        bottom.push(line(node, lane, g.lanes[lane].color))
+        g.add(mut bottom, node, lane, g.lanes[lane].color)
     }
     let busy = g.lanes.len()
     while busy > 0 && g.lanes[busy - 1].waits_for.is_empty() { busy -= 1 }
     g.lanes.truncate(busy)
-    let width = node.to_u32() + 1
+    let column = g.column(node)
+    let width = column + 1
     for l in top { width = std.num.max(width, l.from + 1) }
     for l in bottom { width = std.num.max(width, l.to + 1) }
-    GraphRow { node: node.to_u32(), color, top, bottom, width }
+    GraphRow { node: column, color, top, bottom, width }
 }
 
-priv fn line(from: u64, to: u64, color: u8) -> GraphLine { GraphLine { from: from.to_u32(), to: to.to_u32(), color } }
+priv fn Graph.column(g: Graph, lane: u64) -> u32 { std.num.min(lane.to_u32(), g.last) }
+
+/// Adds a line, unless lanes sharing the last column already gave the same one.
+priv fn Graph.add(g: Graph, mut lines: Vec<GraphLine>, from: u64, to: u64, color: u8) {
+    let l = GraphLine { from: g.column(from), to: g.column(to), color }
+    if l.from == g.last || l.to == g.last {
+        for other in lines { if other.from == l.from && other.to == l.to { return } }
+    }
+    lines.push(l)
+}
 
 /// The leftmost lane waiting for `id`.
 priv fn Graph.waiting(g: Graph, id: str) -> Option<u64> {

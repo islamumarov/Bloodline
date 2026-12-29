@@ -37,8 +37,10 @@ test "refs with missing fields fail, and none at all is fine" {
 }
 
 test "stashes keep name, time and message" {
-    let s = parse_stashes(std.bytes.of_str("stash@{0}\u{1f}$ID_ONE\u{1f}1700000000\u{1f}On main: try\nthis\u{0}stash@{1}\u{1f}$ID_TWO\u{1f}5\u{1f}WIP on main: 1111111 one\u{0}"))?
+    let s = parse_stashes(std.bytes.of_str("stash@{0}\u{1f}$ID_ONE\u{1f}p1 p2 p3\u{1f}1700000000\u{1f}On main: try\nthis\u{0}stash@{1}\u{1f}$ID_TWO\u{1f}p1 p2\u{1f}5\u{1f}WIP on main: 1111111 one\u{0}"))?
     assert s.len() == 2 && s[0].name == "stash@{0}" && s[0].commit == ID_ONE && s[0].time == 1700000000 && s[0].message == "On main: try\nthis"
     assert s[1].name == "stash@{1}" && s[1].message == "WIP on main: 1111111 one"
+    // Untracked files are in a third parent, if there were any.
+    assert s[0].base == "p1" && s[0].untracked == .Some("p3") && s[1].base == "p1" && s[1].untracked is .None
     assert parse_stashes([])?.len() == 0
 }

@@ -3,8 +3,8 @@ namespace bloodline.core
 
 /// Seven fields split by 0x1f, one ref per line. A ref name can't hold either.
 pub const REF_FORMAT: str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(symref)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)"
-/// Four fields split by 0x1f. The message comes last because it may hold any text.
-pub const STASH_FORMAT: str = "%gd%x1f%H%x1f%at%x1f%gs"
+/// Five fields split by 0x1f. The message comes last because it may hold any text.
+pub const STASH_FORMAT: str = "%gd%x1f%H%x1f%P%x1f%at%x1f%gs"
 
 @derive(Copy, Eq, Show)
 pub enum RefKind { Branch, Remote, Tag }
@@ -24,7 +24,8 @@ pub struct Ref {
 }
 
 /// `name` is "stash@{0}" and so on. The numbers shift when a stash is dropped, `commit` doesn't.
-pub struct Stash { name: str, commit: str, time: i64, message: str }
+/// `base` is the commit it was made on. New files are in a commit of their own, `untracked`.
+pub struct Stash { name: str, commit: str, base: str, untracked: Option<str> = .None, time: i64, message: str }
 
 pub fn parse_refs(bytes: [u8]) -> Vec<Ref> fails { std.Malformed } {
     let out: Vec<Ref> = []
@@ -60,8 +61,12 @@ pub fn parse_stashes(bytes: [u8]) -> Vec<Stash> fails { std.Malformed } {
     let start: u64 = 0
     while start < bytes.len {
         let end = std.bytes.find_byte(bytes, start, bytes.len, RECORD_END)
-        let (f, rest) = split_fields(bytes[start..end], 3)?
-        out.push(Stash { name: f[0].clone(), commit: f[1].clone(), time: std.num.parse_i64(f[2]) ?? 0, message: rest })
+        let (f, rest) = split_fields(bytes[start..end], 4)?
+        // The base, the index, and the new files if they were stashed too.
+        let parents = std.text.split(f[2], " ")
+        let s = Stash { name: f[0].clone(), commit: f[1].clone(), base: parents[0].clone(), time: std.num.parse_i64(f[3]) ?? 0, message: rest }
+        if parents.len() > 2 { s.untracked = .Some(parents[2].clone()) }
+        out.push(move s)
         start = end + 1
     }
     out

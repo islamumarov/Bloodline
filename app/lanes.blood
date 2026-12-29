@@ -6,8 +6,9 @@ pub enum Ask {
     Open { path: str }
     History { seq: u64, place: bloodline.repo.Place }
     Refs { seq: u64, place: bloodline.repo.Place }
-    /// `parent` is what the commit is compared with, or none for the first one.
-    Files { seq: u64, place: bloodline.repo.Place, id: str, parent: Option<str> }
+    /// `parent` is what the commit is compared with, or none for the first one. The files that a
+    /// stash took in as new are in a commit of their own, `untracked`.
+    Files { seq: u64, place: bloodline.repo.Place, id: str, parent: Option<str>, untracked: Option<str> }
 }
 
 @derive(Copy, Eq, Show)
@@ -74,7 +75,7 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32) needs { blood
             .Ok(refs) => post(out, wake, move refs)
             .Err(fault) => post(out, wake, .Failed { seq, kind: .Refs, fault })
         }
-        .Files { seq, place, id, parent } => match try bloodline.repo.Repo.commit_files(place, id, parent) {
+        .Files { seq, place, id, parent, untracked } => match try read_files(place, id, parent, untracked) {
             .Ok(files) => post(out, wake, .Files { seq, files })
             .Err(fault) => post(out, wake, .Failed { seq, kind: .Files, fault })
         }
@@ -83,24 +84,77 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32) needs { blood
     }
 }
 
+priv fn read_files(place: bloodline.repo.Place, id: str, parent: Option<str>, untracked: Option<str>) -> Vec<bloodline.core.FileChange> needs { bloodline.repo.Repo } fails { bloodline.repo.Fault } {
+    let files = bloodline.repo.Repo.commit_files(place, id, parent)?
+    if untracked is .Some(more) { files.append_move(bloodline.repo.Repo.commit_files(place, more, .None)?) }
+    files
+}
+
 priv fn read_refs(seq: u64, place: bloodline.repo.Place) -> Answer needs { bloodline.repo.Repo } fails { bloodline.repo.Fault } {
     let refs = bloodline.repo.Repo.refs(place)?
     let stashes = bloodline.repo.Repo.stashes(place)?
     .Refs { seq, refs, stashes, head: bloodline.repo.Repo.head(place)? }
 }
 
-/// Gives work to the lanes. `latest` is the number of the history wanted now. True means quit.
-pub fn hand_out(move work: Vec<Do>, reads: std.sync.Channel<Ask>, histories: std.sync.Channel<Ask>, latest: std.sync.Atomic<u64>) -> bool {
+/// Where work waits, one queue for each lane.
+pub struct Queues {
+    reads: std.sync.Channel<Ask>
+    files: std.sync.Channel<Ask>
+    histories: std.sync.Channel<Ask>
+    /// The number of the history wanted now.
+    latest: std.sync.Atomic<u64>
+}
+
+pub fn Queues.new() -> Queues {
+    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), latest: std.sync.Atomic.new<u64>(0) }
+}
+
+/// Lets each lane end once its queue is empty.
+pub fn Queues.close(q: Queues) {
+    // Stops a history still being read.
+    q.latest.store(std.u64.MAX, .Release)
+    q.reads.close()
+    q.files.close()
+    q.histories.close()
+}
+
+pub fn Queues.release(move q: Queues) {
+    let Queues { reads, files, histories, .. } = move q
+    std.sync.Channel.release(move reads)
+    std.sync.Channel.release(move files)
+    std.sync.Channel.release(move histories)
+}
+
+/// Gives work to the lanes. True means quit.
+pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
     let quit = false
     for w in move work {
         match move w {
-            .Read(ask) => { let _ = reads.send(move ask) }
+            // Counting how far branches are ahead can take seconds. Files don't wait for that.
+            .Read(ask) => { let _ = if ask is .Files { .. } { q.files.send(move ask) } else { q.reads.send(move ask) } }
             .History(ask) => {
                 // Set before sending, so a history still running stops and makes way.
-                if ask is .History { seq, .. } { latest.store(seq, .Release) }
-                let _ = histories.send(move ask)
+                if ask is .History { seq, .. } { q.latest.store(seq, .Release) }
+                let _ = q.histories.send(move ask)
             }
             .Quit => quit = true
+        }
+    }
+    quit
+}
+
+/// Takes the answers that wait. True means quit. A long history can arrive faster than it is laid
+/// out, so after `budget_ns` the rest is left for the next turn and the window stays quick.
+pub fn take_answers(mut s: State, wake: Wake, out: std.sync.Channel<Answer>, q: Queues, budget_ns: u64) -> bool needs { Pipe, std.sys.Clock } {
+    let _ = wake.clear()
+    let quit = false
+    let before = std.sys.Clock.now()
+    while out.try_recv() is .Ok(a) {
+        if hand_out(apply(mut s, move a), q) { quit = true }
+        if std.sys.Clock.now() - before >= budget_ns {
+            // The bytes for the rest may be gone already.
+            let _ = Pipe.write(wake.write, [1u8]) ?? 0
+            break
         }
     }
     quit

@@ -1,0 +1,246 @@
+/// What ends up on screen: the words, where they are, and the graph beside them.
+namespace bloodline
+
+/// A piece of text in the window. `room` is how much of its width the parts around it leave.
+priv struct Seen { text: str, x: f32, y: f32, h: f32, room: f32 }
+
+priv fn seen(w: ui.Scene<Msg>) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() {
+        if d.text_len[i] == 0 { continue }
+        let at = d.text_at[i].to_u64()
+        let r = w.slab.shown.presented[i]
+        let c = w.slab.shown.clip[i]
+        let end = std.num.min(r.x + r.w, c.x + c.w)
+        out.push(Seen { text: std.sys.decode_utf8_lossy(d.bytes[at..at + d.text_len[i].to_u64()].to_vec()), x: r.x, y: r.y + r.h / 2.0, h: r.h, room: end - r.x })
+    }
+    out
+}
+
+/// The only place where the window says exactly `text`.
+priv fn only(w: ui.Scene<Msg>, text: str) -> Seen fails { std.NotFound } {
+    let all: Vec<Seen> = []
+    for t in move seen(w) { if t.text == text { all.push(t.clone()) } }
+    if all.len() != 1 { fail std.NotFound {} }
+    all[0].clone()
+}
+
+priv fn says(w: ui.Scene<Msg>, text: str) -> bool {
+    for t in seen(w) { if t.text.contains(text) { return true } }
+    false
+}
+
+/// The middle of a row of the history.
+priv fn row_y(row: u64) -> f32 { HEADER_HEIGHT + CARD_PAD + ROW_HEIGHT * (row.to_f32() + 0.5) }
+
+priv fn near(a: f32, b: f32) -> bool { a - b < 2.0 && b - a < 2.0 }
+
+/// How many graphs are drawn, one for each row.
+priv fn graphs(w: ui.Scene<Msg>) -> u64 {
+    let n: u64 = 0
+    for c in w.slab.v.decl.canvases { if c.to > c.from { n += 1 } }
+    n
+}
+
+test "a row shows its graph, subject, author and age, in that order" {
+    let s = filled()
+    s.commits[1].author = "Bob"
+    // The others are a day old.
+    s.now = 100_000
+    s.commits[1].time = s.now - 7200
+    let w = scene(s)
+    let subject = only(w, "subject of b")?
+    let author = only(w, "Bob")?
+    let age = only(w, "2h ago")?
+    assert near(subject.y, row_y(1)) && near(author.y, row_y(1)) && near(age.y, row_y(1))
+    assert subject.x < author.x && author.x < age.x && graphs(w) == 3
+}
+
+test "labels stand before the subject of their commit" {
+    let w = scene(filled())
+    let subject = only(w, "subject of a")?
+    let label: Option<Seen> = .None
+    for t in seen(w) { if t.text == "old" && near(t.y, row_y(2)) { label = .Some(t.clone()) } }
+    assert label is .Some(l) && l.x < subject.x && l.x > s_side()
+}
+
+/// Where the history begins.
+priv fn s_side() -> f32 { filled().layout().sidebar + GAP }
+
+test "a detached HEAD is marked on its commit and can be clicked" {
+    let s = filled()
+    s.refs[0].current = false
+    let _ = apply(mut s, .Refs { seq: 1, refs: s.refs.clone(), stashes: [], head: .Some("b") })
+    let w = scene(s)
+    assert near(only(w, "HEAD")?.y, row_y(1)) && says(w, "HEAD detached at b")
+    let _ = update(mut s, .Row { part: .Sidebar, row: 1 })
+    assert s.pick == .Commit { id: "b" }
+}
+
+test "the sidebar marks the current branch and counts each group" {
+    let w = scene(filled())
+    let main = only(w, "●")?
+    assert near(main.y, HEADER_HEIGHT + CARD_PAD + ROW_HEIGHT * 1.5) && says(w, "BRANCHES") && says(w, "STASHES") && says(w, "On main: try")
+}
+
+test "the lower half shows the files and the message" {
+    let s = filled()
+    s.commits[1].message = "subject of b\n\nWhy it was done."
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    assert says(scene(s), "Reading files")
+    let _ = apply(mut s, .Files { seq: 2, files: [some_file("src/a"), some_file("c")] })
+    let w = scene(s)
+    assert says(w, "2 files") && says(w, "src/a") && says(w, "Why it was done.") && says(w, "ann@example.com")
+}
+
+test "a message far too long is cut" {
+    let s = filled()
+    let words = "word "
+    for _ in 0..14 { words = "$words$words" }
+    s.commits[1].message = words
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    for t in seen(scene(s)) { assert t.text.len() < 21_000 }
+}
+
+test "a failure is written across the window" {
+    let s = filled()
+    let _ = apply(mut s, .Failed { seq: 1, kind: .Refs, fault: .Git { command: "git for-each-ref", output: "fatal: broken", code: 128 } })
+    let w = scene(s)
+    assert says(w, "git for-each-ref") && says(w, "fatal: broken")
+}
+
+test "failures of requests nobody waits for are ignored" {
+    let s = filled()
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    let _ = apply(mut s, .Failed { seq: 1, kind: .Refs, fault: .Io { message: "old" } })
+    let _ = apply(mut s, .Failed { seq: 1, kind: .History, fault: .Io { message: "old" } })
+    assert s.failure is .None && s.loading
+}
+
+test "typing in the search field filters the list" {
+    let s = filled()
+    let w = scene(s)
+    mouse(mut w, mut s, .Down { x: 900.0, y: HEADER_HEIGHT / 2.0 })
+    mouse(mut w, mut s, .Up { x: 900.0, y: HEADER_HEIGHT / 2.0 })
+    mouse(mut w, mut s, .Commit { text: "of b" })
+    assert s.query == "of b" && s.rows.count == 1 && says(w, "1 of 3 commits") && !says(w, "subject of a")
+}
+
+/// 500 commits in a line, with a branch on the last one.
+priv fn tall() -> State {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("deep", "c400")], stashes: [], head: .None })
+    s
+}
+
+priv fn line_of(n: u64) -> Vec<bloodline.core.Commit> {
+    let part: Vec<bloodline.core.Commit> = []
+    for i in 0..n { part.push(child("c$i", "c${i + 1}")) }
+    part
+}
+
+/// Whether the list of commits shows `text`. The message below may say the same.
+priv fn lists(s: State, text: str) -> bool {
+    for t in seen(scene(s)) { if t.text == text && t.y < HEADER_HEIGHT + s.layout().history { return true } }
+    false
+}
+
+test "picking a branch scrolls to its commit, also when that comes later" {
+    let s = tall()
+    let _ = apply(mut s, .History { seq: 1, part: line_of(500) })
+    let _ = update(mut s, .Row { part: .Sidebar, row: 1 })
+    assert lists(s, "subject of c400") && !lists(s, "subject of c0")
+    let late = tall()
+    let _ = update(mut late, .Row { part: .Sidebar, row: 1 })
+    let _ = apply(mut late, .History { seq: 1, part: line_of(500) })
+    assert lists(late, "subject of c400") && !lists(late, "subject of c0")
+}
+
+test "a very long subject shows its beginning on one line" {
+    let s = filled()
+    let long = "START"
+    for i in 0..60_000 { long = "$long word$i" }
+    s.commits[1].subject = long
+    s.commits[1].author = "Wide"
+    let w = scene(s)
+    let found = false
+    for t in seen(w) {
+        if t.text.starts_with("START") { found = true; assert t.h < ROW_HEIGHT && near(t.y, row_y(1)) && t.text.len() < 2000 }
+    }
+    assert found
+}
+
+test "the current branch is always among the labels" {
+    let s = filled()
+    let main = some_branch("main", "b")
+    main.current = true
+    let refs: Vec<bloodline.core.Ref> = [some_branch("bugfix/avm-deployment-one", "b"), some_branch("bugfix/avm-deployment-two", "b"), some_branch("feature/x", "b"), move main]
+    for wide in [900.0f32, 1200.0f32] {
+        let _ = update(mut s, .Resized { w: wide, h: 600.0 })
+        let _ = apply(mut s, .Refs { seq: 1, refs: refs.clone(), stashes: [], head: .Some("b") })
+        let w = scene(s)
+        let label = false
+        for t in seen(w) {
+            if !near(t.y, row_y(1)) || t.x < s_side() { continue }
+            if t.text == "main" { label = true }
+            if t.text.starts_with("bugfix") { assert t.text.ends_with("-one") || t.text.ends_with("-two") }
+        }
+        // The labels leave room for at least a few words of the subject.
+        assert label && only(w, "subject of b")?.room > 120.0 && says(w, if wide < 1000.0 { "+2" } else { "+1" })
+    }
+}
+
+test "labels share the room, the first one always gets some" {
+    assert fit_labels([40.0, 50.0, 60.0], 500.0) == [40.0, 50.0, 60.0]
+    assert fit_labels([], 500.0).len() == 0 && fit_labels([40.0, 40.0, 40.0, 40.0], 900.0).len() == 3
+    let tight = fit_labels([300.0, 300.0, 300.0], 200.0)
+    assert tight.len() == 1 && tight[0] > 100.0 && tight[0] <= 200.0
+    assert fit_labels([300.0], 10.0).len() == 1
+}
+
+test "characters that hide or reorder a name are shown" {
+    assert visible("invoice\u{202e}fdp.exe") == r"invoice\u{202e}fdp.exe"
+    assert visible("two\nlines\tand\u{7f}") == r"two\nlines\tand\u{7f}" && visible("ma\u{200b}in") == r"ma\u{200b}in"
+    // Emoji are held together by a joiner, and Persian needs a non-joiner.
+    for plain in ["main", "Grüße 日本語", "👩\u{200d}💻", "می\u{200c}خواهم", ""] { assert visible(plain) == plain }
+    let s = filled()
+    s.refs[1].name = "ma\u{202e}ni"
+    s.commits[0].subject = "a\u{2066}b"
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = apply(mut s, .Files { seq: 2, files: [some_file("invoice\u{202e}fdp.exe")] })
+    for t in seen(scene(s)) { assert !t.text.contains("\u{202e}") && !t.text.contains("\u{2066}") }
+}
+
+test "a tag on something that isn't a commit doesn't wait for ever" {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("odd", "tree")], stashes: [], head: .None })
+    let _ = update(mut s, .Row { part: .Sidebar, row: 1 })
+    assert says(scene(s), "Still reading the history")
+    let _ = apply(mut s, .HistoryDone { seq: 1 })
+    assert says(scene(s), "This isn't a commit in the history")
+}
+
+test "a failed file list can be asked for again" {
+    let s = filled()
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = apply(mut s, .Failed { seq: 2, kind: .Files, fault: .Io { message: "trouble" } })
+    let w = scene(s)
+    assert says(w, "Couldn't read the files") && !says(w, "0 files") && says(w, "subject of b")
+    assert update(mut s, .Row { part: .History, row: 1 }).len() == 1 && s.failure is .None
+    assert says(scene(s), "Reading files")
+}
+
+test "the wheel over the sidebar scrolls the sidebar" {
+    let s = filled()
+    let refs: Vec<bloodline.core.Ref> = []
+    for i in 0..200 { refs.push(some_branch("b$i", "a")) }
+    let _ = apply(mut s, .Refs { seq: 1, refs, stashes: [], head: .None })
+    let w = scene(s)
+    mouse(mut w, mut s, .Wheel { x: 60.0, y: 300.0, dy: 240.0 })
+    assert s.side_rows.shown().anchor == 10 && s.rows.shown().anchor == 0 && !says(w, "BRANCHES")
+}

@@ -14,4 +14,6 @@ pub shareable service Repo {
     fn head(place: Place) -> Option<str> fails { Fault }
     /// The files a commit touched, compared with its first parent.
     fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault }
+    /// Ends everything that only reads, now and from now on. For closing the window.
+    fn stop()
 }

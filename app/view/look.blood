@@ -23,13 +23,46 @@ pub fn Look.new(mut v: ui.View<Msg>) -> Look {
     }
 }
 
-/// Wide enough for a line of any text that makes sense to show in a row.
-priv const ENDLESS: f32 = 4000.0
+/// How much of a text a row shows at most, in bytes, and a width that surely holds that much.
+/// Laying out a subject of a megabyte would take longer than a frame lasts.
+priv const LONGEST: u64 = 600
+priv const ENDLESS: f32 = 10_000.0
+
+priv fn beginning(text: str) -> str {
+    if text.len() <= LONGEST { return text.clone() }
+    "${text[0..std.text.floor_char_boundary(text, LONGEST)]}…"
+}
+
+/// Text with characters written out that would hide or reorder parts of it, as in `a\u{202e}b`.
+/// Git allows them in names, so one file or branch could pass for another.
+pub fn visible(text: str) -> str {
+    let clean = true
+    for c in std.text.chars(text) { if is_hidden(c) { clean = false; break } }
+    if clean { return text.clone() }
+    let out = ""
+    for c in std.text.chars(text) {
+        if !is_hidden(c) { out.push_char(c) } else if c == 0x0a { out.push(r"\n") } else if c == 0x09 { out.push(r"\t") } else {
+            out.push(r"\u{")
+            std.text.push_hex_u64(mut out, c.to_u64(), 0)
+            out.push("}")
+        }
+    }
+    out
+}
+
+/// Control characters, changes of direction, line breaks, and marks without any width. The
+/// joiners U+200C and U+200D aren't here: emoji and some scripts need them.
+priv fn is_hidden(c: std.text.Char) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x61c || c == 0x200b || c == 0x200e || c == 0x200f
+        || (c >= 0x2028 && c <= 0x202e) || c == 0x2060 || (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+}
 
 /// One line of text, cut off where the space ends. In a box of its real width it would wrap at a
 /// hyphen instead, and two long branch names could look the same.
 pub fn Look.one_line(k: Look, mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, style: ui.StyleId) {
-    v.col(key, ui.Box { w, h: .Fixed { pt: 17.0 }, justify: .Center, style: k.line }) { mut v => v.text_box("text", text, .Fixed { pt: ENDLESS }, .Hug, style) }
+    // Written out, a text can be longer than before.
+    let line = beginning(visible(beginning(text)))
+    v.col(key, ui.Box { w, h: .Fixed { pt: 17.0 }, justify: .Center, style: k.line }) { mut v => v.text_box("text", line, .Fixed { pt: ENDLESS }, .Hug, style) }
 }
 
 /// The same for names, which often differ only at the end: the middle goes when `width` is too
@@ -40,7 +73,8 @@ pub fn shorten(name: str, full: f32, width: f32) -> str {
 }
 
 pub fn Look.name(k: Look, mut v: ui.View<Msg>, key: str, name: str, width: f32, style: ui.StyleId) {
-    let text = shorten(name, v.measure_text(name, ui.Font.sized(13.0, 0)), width)
+    let clear = visible(name)
+    let text = shorten(clear, v.measure_text(clear, ui.Font.sized(13.0, 0)), width)
     k.one_line(mut v, key, text, .Fill, style)
 }
 

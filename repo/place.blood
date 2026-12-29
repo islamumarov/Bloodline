@@ -6,7 +6,7 @@ pub struct Place { root: str, git_dir: str, common_dir: str }
 
 /// Finds the repository that holds `path`.
 pub fn open_place(g: Git, path: str) -> Place needs { std.sys.Process } fails { Fault } {
-    let out = g.run(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])?
+    let out = g.read(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])?
     let text = std.sys.decode_utf8_lossy(out)
     let lines: Vec<str> = []
     for line in text.lines() { lines.push(line.clone()) }

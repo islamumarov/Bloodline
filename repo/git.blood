@@ -16,7 +16,7 @@ pub enum Fault {
 }
 
 /// `env` entries are "KEY=value" and make up the whole environment Git starts with.
-pub struct Git { program: str, env: Vec<str> }
+pub struct Git { program: str, env: Vec<str>, priv stopping: std.sync.Atomic<bool> = std.sync.Atomic.new(false) }
 
 /// Work asked for with `mine` stops once `latest` holds another number.
 pub struct Halt { latest: view std.sync.Atomic<u64>, mine: u64 }
@@ -34,6 +34,18 @@ pub fn Git.run(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Proces
     check(g, args, out.status, std.sys.decode_utf8_lossy(out.stderr), out.stdout)?
     out.stdout
 }
+
+/// Like `run`, for commands that change nothing. `stop` ends these.
+pub fn Git.read(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let out: Vec<u8> = []
+    g.follow(root, args, { => g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
+    out
+}
+
+/// Ends every `read` and `stream`, running or still to come. Changes to a repository go on.
+pub fn Git.stop(g: Git) { g.stopping.store(true, .Release) }
+
+priv fn Git.stopped(g: Git) -> bool { g.stopping.load(.Acquire) }
 
 /// Like `run`, with `input` on Git's stdin.
 pub fn Git.run_input(g: Git, root: str, args: [str], input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
@@ -55,9 +67,14 @@ pub fn Git.run_paths(g: Git, root: str, args: [str], paths: [str]) -> Vec<u8> ne
 
 /// Hands over stdout as it arrives. Stops Git and fails `Cancelled` when `halt` says so.
 pub fn Git.stream(g: Git, root: str, args: [str], halt: Halt, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
-    if halt.stopped() { fail .Cancelled }
+    g.follow(root, args, { => halt.stopped() || g.stopped() }, std.u64.MAX, on_bytes)?
+}
+
+/// Hands over stdout until Git is done, `stopped` says so, or there are more than `most` bytes.
+priv fn Git.follow(g: Git, root: str, args: [str], stopped: () -> bool, most: u64, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
+    if stopped() { fail .Cancelled }
     let child = start(command(g, root, args, []), .Null)?
-    let (status, words) = pump(move child, { => halt.stopped() }, on_bytes)?
+    let (status, words) = pump(move child, stopped, most, on_bytes)?
     check(g, args, status, words, [])?
 }
 
@@ -69,7 +86,7 @@ priv fn feed(g: Git, cmd: std.sys.Command, args: [str], input: [u8]) -> Vec<u8> 
     }
     std.sys.IoChild.close_stdin(mut child)
     let out: Vec<u8> = []
-    let (status, words) = pump(move child, { => false }, { bytes => out.push_bytes(bytes) })?
+    let (status, words) = pump(move child, { => false }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
     check(g, args, status, words, out)?
     out
 }
@@ -81,10 +98,11 @@ priv fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild
 
 /// Reads until Git closes its output or exits. A program Git left running can hold the pipes
 /// open, so the exit counts too. Gives the exit and what Git wrote to stderr.
-priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, on_bytes: ([u8]) -> ()) -> (std.sys.Exit, str) needs { std.sys.Process } fails { Fault } {
+priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, most: u64, on_bytes: ([u8]) -> ()) -> (std.sys.Exit, str) needs { std.sys.Process } fails { Fault } {
     let buf = std.bytes.Bytes.new()
     let exited = false
     let reading = true
+    let total: u64 = 0
     while reading {
         if stopped() { std.sys.IoChild.abort(move child); fail .Cancelled }
         match try std.sys.IoChild.read_stdout_within(mut child, mut buf, if exited { 0 } else { POLL_NS }) {
@@ -95,6 +113,8 @@ priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, on_bytes: ([u8]) 
                 exited = (std.sys.IoChild.try_wait(mut child) ?? .None) is .Some(_)
             }
         }
+        total += buf.len()
+        if total > most { std.sys.IoChild.abort(move child); fail .Io { message: "Git wrote more than ${most / 1024 / 1024} MB" } }
         if buf.len() > 0 { on_bytes(buf.view_of()); buf.clear() }
     }
     let end = std.sys.IoChild.close(move child) catch { e => fail .Io { message: "$e" } }

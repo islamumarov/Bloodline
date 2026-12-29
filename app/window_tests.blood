@@ -4,7 +4,7 @@ namespace bloodline
 priv const HEAD: str = "1234567890123456789012345678901234567890"
 
 /// Three commits in a line, c on top, all loaded, and refs for them.
-priv fn filled() -> State {
+pub fn filled() -> State {
     let s = State.new()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
@@ -12,7 +12,7 @@ priv fn filled() -> State {
     let _ = apply(mut s, .HistoryDone { seq: 1 })
     let main = some_branch("main", "c")
     main.current = true
-    let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try" }
+    let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try", base: "b", untracked: .Some("u") }
     let _ = apply(mut s, .Refs { seq: 1, refs: [move main, some_branch("old", "a")], stashes: [move stash], head: .Some("c") })
     s
 }
@@ -24,14 +24,14 @@ pub fn scene(s: State) -> ui.Scene<Msg> {
     w
 }
 
-priv fn settle(mut w: ui.Scene<Msg>, s: State) {
+pub fn settle(mut w: ui.Scene<Msg>, s: State) {
     let shell = ui.FakeShell {}
     w.invalidate()
     let _ = w.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
 }
 
 /// Feeds the window one mouse event and draws again.
-priv fn mouse(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+pub fn mouse(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
     w.input_with(mut s, ev, { s, mut v => draw(s, mut v) }, { mut s, move m, move cmds => let _ = update(mut s, move m); cmds })
     settle(mut w, s)
 }
@@ -132,7 +132,7 @@ test "picking a branch selects its commit and shows it" {
 test "picking a stash compares it with the commit it was made on" {
     let s = filled()
     let work = update(mut s, .Row { part: .Sidebar, row: 4 })
-    assert work[0] is .Read(.Files { id, parent, .. }) && id == "s" && parent == .Some("s^1")
+    assert work[0] is .Read(.Files { id, parent, untracked, .. }) && id == "s" && parent == .Some("b") && untracked == .Some("u")
     assert s.picked is .Some(c) && c.subject == "On main: try"
 }
 
@@ -283,19 +283,29 @@ test "draws at 900×600 and 1600×1000" {
     }
 }
 
+/// How much of a row's graph fits on its canvas: strokes drawn and strokes lost.
+priv fn strokes(g: bloodline.core.GraphRow) -> (u64, u64) {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, graph_width(g), ROW_HEIGHT), 0)
+    paint_graph(g, false, mut c)
+    (c.len(), c.dropped())
+}
+
 test "a graph far too wide still draws every row" {
     let s = State.new()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
+    // 200 branches from one commit, which merges 200 others.
     let part: Vec<bloodline.core.Commit> = []
-    for i in 0..400 { part.push(child("tip$i", "base$i")) }
+    let parents: Vec<str> = []
+    for i in 0..200 { part.push(child("tip$i", "fork")); parents.push("old$i") }
+    part.push(bloodline.core.Commit { parents, ..some_commit("fork") })
+    for i in 0..200 { part.push(some_commit("old$i")) }
     let _ = apply(mut s, .History { seq: 1, part })
-    let _ = update(mut s, .Wheel { part: .History, dy: 100_000.0 })
-    assert s.lines[399].width == 400 && graph_width(s.lines[399]) == LANE * MAX_LANES.to_f32()
-    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, graph_width(s.lines[399]), ROW_HEIGHT), 0)
-    paint_graph(s.lines[399], false, mut c)
-    // Two halves for each lane drawn, and the dot.
-    assert c.len() <= 2 * MAX_LANES.to_u64() + 1 && c.dropped() == 0
+    for row in s.lines {
+        let (drawn, lost) = strokes(row)
+        assert drawn > 0 && lost == 0 && graph_width(row) <= LANE * MAX_LANES.to_f32()
+    }
+    let _ = update(mut s, .Wheel { part: .History, dy: 24.0 * 190.0 })
     assert scene(s).node_count() > 40
 }
 

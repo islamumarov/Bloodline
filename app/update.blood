@@ -12,7 +12,7 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         .Resized { w, h } => { s.size = ui.Size { w, h }; s.fit() }
         .Row { part, row } => return match part {
             .Sidebar => side_click(mut s, row)
-            .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone()) } else { [] }
+            .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone(), .None) } else { [] }
             .Files => []
         }
         .Search { text } => search(mut s, text)
@@ -24,13 +24,14 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
 }
 
 /// Shows a commit in the lower half. Its files have to be read first.
-priv fn pick(mut s: State, move c: bloodline.core.Commit) -> Vec<Do> {
-    if s.picked is .Some(p) && p.id == c.id { return [] }
+priv fn pick(mut s: State, move c: bloodline.core.Commit, untracked: Option<str>) -> Vec<Do> {
+    // After a failure, a second click tries again.
+    if !s.files_failed && s.picked is .Some(p) && p.id == c.id { return [] }
     let .Some(place) = s.place else { return [] }
     select(mut s, c.id)
     // A merge is compared with its first parent.
     let parent: Option<str> = if c.parents.len() > 0 { .Some(c.parents[0].clone()) } else { .None }
-    let ask = Ask.Files { seq: s.files_seq, place: place.clone(), id: c.id.clone(), parent }
+    let ask = Ask.Files { seq: s.files_seq, place: place.clone(), id: c.id.clone(), parent, untracked: untracked.clone() }
     s.picked = .Some(move c)
     [.Read(move ask)]
 }
@@ -42,6 +43,7 @@ priv fn select(mut s: State, id: str) {
     s.files_seq += 1
     s.files = []
     s.files_ready = false
+    s.files_failed = false
     s.file_rows.restart(0)
     s.failure = .None
     s.fit()
@@ -61,10 +63,11 @@ priv fn side_click(mut s: State, row: u64) -> Vec<Do> {
         .Ref { at } => { let id = s.refs[at].commit.clone(); jump(mut s, id) }
         .Detached => { let id = s.head.clone() ?? ""; jump(mut s, id) }
         .Stash { at } => {
-            // A stash is a commit too, but the history leaves it out. It was made on its first parent.
+            // A stash is a commit too, but the history leaves it out.
             let t = s.stashes[at]
-            let c = bloodline.core.Commit { id: t.commit.clone(), parents: ["${t.commit}^1"], author: "", email: "", time: t.time, subject: t.message.clone(), message: t.message.clone() }
-            pick(mut s, move c)
+            let c = bloodline.core.Commit { id: t.commit.clone(), parents: [t.base.clone()], author: "", email: "", time: t.time, subject: t.message.clone(), message: t.message.clone() }
+            let untracked = t.untracked.clone()
+            pick(mut s, move c, untracked)
         }
     }
 }
@@ -78,7 +81,7 @@ priv fn jump(mut s: State, id: str) -> Vec<Do> {
     }
     // A search that hides it would make the click look dead.
     if !s.query.is_empty() && !s.found.contains(at) { search(mut s, "") }
-    let work = pick(mut s, s.commits[at].clone())
+    let work = pick(mut s, s.commits[at].clone(), .None)
     reveal_pick(mut s)
     work
 }
@@ -141,7 +144,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.rows.count = if s.query.is_empty() { s.commits.len() } else { s.found.len() }
             // A branch may have been picked before its commit arrived.
             if s.pick is .Commit { id } && s.picked is .None {
-                for i in from..s.commits.len() { if s.commits[i].id == id { let c = s.commits[i].clone(); let work = pick(mut s, move c); reveal_pick(mut s); return work } }
+                for i in from..s.commits.len() { if s.commits[i].id == id { let c = s.commits[i].clone(); let work = pick(mut s, move c, .None); reveal_pick(mut s); return work } }
             }
         }
         .HistoryDone { seq } => { if seq == s.seq { s.loading = false } }
@@ -149,8 +152,10 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             if seq != s.refs_seq { return [] }
             s.labels = std.Map.new()
             for i in 0..refs.len() {
-                let on = s.labels.get_cloned_str(refs[i].commit) ?? []
-                on.push(i)
+                // Only the first few are drawn. The current branch must be one of them.
+                let on: Vec<u64> = if refs[i].current { [i] } else { [] }
+                on.append_move(s.labels.get_cloned_str(refs[i].commit) ?? [])
+                if !refs[i].current { on.push(i) }
                 s.labels.insert(refs[i].commit.clone(), move on)
             }
             s.refs = refs
@@ -171,7 +176,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .Open => {}
                 .History => { if seq != s.seq { return [] }; s.loading = false }
                 .Refs => { if seq != s.refs_seq { return [] } }
-                .Files => { if seq != s.files_seq { return [] }; s.files_ready = true }
+                .Files => { if seq != s.files_seq { return [] }; s.files_ready = true; s.files_failed = true }
             }
             s.failure = .Some(explain(fault))
             s.fit()
