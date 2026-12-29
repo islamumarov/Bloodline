@@ -2,43 +2,231 @@ namespace bloodline
 
 /// Changes the state for something the user did. Touches nothing outside it.
 pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
-    match m {
+    match move m {
         .Wake => {}
-        .Wheel { dy } => s.rows.scroll_by(dy)
-        .Resized { h } => s.rows.resize(h - HEADER_HEIGHT)
+        .Wheel { part, dy } => match part {
+            .Sidebar => s.side_rows.scroll_by(dy)
+            .History => s.rows.scroll_by(dy)
+            .Files => s.file_rows.scroll_by(dy)
+        }
+        .Resized { w, h } => { s.size = ui.Size { w, h }; s.fit() }
+        .Row { part, row } => return match part {
+            .Sidebar => side_click(mut s, row)
+            .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone()) } else { [] }
+            .Files => []
+        }
+        .Search { text } => search(mut s, text)
+        .Drag { part, kind, by } => s.drag(part, kind, by)
+        .Over { part } => s.over = part
         .Quit => return [.Quit]
     }
     []
+}
+
+/// Shows a commit in the lower half. Its files have to be read first.
+priv fn pick(mut s: State, move c: bloodline.core.Commit) -> Vec<Do> {
+    if s.picked is .Some(p) && p.id == c.id { return [] }
+    let .Some(place) = s.place else { return [] }
+    select(mut s, c.id)
+    // A merge is compared with its first parent.
+    let parent: Option<str> = if c.parents.len() > 0 { .Some(c.parents[0].clone()) } else { .None }
+    let ask = Ask.Files { seq: s.files_seq, place: place.clone(), id: c.id.clone(), parent }
+    s.picked = .Some(move c)
+    [.Read(move ask)]
+}
+
+/// Moves the selection and drops what was shown for the last one.
+priv fn select(mut s: State, id: str) {
+    s.pick = .Commit { id: id.clone() }
+    s.picked = .None
+    s.files_seq += 1
+    s.files = []
+    s.files_ready = false
+    s.file_rows.restart(0)
+    s.failure = .None
+    s.fit()
+}
+
+priv fn side_click(mut s: State, row: u64) -> Vec<Do> {
+    if row >= s.side.len() { return [] }
+    match s.side[row] {
+        .Title { group, .. } => {
+            let open: Vec<Group> = []
+            for g in s.folded { if g != group { open.push(g) } }
+            if open.len() == s.folded.len() { open.push(group) }
+            s.folded = open
+            list_side(mut s)
+            []
+        }
+        .Ref { at } => { let id = s.refs[at].commit.clone(); jump(mut s, id) }
+        .Detached => { let id = s.head.clone() ?? ""; jump(mut s, id) }
+        .Stash { at } => {
+            // A stash is a commit too, but the history leaves it out. It was made on its first parent.
+            let t = s.stashes[at]
+            let c = bloodline.core.Commit { id: t.commit.clone(), parents: ["${t.commit}^1"], author: "", email: "", time: t.time, subject: t.message.clone(), message: t.message.clone() }
+            pick(mut s, move c)
+        }
+    }
+}
+
+/// Picks a commit by id and brings it into view.
+priv fn jump(mut s: State, id: str) -> Vec<Do> {
+    let .Some(at) = place_of(s, id) else {
+        // It is further down than what has been read. `apply` picks it when it arrives.
+        select(mut s, id)
+        return []
+    }
+    // A search that hides it would make the click look dead.
+    if !s.query.is_empty() && !s.found.contains(at) { search(mut s, "") }
+    let work = pick(mut s, s.commits[at].clone())
+    reveal_pick(mut s)
+    work
+}
+
+priv fn place_of(s: State, id: str) -> Option<u64> {
+    for i in 0..s.commits.len() { if s.commits[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn reveal_pick(mut s: State) {
+    if s.pick is .Commit { id } {
+        for row in 0..s.rows.count { if s.commit_at(row) is .Some(at) && s.commits[at].id == id { s.rows.reveal(row); return } }
+    }
+}
+
+priv fn search(mut s: State, text: str) {
+    s.query = if text.trim().is_empty() { "" } else { text.clone() }
+    s.found = []
+    filter(mut s, 0)
+    s.rows.restart(if s.query.is_empty() { s.commits.len() } else { s.found.len() })
+    if s.query.is_empty() { reveal_pick(mut s) }
+}
+
+/// Adds the matches among the commits from `from` on.
+priv fn filter(mut s: State, from: u64) {
+    if s.query.is_empty() { return }
+    let q = needle(s.query)
+    for i in from..s.commits.len() { if has(s.commits[i], q) { s.found.push(i) } }
+}
+
+/// Looks in the message, the author, the address and the start of the id. Ignores case.
+pub fn matches(c: bloodline.core.Commit, query: str) -> bool { has(c, needle(query)) }
+
+priv fn needle(query: str) -> str { std.text.lower(query.trim()) }
+
+priv fn has(c: bloodline.core.Commit, q: str) -> bool {
+    c.id.starts_with(q) || std.text.lower(c.message).contains(q) || std.text.lower(c.author).contains(q) || std.text.lower(c.email).contains(q)
 }
 
 /// Changes the state for an answer from a lane.
 pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
     match move a {
         .Opened { place } => {
-            s.seq += 1
-            s.screen = .Main
-            s.commits = []
-            s.rows = RowList { view: s.rows.view }
-            s.failure = .None
-            s.loading = true
-            let ask = Ask.History { seq: s.seq, place: place.clone() }
+            // Only the window and the numbers live on, so late answers are still recognised.
+            let seq = s.seq + 1
+            let refs_seq = s.refs_seq + 1
+            s = State { screen: .Main, size: s.size, panes: s.panes, now: s.now, seq, refs_seq, files_seq: s.files_seq + 1, loading: true }
+            s.fit()
+            let history = Ask.History { seq, place: place.clone() }
+            let refs = Ask.Refs { seq: refs_seq, place: place.clone() }
             s.place = .Some(place)
-            return [.History(move ask)]
+            return [.History(move history), .Read(move refs)]
         }
         .History { seq, part } => {
             if seq != s.seq { return [] }
+            let from = s.commits.len()
+            for c in part { let row = s.graph.push(c.id, c.parents); s.lines.push(move row) }
             s.commits.append_move(move part)
-            s.rows.count = s.commits.len()
+            filter(mut s, from)
+            s.rows.count = if s.query.is_empty() { s.commits.len() } else { s.found.len() }
+            // A branch may have been picked before its commit arrived.
+            if s.pick is .Commit { id } && s.picked is .None {
+                for i in from..s.commits.len() { if s.commits[i].id == id { let c = s.commits[i].clone(); let work = pick(mut s, move c); reveal_pick(mut s); return work } }
+            }
         }
         .HistoryDone { seq } => { if seq == s.seq { s.loading = false } }
-        .Failed { seq, what, fault } => {
+        .Refs { seq, refs, stashes, head } => {
+            if seq != s.refs_seq { return [] }
+            s.labels = std.Map.new()
+            for i in 0..refs.len() {
+                let on = s.labels.get_cloned_str(refs[i].commit) ?? []
+                on.push(i)
+                s.labels.insert(refs[i].commit.clone(), move on)
+            }
+            s.refs = refs
+            s.stashes = stashes
+            s.head = head
+            s.refs_ready = true
+            list_side(mut s)
+        }
+        .Files { seq, files } => {
+            if seq != s.files_seq { return [] }
+            s.file_rows.restart(files.len())
+            s.files = files
+            s.files_ready = true
+        }
+        .Failed { seq, kind, fault } => {
             // Opening isn't numbered, so its failure always counts.
-            if seq != s.seq && what != "open" { return [] }
-            s.loading = false
+            match kind {
+                .Open => {}
+                .History => { if seq != s.seq { return [] }; s.loading = false }
+                .Refs => { if seq != s.refs_seq { return [] } }
+                .Files => { if seq != s.files_seq { return [] }; s.files_ready = true }
+            }
             s.failure = .Some(explain(fault))
+            s.fit()
         }
     }
     []
+}
+
+/// Works out the lines of the sidebar. Groups with nothing in them are left out.
+priv fn list_side(mut s: State) {
+    let side: Vec<SideRow> = []
+    for group in [Group.Branches, Group.Remotes, Group.Tags, Group.Stashes] {
+        let rows: Vec<SideRow> = []
+        if group == .Branches && is_detached(s) { rows.push(.Detached) }
+        for i in 0..s.refs.len() { if group_of(s.refs[i].kind) == group { rows.push(.Ref { at: i }) } }
+        if group == .Stashes { for i in 0..s.stashes.len() { rows.push(.Stash { at: i }) } }
+        if rows.len() == 0 { continue }
+        side.push(.Title { group, count: rows.len() })
+        if !s.folded.contains(group) { side.append_move(move rows) }
+    }
+    s.side = side
+    s.side_rows.count = s.side.len()
+    s.fit()
+}
+
+priv fn group_of(kind: bloodline.core.RefKind) -> Group {
+    match kind { .Branch => .Branches, .Remote => .Remotes, .Tag => .Tags }
+}
+
+pub fn current_branch(s: State) -> Option<u64> {
+    for i in 0..s.refs.len() { if s.refs[i].current { return .Some(i) } }
+    .None
+}
+
+pub fn is_detached(s: State) -> bool { s.head is .Some(_) && current_branch(s) is .None }
+
+/// The branch that is checked out, or what there is instead.
+pub fn where_head_is(s: State) -> str {
+    if current_branch(s) is .Some(i) { return s.refs[i].name.clone() }
+    match s.head { .Some(id) => "HEAD detached at ${short(id)}", .None => "no commits yet" }
+}
+
+pub fn short(id: str) -> str { if id.len() > 7 { id[0..7].clone() } else { id.clone() } }
+
+/// How long ago something was. Empty when the commit has no usable date.
+pub fn ago(now: i64, time: i64) -> str {
+    if time <= 0 { return "" }
+    let minutes = (now - time) / 60
+    if minutes < 1 { return "just now" }
+    if minutes < 60 { return "${minutes}m ago" }
+    if minutes < 1440 { return "${minutes / 60}h ago" }
+    let days = minutes / 1440
+    if days < 30 { return "${days}d ago" }
+    if days < 365 { return "${days / 30}mo ago" }
+    "${days / 365}y ago"
 }
 
 /// Git's command and own words where there are any.

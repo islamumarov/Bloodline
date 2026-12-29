@@ -1,0 +1,51 @@
+/// Colours and small pieces every part of the window uses.
+namespace bloodline
+
+pub const LANE: f32 = 14.0
+/// Lanes further right share the last column.
+pub const MAX_LANES: u32 = 24
+
+/// The styles used in rows, made once per frame.
+pub struct Look { theme: ui.Theme, plain: ui.StyleId, quiet: ui.StyleId, title: ui.StyleId, strong: ui.StyleId, line: ui.StyleId, card: ui.StyleId, row: ui.StyleId, picked: ui.StyleId }
+
+pub fn Look.new(mut v: ui.View<Msg>) -> Look {
+    let theme = ui.Theme.dark()
+    Look {
+        theme: ui.Theme.dark()
+        plain: v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(13.0, 0) })
+        quiet: v.style(ui.Style { color: .Some(theme.muted), font: ui.Font.sized(12.0, 0) })
+        title: v.style(ui.Style { color: .Some(theme.subtle), font: ui.Font.sized(11.0, 0) })
+        strong: v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(15.0, 0) })
+        line: v.style(ui.Style { clip_children: true })
+        card: v.style(ui.Style { bg: .Some(theme.surface), border: .Some(theme.border), border_w: 1.0, radius: 10.0, clip_children: true })
+        row: v.style(ui.Style { hover_bg: .Some(theme.border), radius: 5.0 })
+        picked: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3f3f46, 1.0)), radius: 5.0 })
+    }
+}
+
+/// Wide enough for a line of any text that makes sense to show in a row.
+priv const ENDLESS: f32 = 4000.0
+
+/// One line of text, cut off where the space ends. In a box of its real width it would wrap at a
+/// hyphen instead, and two long branch names could look the same.
+pub fn Look.one_line(k: Look, mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, style: ui.StyleId) {
+    v.col(key, ui.Box { w, h: .Fixed { pt: 17.0 }, justify: .Center, style: k.line }) { mut v => v.text_box("text", text, .Fixed { pt: ENDLESS }, .Hug, style) }
+}
+
+/// The same for names, which often differ only at the end: the middle goes when `width` is too
+/// small. `full` is how wide the whole name is. Letters differ in width, so it aims a little low.
+pub fn shorten(name: str, full: f32, width: f32) -> str {
+    if full <= width || full <= 0.0 { return name.clone() }
+    ui.tokens.fit(name, (name.char_count().to_f32() * std.num.max(width, 0.0) * 0.93 / full).to_u64(), .Middle)
+}
+
+pub fn Look.name(k: Look, mut v: ui.View<Msg>, key: str, name: str, width: f32, style: ui.StyleId) {
+    let text = shorten(name, v.measure_text(name, ui.Font.sized(13.0, 0)), width)
+    k.one_line(mut v, key, text, .Fill, style)
+}
+
+/// Eight colours that stay apart on the dark ground. None is red: that means the current branch.
+pub fn lane_color(color: u8) -> ui.Color {
+    let all: [u32; 8] = [0x60a5fa, 0x34d399, 0xfbbf24, 0xa78bfa, 0x22d3ee, 0xf472b6, 0xa3e635, 0xfb923c]
+    ui.Color.from_rgb(all[(color % 8).to_u64()], 1.0)
+}

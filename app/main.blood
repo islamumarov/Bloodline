@@ -37,7 +37,8 @@ pub fn main() -> u8 {
 }
 
 priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
-    let asks = std.sync.Channel.unbounded<Ask>()
+    let reads = std.sync.Channel.unbounded<Ask>()
+    let histories = std.sync.Channel.unbounded<Ask>()
     let out = std.sync.Channel.unbounded<Answer>()
     let latest = std.sync.Atomic.new<u64>(0)
     let s = State.new()
@@ -50,29 +51,37 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
     let turns: u64 = 0
     let arrived = false
     let r = ui.app.Runner.open<Win, Msg>()
-    let _ = asks.send(.Open { path: options.path.clone() })
+    let _ = reads.send(.Open { path: options.path.clone() })
+    let over: Option<Part> = .None
     scope {
-        let lane = fork { history_lane(asks, out, wake.write, latest) }
+        let reader = fork { read_lane(reads, out, wake.write) }
+        let historian = fork { history_lane(histories, out, wake.write, latest) }
         // Opening the window blocks this thread for about 200 ms. With the repository known first,
         // Git reads the history meanwhile and the rows are there almost at once.
-        if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), asks, latest) }
+        if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), reads, histories, latest) }
         let before = std.sys.Clock.now()
+        s.now = seconds()
         while r.next(mut s,
             { s, mut sh =>
                 sh.window(.Main, "Bloodline", 1200.0, 800.0)
-                sh.on_change({ info => .Resized { h: info.h } })
+                sh.on_change({ info => .Resized { w: info.w, h: info.h } })
                 sh.on_close(.Quit)
                 sh.fd(wake.read, .Wake)
                 if testing { sh.frame() }
             },
             { _, s, mut v => draw(s, mut v) },
             { mut s, move m, mut cmds =>
-                let quit = if m is .Wake { take_answers(mut s, wake, asks, out, latest) } else { hand_out(update(mut s, move m), asks, latest) }
+                let quit = if m is .Wake { take_answers(mut s, wake, out, reads, histories, latest) } else { hand_out(update(mut s, move m), reads, histories, latest) }
                 if quit { cmds.quit() }
             }
         ) {
             let now = std.sys.Clock.now()
             turns += 1
+            s.now = seconds()
+            if s.over != over {
+                over = s.over
+                let _ = r.with_window(.Main, { mut w => let _ = w.set_cursor(pointer(over)) })
+            }
             // A turn draws before it takes answers, so rows show up one turn after they arrive.
             if first_rows == 0 && arrived { first_rows = now - started; first_rows_frame = turns }
             arrived = s.commits.len() > 0
@@ -85,13 +94,16 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
             }
             before = now
         }
-        // Stops a history still being read, and ends the lane once its queue is empty.
+        // Stops a history still being read, and ends each lane once its queue is empty.
         latest.store(std.u64.MAX, .Release)
-        asks.close()
+        reads.close()
+        histories.close()
         r.close()
-        let _ = std.tasks.Task.join(move lane)
+        let _ = std.tasks.Task.join(move reader)
+        let _ = std.tasks.Task.join(move historian)
     }
-    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move reads)
+    std.sync.Channel.release(move histories)
     std.sync.Channel.release(move out)
     if testing {
         let n = Numbers.of(took)
@@ -100,26 +112,16 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
     0
 }
 
-priv fn take_answers(mut s: State, wake: Wake, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, latest: std.sync.Atomic<u64>) -> bool needs { Pipe } {
-    let _ = wake.clear()
-    let quit = false
-    while out.try_recv() is .Ok(a) { if hand_out(apply(mut s, move a), asks, latest) { quit = true } }
-    quit
+priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// The pointer's shape over a divider, or the usual one.
+priv fn pointer(over: Option<Part>) -> ui.PointerCursor {
+    match over { .Some(.History) => .ResizeNS, .Some(_) => .ResizeEW, .None => .Default }
 }
 
-/// Gives work to the lanes. True means quit.
-priv fn hand_out(move work: Vec<Do>, asks: std.sync.Channel<Ask>, latest: std.sync.Atomic<u64>) -> bool {
+priv fn take_answers(mut s: State, wake: Wake, out: std.sync.Channel<Answer>, reads: std.sync.Channel<Ask>, histories: std.sync.Channel<Ask>, latest: std.sync.Atomic<u64>) -> bool needs { Pipe } {
+    let _ = wake.clear()
     let quit = false
-    for w in move work {
-        match move w {
-            .Read(ask) => { let _ = asks.send(move ask) }
-            .History(ask) => {
-                // Set before sending, so a history still running stops and makes way.
-                if ask is .History { seq, .. } { latest.store(seq, .Release) }
-                let _ = asks.send(move ask)
-            }
-            .Quit => quit = true
-        }
-    }
+    while out.try_recv() is .Ok(a) { if hand_out(apply(mut s, move a), reads, histories, latest) { quit = true } }
     quit
 }

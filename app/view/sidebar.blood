@@ -1,0 +1,39 @@
+namespace bloodline
+
+pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
+    let current = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
+    // What is left of the card beside the mark and the padding.
+    let room = s.layout().sidebar - 2.0 * CARD_PAD - 34.0
+    let at = s.side_rows.shown()
+    v.list("refs", ui.Box { h: .Fill }, at) { mut v =>
+        for row in at.first..at.end {
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: k.row }) { mut v =>
+                match s.side[row] {
+                    .Title { group, count } => {
+                        v.system_symbol("fold", if s.folded.contains(group) { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.theme.subtle })
+                        k.one_line(mut v, "title", match group { .Branches => "BRANCHES", .Remotes => "REMOTES", .Tags => "TAGS", .Stashes => "STASHES" }, .Fill, k.title)
+                        v.text("count", "$count", k.title)
+                    }
+                    .Detached => {
+                        v.text("mark", "●", current)
+                        k.one_line(mut v, "name", where_head_is(s), .Fill, current)
+                    }
+                    .Ref { at } => {
+                        let r = s.refs[at]
+                        let style = if r.current { current } else { k.plain }
+                        v.text_box("mark", if r.current { "●" } else { "" }, .Fixed { pt: 12.0 }, .Hug, style)
+                        let track = if r.ahead + r.behind > 0 { "↑${r.ahead} ↓${r.behind}" } else { "" }
+                        let taken = if track.is_empty() { 0.0 } else { v.measure_text(track, ui.Font.sized(11.0, 0)) + 6.0 }
+                        k.name(mut v, "name", r.name, room - taken, style)
+                        if !track.is_empty() { v.text("track", track, k.title) }
+                    }
+                    .Stash { at } => {
+                        v.spacer("mark", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
+                        k.one_line(mut v, "name", s.stashes[at].message, .Fill, k.plain)
+                    }
+                }
+            }
+            v.on_click(.Row { part: .Sidebar, row })
+        }
+    }
+}

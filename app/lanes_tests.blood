@@ -33,23 +33,56 @@ test "a history nobody wants any more posts nothing" { provide { Pipe } {
     assert posted(move script, latest, [.History { seq: 7, place: some_place("/r") }]).len() == 0
 } }
 
+/// The same for the read lane.
+priv fn read(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Answer> needs { Pipe } {
+    let queue = std.sync.Channel.unbounded<Ask>()
+    let out = std.sync.Channel.unbounded<Answer>()
+    for a in move asks { let _ = queue.send(move a) }
+    queue.close()
+    let got: Vec<Answer> = []
+    let wake = Wake.open() ?? Wake {}
+    provide { bloodline.repo.Repo.Memory(move script) } { read_lane(queue, out, wake.write) }
+    while out.try_recv() is .Ok(a) { got.push(move a) }
+    if got.len() > 0 { assert wake.clear() == got.len() }
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move out)
+    got
+}
+
+priv fn files_of(seq: u64) -> Ask { .Files { seq, place: some_place("/r"), id: "c$seq", parent: .None } }
+
+test "read_lane skips a request replaced by a newer one of the same kind" { provide { Pipe } {
+    let script = bloodline.repo.Script { files: [some_file("a")] }
+    let got = read(move script, [files_of(1), .Refs { seq: 1, place: some_place("/r") }, files_of(2), files_of(3)])
+    assert got.len() == 2
+    assert got[0] is .Refs { seq: 1, .. } && got[1] is .Files { seq: 3, files } && files[0].path == "a"
+} }
+
+test "refs come with stashes and the commit that is checked out" { provide { Pipe } {
+    let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try" }
+    let script = bloodline.repo.Script { refs: [some_branch("main", "a")], stashes: [move stash], head: .Some("a") }
+    let got = read(move script, [.Refs { seq: 4, place: some_place("/r") }])
+    assert got.len() == 1 && got[0] is .Refs { seq: 4, refs, stashes, head } && refs[0].name == "main" && stashes[0].commit == "s" && head == .Some("a")
+} }
+
 test "opening answers with the place or with the failure" { provide { Pipe } {
-    let latest = std.sync.Atomic.new<u64>(0)
-    let good = posted(bloodline.repo.Script { place: .Some(some_place("/r")) }, latest, [.Open { path: "/r/sub" }])
+    let good = read(bloodline.repo.Script { place: .Some(some_place("/r")) }, [.Open { path: "/r/sub" }])
     assert good.len() == 1 && good[0] is .Opened { place } && place.root == "/r"
-    let bad = posted(bloodline.repo.Script {}, latest, [.Open { path: "/nowhere" }])
-    assert bad.len() == 1 && bad[0] is .Failed { what: "open", .. }
+    let bad = read(bloodline.repo.Script {}, [.Open { path: "/nowhere" }])
+    assert bad.len() == 1 && bad[0] is .Failed { kind: .Open, .. }
 } }
 
 test "asking for a history makes it the newest before it is queued" {
-    let asks = std.sync.Channel.unbounded<Ask>()
+    let reads = std.sync.Channel.unbounded<Ask>()
+    let histories = std.sync.Channel.unbounded<Ask>()
     let latest = std.sync.Atomic.new<u64>(1)
-    let quit = hand_out([.History(.History { seq: 2, place: some_place("/r") })], asks, latest)
-    assert !quit && latest.load(.Acquire) == 2
-    assert asks.try_recv() is .Ok(.History { seq: 2, .. })
-    // Other work leaves the running history alone.
-    assert !hand_out([.Read(.Open { path: "/x" })], asks, latest)
-    assert latest.load(.Acquire) == 2 && asks.try_recv() is .Ok(.Open { .. })
-    assert hand_out([.Quit], asks, latest)
-    std.sync.Channel.release(move asks)
+    assert !hand_out([.History(.History { seq: 2, place: some_place("/r") })], reads, histories, latest)
+    assert latest.load(.Acquire) == 2
+    assert histories.try_recv() is .Ok(.History { seq: 2, .. })
+    // Other work has a lane of its own and leaves the running history alone.
+    assert !hand_out([.Read(.Open { path: "/x" })], reads, histories, latest)
+    assert latest.load(.Acquire) == 2 && reads.try_recv() is .Ok(.Open { .. })
+    assert hand_out([.Quit], reads, histories, latest)
+    std.sync.Channel.release(move reads)
+    std.sync.Channel.release(move histories)
 }

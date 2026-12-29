@@ -3,27 +3,86 @@ namespace bloodline
 @derive(Copy, Eq)
 pub enum Screen { Start, Main }
 
+/// What the lower half of the window is about.
+@derive(Eq)
+pub enum Pick { WorkingTree, Commit { id: str } }
+
+@derive(Copy, Eq)
+pub enum Group { Branches, Remotes, Tags, Stashes }
+
+/// A line in the sidebar. `at` is a place in `refs` or `stashes`.
+@derive(Copy)
+pub enum SideRow { Title { group: Group, count: u64 }, Ref { at: u64 }, Stash { at: u64 }, Detached }
+
 /// Everything the window draws.
 pub struct State {
     screen: Screen = .Start
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     place: Option<bloodline.repo.Place> = .None
+
     commits: Vec<bloodline.core.Commit> = []
+    /// The graph beside each commit, and the part of it still being worked out.
+    lines: Vec<bloodline.core.GraphRow> = []
+    graph: bloodline.core.Graph = bloodline.core.Graph.new()
     rows: RowList = RowList {}
-    /// The number of the newest history asked for. Answers with an older one are ignored.
+    /// The commits a search leaves, as places in `commits`.
+    query: str = ""
+    found: Vec<u64> = []
+
+    refs: Vec<bloodline.core.Ref> = []
+    stashes: Vec<bloodline.core.Stash> = []
+    head: Option<str> = .None
+    refs_ready: bool = false
+    /// Which refs are on a commit, by its id.
+    labels: std.Map<str, Vec<u64>> = std.Map.new()
+    side: Vec<SideRow> = []
+    side_rows: RowList = RowList {}
+    folded: Vec<Group> = []
+
+    pick: Pick = .WorkingTree
+    /// The picked commit once it has been read.
+    picked: Option<bloodline.core.Commit> = .None
+    files: Vec<bloodline.core.FileChange> = []
+    files_ready: bool = false
+    file_rows: RowList = RowList {}
+
+    /// The number of the newest request of each kind. Answers with an older one are ignored.
     seq: u64 = 0
+    refs_seq: u64 = 0
+    files_seq: u64 = 0
     loading: bool = false
     /// What went wrong last, ready to show.
     failure: Option<str> = .None
+
+    panes: Panes = Panes {}
+    /// While a divider is dragged: how big its part was, and all sizes to go back to.
+    held: Option<f32> = .None
+    before: Panes = Panes {}
+    /// The divider under the pointer.
+    over: Option<Part> = .None
+    /// Seconds since 1970, for "2h ago".
+    now: i64 = 0
 }
 
 pub fn State.new() -> State { State {} }
 
-@derive(Copy)
+/// The commit in a row of the history.
+pub fn State.commit_at(s: State, row: u64) -> Option<u64> {
+    if row >= s.rows.count { return .None }
+    .Some(if s.query.is_empty() { row } else { s.found[row] })
+}
+
 pub enum Msg {
     /// Answers are waiting in the channel.
     Wake
-    Wheel { dy: f32 }
-    Resized { h: f32 }
+    Wheel { part: Part, dy: f32 }
+    Resized { w: f32, h: f32 }
+    /// A click on a row of a list.
+    Row { part: Part, row: u64 }
+    Search { text: str }
+    Drag { part: Part, kind: ui.DragKind, by: f32 }
+    /// The pointer moved onto a divider or off it.
+    Over { part: Option<Part> }
     Quit
 }
 

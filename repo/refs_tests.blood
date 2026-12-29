@@ -103,3 +103,19 @@ test "a merge is compared with its first parent, and renames are found" { provid
         assert f.len() == 1 && f[0].kind == .Renamed && f[0].old_path == .Some("long") && f[0].path == "Grüße \"x\".txt"
     }
 } }
+
+test "a stash's files are the ones changed since the commit it was made on" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    let _ = t.commit("b", "1", "two")?
+    t.write("a", "changed")?
+    let _ = t.git(["stash", "push", "-q"])?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let s = Repo.stashes(t.place())?
+        let f = Repo.commit_files(t.place(), s[0].commit, .Some("${s[0].commit}^1"))?
+        assert f.len() == 1 && f[0].path == "a" && f[0].kind == .Modified
+    }
+} }

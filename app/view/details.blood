@@ -1,0 +1,53 @@
+/// The lower half: the files of the picked commit, and its message.
+namespace bloodline
+
+/// Longer messages are cut. Laying out megabytes of text would hold up the window.
+priv const MAX_MESSAGE: u64 = 20_000
+
+pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
+    let title = if s.pick == .WorkingTree { "Pick a commit to see its files" } else if !s.files_ready { "Reading files" } else if s.files.len() == 1 { "1 file" } else { "${s.files.len()} files" }
+    v.row("title", ui.Box { h: .Fixed { pt: FILES_TITLE }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", title, .Fill, k.quiet) }
+    let room = s.layout().files - 2.0 * CARD_PAD - 36.0
+    let at = s.file_rows.shown()
+    v.list("files", ui.Box { h: .Fill }, at) { mut v =>
+        for row in at.first..at.end {
+            let f = s.files[row]
+            let (letter, ink) = mark(f.kind)
+            let sign = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(12.0, 0) })
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+                v.text_box("kind", letter, .Fixed { pt: 12.0 }, .Hug, sign)
+                k.name(mut v, "path", file_text(f), room, k.plain)
+            }
+        }
+    }
+}
+
+priv fn file_text(f: bloodline.core.FileChange) -> str {
+    match f.old_path { .Some(old) => "$old → ${f.path}", .None => f.path.clone() }
+}
+
+/// The letter Git uses, and its colour.
+priv fn mark(kind: bloodline.core.Change) -> (str, ui.Color) {
+    match kind {
+        .Added => ("A", lane_color(1))
+        .Untracked => ("?", lane_color(1))
+        .Deleted => ("D", ui.Color.from_rgb(0xf87171, 1.0))
+        .Unmerged => ("U", ui.Color.from_rgb(0xf87171, 1.0))
+        .Renamed => ("R", lane_color(0))
+        .Copied => ("C", lane_color(0))
+        .Modified => ("M", lane_color(2))
+        .TypeChanged => ("T", lane_color(2))
+        .Same => (" ", lane_color(2))
+    }
+}
+
+pub fn draw_message(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(c) = s.picked else { return }
+    // The key holds the id, so another commit's message starts at the top.
+    v.scroll("message-${c.id}", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        let who = if c.author.is_empty() { "" } else { "${c.author} <${c.email}>" }
+        v.text_box("who", "${short(c.id)}  $who  ${ago(s.now, c.time)}", .Fill, .Hug, k.quiet)
+        let text = if c.message.len() > MAX_MESSAGE { "${std.sys.decode_utf8_lossy(std.bytes.of_str(c.message)[0..MAX_MESSAGE].to_vec())}…" } else { c.message.clone() }
+        v.text_box("text", text, .Fill, .Hug, k.plain)
+    }
+}

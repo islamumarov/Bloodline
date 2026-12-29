@@ -8,9 +8,23 @@ pub fn some_commit(id: str) -> bloodline.core.Commit {
     bloodline.core.Commit { id: id.clone(), parents: [], author: "Ann", email: "ann@example.com", time: 1, subject: "subject of $id", message: "subject of $id" }
 }
 
-/// A state whose repository is open and waiting for history number 1.
+/// Its parent is given, unlike in `some_commit`.
+pub fn child(id: str, parent: str) -> bloodline.core.Commit {
+    bloodline.core.Commit { parents: [parent.clone()], ..some_commit(id) }
+}
+
+pub fn some_branch(name: str, commit: str) -> bloodline.core.Ref {
+    bloodline.core.Ref { full: "refs/heads/$name", name: name.clone(), kind: .Branch, commit: commit.clone() }
+}
+
+pub fn some_file(path: str) -> bloodline.core.FileChange {
+    bloodline.core.FileChange { path: path.clone(), kind: .Modified, old_id: "1", new_id: "2", old_mode: 0o100644, new_mode: 0o100644 }
+}
+
+/// A state whose repository is open and waiting for history number 1, in a 1000 by 800 window.
 priv fn opened() -> State {
     let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     s
 }
@@ -21,12 +35,13 @@ priv fn many(n: u64) -> Vec<bloodline.core.Commit> {
     out
 }
 
-test "an opened repository asks for its history" {
+test "an opened repository asks for its history and refs" {
     let s = State.new()
     assert s.screen == .Start
     let work = apply(mut s, .Opened { place: some_place("/r") })
     assert s.screen == .Main && s.loading
-    assert work.len() == 1 && work[0] is .History(.History { seq: 1, place }) && place.root == "/r"
+    assert work.len() == 2 && work[0] is .History(.History { seq: 1, place }) && place.root == "/r"
+    assert work[1] is .Read(.Refs { seq: 1, place: other }) && other.root == "/r"
 }
 
 test "parts append in order" {
@@ -43,15 +58,14 @@ test "an answer with an old seq changes nothing" {
     let _ = apply(mut s, .Opened { place: some_place("/other") })
     let _ = apply(mut s, .History { seq: 1, part: [some_commit("old")] })
     let _ = apply(mut s, .HistoryDone { seq: 1 })
-    let _ = apply(mut s, .Failed { seq: 1, what: "history", fault: .Stale })
+    let _ = apply(mut s, .Failed { seq: 1, kind: .History, fault: .Stale })
     assert s.commits.len() == 0 && s.loading && s.failure is .None
 }
 
 test "a new history replaces the one on screen" {
     let s = opened()
     let _ = apply(mut s, .History { seq: 1, part: many(500) })
-    let _ = update(mut s, .Resized { h: 240.0 })
-    let _ = update(mut s, .Wheel { dy: 5000.0 })
+    let _ = update(mut s, .Wheel { part: .History, dy: 5000.0 })
     let _ = apply(mut s, .Opened { place: some_place("/other") })
     let _ = apply(mut s, .History { seq: 2, part: [some_commit("new")] })
     assert s.commits.len() == 1 && s.rows.shown().first == 0
@@ -59,14 +73,15 @@ test "a new history replaces the one on screen" {
 
 test "a failure is kept for display" {
     let s = opened()
-    let _ = apply(mut s, .Failed { seq: 1, what: "history", fault: .Git { command: "git log", output: "bad object", code: 128 } })
+    let _ = apply(mut s, .Failed { seq: 1, kind: .History, fault: .Git { command: "git log", output: "bad object", code: 128 } })
     assert !s.loading && s.failure is .Some(f) && f.contains("git log") && f.contains("bad object")
 }
 
 test "a folder that can't be opened says so, whatever is open now" {
     let s = opened()
-    let _ = apply(mut s, .Failed { seq: 0, what: "open", fault: .Io { message: "no such folder" } })
-    assert s.failure is .Some(f) && f.contains("no such folder")
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no such folder" } })
+    // The history of the repository that is open keeps coming.
+    assert s.loading && s.failure is .Some(f) && f.contains("no such folder")
 }
 
 test "scrolling stops at both ends" {
@@ -99,22 +114,30 @@ test "the end of a very long list is exact" {
     assert l.shown().anchor == 4_999_990 && l.shown().top == 0.0
 }
 
+test "a row is brought into view with the least movement" {
+    let l = RowList { count: 100, view: 240.0 }
+    l.reveal(5)
+    assert l.shown().anchor == 0
+    l.reveal(30)
+    assert l.shown().anchor == 21 && l.shown().top == 0.0
+    l.reveal(25)
+    assert l.shown().anchor == 21
+    l.reveal(3)
+    assert l.shown().anchor == 3 && l.shown().top == 0.0
+}
+
 priv fn nodes(commits: u64) -> u64 {
     let s = opened()
-    let _ = update(mut s, .Resized { h: 800.0 })
     let _ = apply(mut s, .History { seq: 1, part: many(commits) })
-    let w = ui.Scene.open<Msg>(4096, 1000.0, 800.0)
-    let shell = ui.FakeShell {}
-    let _ = w.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    let w = scene(s)
     w.node_count()
 }
 
 test "the list draws only visible rows" {
     let s = opened()
-    let _ = update(mut s, .Resized { h: 800.0 })
     let _ = apply(mut s, .History { seq: 1, part: many(10_000) })
     let at = s.rows.shown()
-    assert at.end - at.first < 80 && at.end - at.first >= 34
+    assert at.end - at.first < 40 && at.end - at.first >= 14
     // Ten times the commits, the same work.
     assert nodes(1_000) == nodes(10_000) && nodes(10) < nodes(1_000)
 }

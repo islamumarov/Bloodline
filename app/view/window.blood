@@ -1,29 +1,85 @@
 namespace bloodline
 
-pub const HEADER_HEIGHT: f32 = 44.0
-
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let theme = ui.Theme.dark()
-    let ground = v.style(ui.Style { bg: .Some(theme.bg) })
+    let k = Look.new(mut v)
+    let ground = v.style(ui.Style { bg: .Some(k.theme.bg) })
     v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
-        draw_header(s, mut v)
+        draw_header(s, k, mut v)
         if s.failure is .Some(words) {
-            let warn = v.style(ui.Style { color: .Some(theme.accent), font: ui.Font.sized(13.0, 0) })
-            v.row("failure", ui.Box { pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 8.0 } }) { mut v => v.text_box("words", words, .Fill, .Hug, warn) }
+            let warn = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
+            v.row("failure", ui.Box { h: .Fixed { pt: FAILURE_HEIGHT }, pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 6.0 }, style: k.line }) { mut v => v.text_box("words", words, .Fill, .Hug, warn) }
         }
-        if s.screen == .Main { draw_history(s, mut v) }
+        if s.screen == .Main { draw_body(s, k, mut v) }
     }
-    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Wheel { dy }), _ => .Pass } }
 }
 
-priv fn draw_header(s: State, mut v: ui.View<Msg>) {
-    let theme = ui.Theme.dark()
-    let title = v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(15.0, 0) })
-    let quiet = v.style(ui.Style { color: .Some(theme.muted), font: ui.Font.sized(12.0, 0) })
-    let name = match s.place { .Some(p) => p.root.clone(), .None => "Bloodline" }
-    let detail = if s.screen == .Start { "" } else if s.loading { "${s.commits.len()} commits, loading" } else { "${s.commits.len()} commits" }
-    v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
-        v.text("name", name, title)
-        v.text("detail", detail, quiet)
+priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
+    let branch = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
+    v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: GAP } }) { mut v =>
+        v.text("name", match s.place { .Some(p) => folder(p.root), .None => "Bloodline" }, k.strong)
+        if s.screen == .Main {
+            k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch)
+            if current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {
+                let r = s.refs[i]
+                v.text("track", if r.gone { "upstream is gone" } else { "↑${r.ahead} ↓${r.behind}" }, k.quiet)
+            }
+            v.text("count", count_text(s), k.quiet)
+            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
+        }
     }
+}
+
+/// While the field is empty it shows a hint, which mustn't look like something typed.
+priv fn field_style(mut v: ui.View<Msg>, k: Look, empty: bool) -> ui.StyleId {
+    let id = v.scope_id().child("search")
+    v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), radius: 7.0, focus_for: id, bg: .Some(k.theme.surface), color: .Some(if empty { k.theme.subtle } else { k.theme.text }), border_w: 1.0, border: .Some(k.theme.border), font: ui.Font.sized(12.0, 0) })
+}
+
+/// The last part of a path.
+priv fn folder(root: str) -> str {
+    let name = root.clone()
+    for part in root.split("/") { if !part.is_empty() { name = part.clone() } }
+    name
+}
+
+priv fn count_text(s: State) -> str {
+    let all = if s.loading { "${s.commits.len()} commits, loading" } else { "${s.commits.len()} commits" }
+    if s.query.is_empty() { all } else { "${s.found.len()} of $all" }
+}
+
+priv fn draw_body(s: State, k: Look, mut v: ui.View<Msg>) {
+    let l = s.layout()
+    v.row("body", ui.Box { h: .Fixed { pt: l.body }, pad: ui.Insets { left: GAP, right: GAP } }) { mut v =>
+        card(k, mut v, "sidebar", .Fixed { pt: l.sidebar }, .Fill, .Sidebar) { mut v => draw_sidebar(s, k, mut v) }
+        divider(s, mut v, .Sidebar)
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History) { mut v => draw_history(s, k, mut v) }
+            divider(s, mut v, .History)
+            v.row("details", ui.Box { h: .Fixed { pt: l.details } }) { mut v =>
+                card(k, mut v, "files", .Fixed { pt: l.files }, .Fill, .Files) { mut v => draw_files(s, k, mut v) }
+                divider(s, mut v, .Files)
+                v.col("message", ui.Box { h: .Fill, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => draw_message(s, k, mut v) }
+            }
+        }
+    }
+}
+
+/// A raised panel around a list, which scrolls with the wheel.
+priv fn card(k: Look, mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, part: Part, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { w, h, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => body(mut v) }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Wheel { part, dy }), _ => .Pass } }
+}
+
+/// The gap after a part, which resizes it.
+priv fn divider(s: State, mut v: ui.View<Msg>, part: Part) {
+    let gap = ui.Sizing.Fixed { pt: GAP }
+    let box = if part == .History { ui.Box { w: .Fill, h: gap } } else { ui.Box { w: gap, h: .Fill } }
+    let key = match part { .Sidebar => "after-sidebar", .History => "after-history", .Files => "after-files" }
+    v.rect(key, box)
+    v.on_drag { e => .Some(.Drag { part, kind: e.kind, by: if part == .History { e.y - e.start_y } else { e.x - e.start_x } }) }
+    v.on_input { move e => match e.kind {
+        .Move => if s.over == .Some(part) { .Pass } else { .Send(.Over { part: .Some(part) }) }
+        .Leave => .Send(.Over { part: .None })
+        _ => .Pass
+    } }
 }

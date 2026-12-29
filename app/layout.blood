@@ -1,0 +1,77 @@
+/// Where everything goes. The lists need to know their height before anything is drawn.
+namespace bloodline
+
+pub const HEADER_HEIGHT: f32 = 44.0
+/// The space around and between cards. Between two of them it is also the divider.
+pub const GAP: f32 = 8.0
+/// Space above and below the rows inside a card.
+pub const CARD_PAD: f32 = 6.0
+pub const FAILURE_HEIGHT: f32 = 64.0
+/// The line above the list of files.
+pub const FILES_TITLE: f32 = 28.0
+priv const LEAST_MESSAGE: f32 = 160.0
+
+/// The three parts that can be resized. Each has a list of its own.
+@derive(Copy, Eq, Show)
+pub enum Part { Sidebar, History, Files }
+
+/// What the user chose. `history` is a share of the height, the others are widths.
+@derive(Copy)
+pub struct Panes { sidebar: f32 = 220.0, history: f32 = 0.5, files: f32 = 320.0 }
+
+/// The sizes drawn. In a small window they can be less than what the user chose.
+@derive(Copy)
+pub struct Layout {
+    /// Everything below the header and a failure.
+    body: f32
+    sidebar: f32
+    history: f32
+    details: f32
+    files: f32
+    message: f32
+}
+
+pub fn State.layout(s: State) -> Layout {
+    let failure = if s.failure is .Some(_) { FAILURE_HEIGHT } else { 0.0 }
+    let body = std.num.max(s.size.h - HEADER_HEIGHT - failure - GAP, 0.0)
+    let sidebar = std.num.min(s.panes.sidebar, std.num.max(s.size.w * 0.35, 140.0))
+    let right = std.num.max(s.size.w - sidebar - 3.0 * GAP, 0.0)
+    let files = std.num.max(std.num.min(s.panes.files, right - GAP - LEAST_MESSAGE), 0.0)
+    let rows = std.num.max(body - GAP, 0.0)
+    let history = (rows * s.panes.history).round()
+    Layout { body, sidebar, history, details: rows - history, files, message: std.num.max(right - GAP - files, 0.0) }
+}
+
+/// Tells the lists how high they are. Call it after anything that changes the layout.
+pub fn State.fit(mut s: State) {
+    let l = s.layout()
+    s.side_rows.resize(std.num.max(l.body - 2.0 * CARD_PAD, 0.0))
+    s.rows.resize(std.num.max(l.history - 2.0 * CARD_PAD, 0.0))
+    s.file_rows.resize(std.num.max(l.details - 2.0 * CARD_PAD - FILES_TITLE, 0.0))
+}
+
+/// Moves a divider. `by` counts from where the drag began.
+pub fn State.drag(mut s: State, part: Part, kind: ui.DragKind, by: f32) {
+    let l = s.layout()
+    if kind == .Start {
+        // From what is drawn, or a divider held back by a small window wouldn't move at first.
+        s.held = .Some(match part { .Sidebar => l.sidebar, .History => l.history, .Files => l.files })
+        s.before = s.panes
+        return
+    }
+    let .Some(held) = s.held else { return }
+    if kind == .Cancel { s.panes = s.before }
+    if kind == .Move {
+        let to = held + by
+        match part {
+            .Sidebar => s.panes.sidebar = within(to, 140.0, 480.0)
+            .History => s.panes.history = within(to / std.num.max(l.history + l.details, 1.0), 0.15, 0.85)
+            .Files => s.panes.files = within(to, 200.0, 640.0)
+        }
+    } else {
+        s.held = .None
+    }
+    s.fit()
+}
+
+priv fn within(x: f32, low: f32, high: f32) -> f32 { std.num.max(std.num.min(x, high), low) }

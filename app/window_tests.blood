@@ -1,0 +1,308 @@
+/// The main window: picking, searching, resizing and drawing.
+namespace bloodline
+
+priv const HEAD: str = "1234567890123456789012345678901234567890"
+
+/// Three commits in a line, c on top, all loaded, and refs for them.
+priv fn filled() -> State {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = apply(mut s, .History { seq: 1, part: [child("c", "b"), child("b", "a"), some_commit("a")] })
+    let _ = apply(mut s, .HistoryDone { seq: 1 })
+    let main = some_branch("main", "c")
+    main.current = true
+    let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try" }
+    let _ = apply(mut s, .Refs { seq: 1, refs: [move main, some_branch("old", "a")], stashes: [move stash], head: .Some("c") })
+    s
+}
+
+/// The window as it would be on screen, ready for clicks.
+pub fn scene(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(8192, s.size.w, s.size.h)
+    settle(mut w, s)
+    w
+}
+
+priv fn settle(mut w: ui.Scene<Msg>, s: State) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+}
+
+/// Feeds the window one mouse event and draws again.
+priv fn mouse(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    w.input_with(mut s, ev, { s, mut v => draw(s, mut v) }, { mut s, move m, move cmds => let _ = update(mut s, move m); cmds })
+    settle(mut w, s)
+}
+
+test "picking a commit asks for its files with a new seq" {
+    let s = filled()
+    let work = update(mut s, .Row { part: .History, row: 0 })
+    assert s.pick == .Commit { id: "c" }
+    assert work.len() == 1 && work[0] is .Read(.Files { seq: 2, id, parent, .. }) && id == "c" && parent == .Some("b")
+    let again = update(mut s, .Row { part: .History, row: 2 })
+    assert again[0] is .Read(.Files { seq: 3, id: a, parent: none, .. }) && a == "a" && none is .None
+    // It is on screen already.
+    assert update(mut s, .Row { part: .History, row: 2 }).len() == 0
+}
+
+test "files for an earlier pick are ignored" {
+    let s = filled()
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = apply(mut s, .Files { seq: 2, files: [some_file("old")] })
+    assert s.files.len() == 0 && !s.files_ready
+    let _ = apply(mut s, .Files { seq: 3, files: [some_file("new"), some_file("b")] })
+    assert s.files.len() == 2 && s.files[0].path == "new" && s.files_ready
+    let _ = update(mut s, .Row { part: .History, row: 2 })
+    assert s.files.len() == 0 && !s.files_ready
+}
+
+test "a failed file list says so, but not for an earlier pick" {
+    let s = filled()
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = apply(mut s, .Failed { seq: 2, kind: .Files, fault: .Io { message: "old trouble" } })
+    assert s.failure is .None
+    let _ = apply(mut s, .Failed { seq: 3, kind: .Files, fault: .Io { message: "trouble" } })
+    assert s.failure == .Some("trouble") && s.files_ready
+    let _ = update(mut s, .Row { part: .History, row: 2 })
+    assert s.failure is .None
+}
+
+test "opening another repository forgets the last one" {
+    let s = filled()
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = update(mut s, .Search { text: "subject" })
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert s.pick == .WorkingTree && s.picked is .None && s.query == "" && s.refs.len() == 0 && s.stashes.len() == 0 && s.head is .None
+    // Refs and files of the last one may still be on their way.
+    let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("late", "a")], stashes: [], head: .Some("a") })
+    let _ = apply(mut s, .Files { seq: 2, files: [some_file("late")] })
+    assert s.refs.len() == 0 && s.files.len() == 0
+}
+
+test "search matches message body, author and id prefix" {
+    let c = bloodline.core.Commit { message: "Fix LANES\n\nThe Grüße case", author: "Ann Lee", ..some_commit("abc123") }
+    for q in ["lanes", "GRÜ", "grüße", "ann l", "example.com", "ABC1", " fix "] { assert matches(c, q) }
+    assert !matches(c, "bc123") && !matches(c, "bob")
+}
+
+test "a search keeps only what matches, also in parts that come later" {
+    let s = filled()
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = apply(mut s, .History { seq: 2, part: [child("fix-1", "x"), some_commit("x")] })
+    let _ = update(mut s, .Search { text: "fix" })
+    assert s.rows.count == 1
+    let _ = apply(mut s, .History { seq: 2, part: [some_commit("y"), some_commit("fix-2")] })
+    assert s.rows.count == 2
+    let work = update(mut s, .Row { part: .History, row: 1 })
+    assert work[0] is .Read(.Files { id, .. }) && id == "fix-2"
+    let _ = update(mut s, .Search { text: "  " })
+    assert s.rows.count == 4
+}
+
+test "clearing search restores the selection" {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let part: Vec<bloodline.core.Commit> = []
+    for i in 0..500 { part.push(some_commit("c$i")) }
+    let _ = apply(mut s, .History { seq: 1, part })
+    let _ = update(mut s, .Wheel { part: .History, dy: 24.0 * 300.0 })
+    let _ = update(mut s, .Row { part: .History, row: 302 })
+    let _ = update(mut s, .Search { text: "c499" })
+    assert s.rows.count == 1 && s.rows.shown().anchor == 0 && s.pick == .Commit { id: "c302" }
+    let _ = update(mut s, .Search { text: "" })
+    let at = s.rows.shown()
+    assert s.pick == .Commit { id: "c302" } && at.anchor <= 302 && at.anchor > 280
+}
+
+test "picking a branch selects its commit and shows it" {
+    let s = filled()
+    // Rows: BRANCHES, main, old, STASHES, the stash.
+    let work = update(mut s, .Row { part: .Sidebar, row: 2 })
+    assert s.pick == .Commit { id: "a" } && work.len() == 1
+    let _ = update(mut s, .Search { text: "nothing like this" })
+    let _ = update(mut s, .Row { part: .Sidebar, row: 1 })
+    assert s.pick == .Commit { id: "c" } && s.query == "" && s.rows.count == 3
+}
+
+test "picking a stash compares it with the commit it was made on" {
+    let s = filled()
+    let work = update(mut s, .Row { part: .Sidebar, row: 4 })
+    assert work[0] is .Read(.Files { id, parent, .. }) && id == "s" && parent == .Some("s^1")
+    assert s.picked is .Some(c) && c.subject == "On main: try"
+}
+
+test "a branch whose commit hasn't arrived yet is filled in later" {
+    let s = State.new()
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("far", "z")], stashes: [], head: .None })
+    assert update(mut s, .Row { part: .Sidebar, row: 1 }).len() == 0
+    assert s.pick == .Commit { id: "z" } && s.picked is .None
+    let work = apply(mut s, .History { seq: 1, part: [child("z", "y")] })
+    assert work.len() == 1 && work[0] is .Read(.Files { id, parent, .. }) && id == "z" && parent == .Some("y")
+    assert s.picked is .Some(c) && c.id == "z"
+}
+
+test "groups in the sidebar fold" {
+    let s = filled()
+    assert s.side.len() == 5
+    let _ = update(mut s, .Row { part: .Sidebar, row: 0 })
+    assert s.side.len() == 3 && s.side_rows.count == 3
+    let _ = update(mut s, .Row { part: .Sidebar, row: 0 })
+    assert s.side.len() == 5
+}
+
+test "detached HEAD shows the short id" {
+    let s = filled()
+    assert where_head_is(s) == "main"
+    s.refs[0].current = false
+    s.head = .Some(HEAD)
+    assert where_head_is(s) == "HEAD detached at 1234567"
+    s.head = .None
+    assert where_head_is(s) == "no commits yet"
+}
+
+priv fn drag(mut s: State, part: Part, by: f32) {
+    let _ = update(mut s, .Drag { part, kind: .Start, by: 0.0 })
+    let _ = update(mut s, .Drag { part, kind: .Move, by })
+    let _ = update(mut s, .Drag { part, kind: .End, by })
+}
+
+test "panes stay within limits" {
+    let s = filled()
+    let _ = update(mut s, .Resized { w: 2400.0, h: 1200.0 })
+    drag(mut s, .Sidebar, 5000.0)
+    assert s.panes.sidebar == 480.0
+    drag(mut s, .Sidebar, -5000.0)
+    assert s.panes.sidebar == 140.0
+    drag(mut s, .History, 5000.0)
+    assert s.panes.history == 0.85
+    drag(mut s, .History, -5000.0)
+    assert s.panes.history == 0.15
+    drag(mut s, .Files, 5000.0)
+    assert s.panes.files == 640.0
+    drag(mut s, .Files, -5000.0)
+    assert s.panes.files == 200.0
+    drag(mut s, .Files, 100.0)
+    assert s.panes.files == 300.0
+}
+
+test "a cancelled drag puts the divider back" {
+    let s = filled()
+    let _ = update(mut s, .Drag { part: .Sidebar, kind: .Start, by: 0.0 })
+    let _ = update(mut s, .Drag { part: .Sidebar, kind: .Move, by: 90.0 })
+    assert s.panes.sidebar == 310.0
+    let _ = update(mut s, .Drag { part: .Sidebar, kind: .Cancel, by: 90.0 })
+    assert s.panes.sidebar == 220.0
+}
+
+test "wide panes leave room for the rest in a small window" {
+    let s = filled()
+    s.panes = Panes { sidebar: 480.0, history: 0.5, files: 640.0 }
+    let _ = update(mut s, .Resized { w: 900.0, h: 600.0 })
+    let l = s.layout()
+    assert l.sidebar >= 140.0 && l.files >= 160.0 && l.sidebar + l.files + l.message + 4.0 * GAP == 900.0 && l.message >= 160.0
+    // What was chosen comes back with the room for it.
+    let _ = update(mut s, .Resized { w: 2400.0, h: 600.0 })
+    assert s.layout().sidebar == 480.0 && s.layout().files == 640.0
+}
+
+test "a failure takes its room from the lists, so their last rows can still be reached" {
+    let s = filled()
+    let before = s.rows.view
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no" } })
+    assert s.rows.view < before
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    assert s.rows.view == before
+}
+
+test "how long ago" {
+    let day: i64 = 86_400
+    assert ago(1000, 1000) == "just now" && ago(1000, 2000) == "just now" && ago(1000, 700) == "5m ago"
+    assert ago(day, day - 7200) == "2h ago" && ago(10 * day, 8 * day) == "2d ago"
+    assert ago(100 * day, 10 * day) == "3mo ago" && ago(1000 * day, 100 * day) == "2y ago" && ago(1000, 0) == ""
+}
+
+test "clicks land on the row that is drawn there" {
+    let s = filled()
+    let w = scene(s)
+    let l = s.layout()
+    let x = l.sidebar + 2.0 * GAP + 200.0
+    let y = HEADER_HEIGHT + CARD_PAD + 24.0 * 1.0 + 12.0
+    mouse(mut w, mut s, .Down { x, y })
+    mouse(mut w, mut s, .Up { x, y })
+    assert s.pick == .Commit { id: "b" }
+    let side = HEADER_HEIGHT + CARD_PAD + 24.0 * 2.0 + 12.0
+    mouse(mut w, mut s, .Down { x: 60.0, y: side })
+    mouse(mut w, mut s, .Up { x: 60.0, y: side })
+    assert s.pick == .Commit { id: "a" }
+}
+
+test "the wheel scrolls the list under the pointer" {
+    let s = filled()
+    let files: Vec<bloodline.core.FileChange> = []
+    for i in 0..200 { files.push(some_file("f$i")) }
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = apply(mut s, .Files { seq: 2, files })
+    let w = scene(s)
+    let l = s.layout()
+    mouse(mut w, mut s, .Wheel { x: l.sidebar + 60.0, y: 700.0, dy: 240.0 })
+    assert s.file_rows.shown().anchor == 10 && s.rows.shown().anchor == 0
+}
+
+test "dividers follow the mouse" {
+    let s = filled()
+    let w = scene(s)
+    let x = GAP + 220.0 + GAP / 2.0
+    mouse(mut w, mut s, .Move { x, y: 300.0 })
+    assert s.over == .Some(.Sidebar)
+    mouse(mut w, mut s, .Down { x, y: 300.0 })
+    for i in 1..11 { mouse(mut w, mut s, .Move { x: x + i.to_f32() * 5.0, y: 300.0 }) }
+    assert s.panes.sidebar == 270.0
+    mouse(mut w, mut s, .Up { x: x + 50.0, y: 300.0 })
+    mouse(mut w, mut s, .Move { x: 500.0, y: 300.0 })
+    assert s.panes.sidebar == 270.0 && s.over is .None
+}
+
+test "draws at 900×600 and 1600×1000" {
+    for size in [ui.Size { w: 900.0, h: 600.0 }, ui.Size { w: 1600.0, h: 1000.0 }] {
+        let s = filled()
+        let _ = update(mut s, .Resized { w: size.w, h: size.h })
+        let _ = update(mut s, .Row { part: .History, row: 1 })
+        let _ = apply(mut s, .Files { seq: 2, files: [some_file("a/b"), some_file("c")] })
+        let w = scene(s)
+        assert w.node_count() > 40
+        // The lists end where the state thinks they do.
+        let l = s.layout()
+        assert HEADER_HEIGHT + l.history + GAP + l.details + GAP == size.h
+        assert s.rows.view == l.history - 2.0 * CARD_PAD && s.side_rows.view == l.body - 2.0 * CARD_PAD
+    }
+}
+
+test "a graph far too wide still draws every row" {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let part: Vec<bloodline.core.Commit> = []
+    for i in 0..400 { part.push(child("tip$i", "base$i")) }
+    let _ = apply(mut s, .History { seq: 1, part })
+    let _ = update(mut s, .Wheel { part: .History, dy: 100_000.0 })
+    assert s.lines[399].width == 400 && graph_width(s.lines[399]) == LANE * MAX_LANES.to_f32()
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, graph_width(s.lines[399]), ROW_HEIGHT), 0)
+    paint_graph(s.lines[399], false, mut c)
+    // Two halves for each lane drawn, and the dot.
+    assert c.len() <= 2 * MAX_LANES.to_u64() + 1 && c.dropped() == 0
+    assert scene(s).node_count() > 40
+}
+
+test "names that differ only at the end stay apart when shortened" {
+    let a = shorten("origin/bugfix/avm-deployment-one", 200.0, 100.0)
+    let b = shorten("origin/bugfix/avm-deployment-two", 200.0, 100.0)
+    assert a != b && a.starts_with("origin") && a.ends_with("one") && a.char_count() <= 16
+    assert shorten("main", 30.0, 100.0) == "main" && shorten("main", 0.0, -5.0) == "main"
+    assert shorten("main", 30.0, -5.0).char_count() <= 1
+}
