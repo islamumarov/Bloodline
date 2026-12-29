@@ -1,0 +1,74 @@
+/// Lays out the history graph one commit at a time, so rows can be drawn while more arrive.
+/// A lane is a column. It is busy while a commit further down is still to come in it.
+namespace bloodline.core
+
+priv const COLORS: u64 = 8
+
+/// A line across half a row, from one lane to another.
+@derive(Copy, Eq, Show)
+pub struct GraphLine { from: u32, to: u32, color: u8 }
+
+/// `top` lines run from the row's upper edge to its middle, `bottom` lines from the middle down.
+/// `width` is how many lanes the row takes up.
+pub struct GraphRow { node: u32, color: u8, top: Vec<GraphLine>, bottom: Vec<GraphLine>, width: u32 }
+
+/// `waits_for` is the id of the next commit in this lane, or empty when the lane is free.
+priv struct Lane { waits_for: str, color: u8 }
+
+pub struct Graph {
+    priv lanes: Vec<Lane> = []
+    /// How many times a lane has become busy. Picks the next colour.
+    priv started: u64 = 0
+}
+
+pub fn Graph.new() -> Graph { Graph {} }
+
+/// Places the next commit. Commits must come before their parents, as Git lists them.
+pub fn Graph.push(mut g: Graph, id: str, parents: Vec<str>) -> GraphRow {
+    let known = g.waiting(id)
+    let node = known ?? g.start(id)
+    let color = g.lanes[node].color
+    let top: Vec<GraphLine> = []
+    let bottom: Vec<GraphLine> = []
+    for i in 0..g.lanes.len() {
+        if g.lanes[i].waits_for.is_empty() { continue }
+        let ends_here = g.lanes[i].waits_for == id
+        // A branch tip has nothing above it.
+        if i != node || known is .Some(_) { top.push(line(i, if ends_here { node } else { i }, g.lanes[i].color)) }
+        if ends_here { g.lanes[i].waits_for = "" } else { bottom.push(line(i, i, g.lanes[i].color)) }
+    }
+    for k in 0..parents.len() {
+        let lane = node
+        if k == 0 {
+            // The branch goes on in the same lane and colour.
+            g.lanes[node].waits_for = parents[0].clone()
+        } else {
+            lane = g.waiting(parents[k]) ?? g.start(parents[k])
+        }
+        bottom.push(line(node, lane, g.lanes[lane].color))
+    }
+    let busy = g.lanes.len()
+    while busy > 0 && g.lanes[busy - 1].waits_for.is_empty() { busy -= 1 }
+    g.lanes.truncate(busy)
+    let width = node.to_u32() + 1
+    for l in top { width = std.num.max(width, l.from + 1) }
+    for l in bottom { width = std.num.max(width, l.to + 1) }
+    GraphRow { node: node.to_u32(), color, top, bottom, width }
+}
+
+priv fn line(from: u64, to: u64, color: u8) -> GraphLine { GraphLine { from: from.to_u32(), to: to.to_u32(), color } }
+
+/// The leftmost lane waiting for `id`.
+priv fn Graph.waiting(g: Graph, id: str) -> Option<u64> {
+    for i in 0..g.lanes.len() { if g.lanes[i].waits_for == id { return .Some(i) } }
+    .None
+}
+
+/// Makes the first free lane, or a new one, wait for `id` in the next colour.
+priv fn Graph.start(mut g: Graph, id: str) -> u64 {
+    let lane = Lane { waits_for: id.clone(), color: (g.started % COLORS).to_u8() }
+    g.started += 1
+    let i = g.waiting("") ?? g.lanes.len()
+    if i == g.lanes.len() { g.lanes.push(move lane) } else { g.lanes[i] = move lane }
+    i
+}
