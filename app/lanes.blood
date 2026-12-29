@@ -1,0 +1,44 @@
+/// Lanes do the work, so the window never waits for Git.
+namespace bloodline
+
+/// Work for a lane. `seq` numbers the histories asked for, newest highest.
+pub enum Ask {
+    Open { path: str }
+    History { seq: u64, place: bloodline.repo.Place }
+}
+
+pub enum Answer {
+    Opened { place: bloodline.repo.Place }
+    History { seq: u64, part: Vec<bloodline.core.Commit> }
+    HistoryDone { seq: u64 }
+    /// `seq` is 0 for work that isn't numbered.
+    Failed { seq: u64, what: str, fault: bloodline.repo.Fault }
+}
+
+/// Queues an answer, then wakes the window to come and get it.
+pub fn post(out: std.sync.Channel<Answer>, wake: i32, move a: Answer) needs { Pipe } {
+    let _ = out.send(move a)
+    let _ = Pipe.write(wake, [1u8]) ?? 0
+}
+
+/// Runs until `asks` is closed. A history stops early once `latest` holds another number.
+pub fn history_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, latest: std.sync.Atomic<u64>) needs { bloodline.repo.Repo, Pipe } {
+    loop {
+        let ask = asks.recv() catch { _ => break }
+        match move ask {
+            .Open { path } => match try bloodline.repo.Repo.open(path) {
+                .Ok(place) => post(out, wake, .Opened { place })
+                .Err(fault) => post(out, wake, .Failed { seq: 0, what: "open", fault })
+            }
+            .History { seq, place } => {
+                let halt = bloodline.repo.Halt { latest, mine: seq }
+                match try bloodline.repo.Repo.history(place, halt, { move part => post(out, wake, .History { seq, part }) }) {
+                    .Ok(_) => post(out, wake, .HistoryDone { seq })
+                    // Something newer was asked for, so nobody is waiting for this.
+                    .Err(.Cancelled) => {}
+                    .Err(fault) => post(out, wake, .Failed { seq, what: "history", fault })
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+/// A pipe that wakes the window. The window loop can wait on a file but not on a channel, so
+/// whoever puts an answer in the channel also writes one byte here.
+namespace bloodline
+
+@repr(C) @derive(Copy)
+pub struct Wake { read: i32 = -1, write: i32 = -1 }
+
+pub shareable extern service Pipe {
+    fn pipe(mut fds: Wake) -> i32 fails { std.os.Errno } = "pipe"
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"
+}
+
+pub fn Wake.open() -> Wake needs { Pipe } fails { std.os.Errno } {
+    let w = Wake {}
+    let _ = Pipe.pipe(mut w)?
+    w
+}
+
+/// Takes up to 64 bytes out of the pipe and says how many. Call it only when some are waiting.
+/// If more are left, the pipe simply wakes the window again.
+pub fn Wake.clear(w: Wake) -> u64 needs { Pipe } {
+    let buf: [u8; 64] = [0u8; 64]
+    (Pipe.read(w.read, mut buf) ?? 0).to_u64()
+}

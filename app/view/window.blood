@@ -1,0 +1,29 @@
+namespace bloodline
+
+pub const HEADER_HEIGHT: f32 = 44.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let theme = ui.Theme.dark()
+    let ground = v.style(ui.Style { bg: .Some(theme.bg) })
+    v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
+        draw_header(s, mut v)
+        if s.failure is .Some(words) {
+            let warn = v.style(ui.Style { color: .Some(theme.accent), font: ui.Font.sized(13.0, 0) })
+            v.row("failure", ui.Box { pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 8.0 } }) { mut v => v.text_box("words", words, .Fill, .Hug, warn) }
+        }
+        if s.screen == .Main { draw_history(s, mut v) }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Wheel { dy }), _ => .Pass } }
+}
+
+priv fn draw_header(s: State, mut v: ui.View<Msg>) {
+    let theme = ui.Theme.dark()
+    let title = v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(15.0, 0) })
+    let quiet = v.style(ui.Style { color: .Some(theme.muted), font: ui.Font.sized(12.0, 0) })
+    let name = match s.place { .Some(p) => p.root.clone(), .None => "Bloodline" }
+    let detail = if s.screen == .Start { "" } else if s.loading { "${s.commits.len()} commits, loading" } else { "${s.commits.len()} commits" }
+    v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
+        v.text("name", name, title)
+        v.text("detail", detail, quiet)
+    }
+}

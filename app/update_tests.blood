@@ -1,0 +1,138 @@
+namespace bloodline
+
+pub fn some_place(root: str) -> bloodline.repo.Place {
+    bloodline.repo.Place { root: root.clone(), git_dir: "$root/.git", common_dir: "$root/.git" }
+}
+
+pub fn some_commit(id: str) -> bloodline.core.Commit {
+    bloodline.core.Commit { id: id.clone(), parents: [], author: "Ann", email: "ann@example.com", time: 1, subject: "subject of $id", message: "subject of $id" }
+}
+
+/// A state whose repository is open and waiting for history number 1.
+priv fn opened() -> State {
+    let s = State.new()
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    s
+}
+
+priv fn many(n: u64) -> Vec<bloodline.core.Commit> {
+    let out: Vec<bloodline.core.Commit> = []
+    for i in 0..n { out.push(some_commit("c$i")) }
+    out
+}
+
+test "an opened repository asks for its history" {
+    let s = State.new()
+    assert s.screen == .Start
+    let work = apply(mut s, .Opened { place: some_place("/r") })
+    assert s.screen == .Main && s.loading
+    assert work.len() == 1 && work[0] is .History(.History { seq: 1, place }) && place.root == "/r"
+}
+
+test "parts append in order" {
+    let s = opened()
+    let _ = apply(mut s, .History { seq: 1, part: [some_commit("a"), some_commit("b")] })
+    let _ = apply(mut s, .History { seq: 1, part: [some_commit("c")] })
+    assert s.commits.len() == 3 && s.commits[0].id == "a" && s.commits[2].id == "c" && s.loading
+    let _ = apply(mut s, .HistoryDone { seq: 1 })
+    assert !s.loading
+}
+
+test "an answer with an old seq changes nothing" {
+    let s = opened()
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    let _ = apply(mut s, .History { seq: 1, part: [some_commit("old")] })
+    let _ = apply(mut s, .HistoryDone { seq: 1 })
+    let _ = apply(mut s, .Failed { seq: 1, what: "history", fault: .Stale })
+    assert s.commits.len() == 0 && s.loading && s.failure is .None
+}
+
+test "a new history replaces the one on screen" {
+    let s = opened()
+    let _ = apply(mut s, .History { seq: 1, part: many(500) })
+    let _ = update(mut s, .Resized { h: 240.0 })
+    let _ = update(mut s, .Wheel { dy: 5000.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    let _ = apply(mut s, .History { seq: 2, part: [some_commit("new")] })
+    assert s.commits.len() == 1 && s.rows.shown().first == 0
+}
+
+test "a failure is kept for display" {
+    let s = opened()
+    let _ = apply(mut s, .Failed { seq: 1, what: "history", fault: .Git { command: "git log", output: "bad object", code: 128 } })
+    assert !s.loading && s.failure is .Some(f) && f.contains("git log") && f.contains("bad object")
+}
+
+test "a folder that can't be opened says so, whatever is open now" {
+    let s = opened()
+    let _ = apply(mut s, .Failed { seq: 0, what: "open", fault: .Io { message: "no such folder" } })
+    assert s.failure is .Some(f) && f.contains("no such folder")
+}
+
+test "scrolling stops at both ends" {
+    let l = RowList { count: 100, view: 240.0 }
+    l.scroll_by(-50.0)
+    assert l.shown().anchor == 0 && l.shown().top == 0.0
+    l.scroll_by(36.0)
+    assert l.shown().anchor == 1 && l.shown().top == -12.0
+    l.scroll_by(1_000_000.0)
+    // 100 rows of 24 pt in a 240 pt view: the last screen starts at row 90.
+    assert l.shown().anchor == 90 && l.shown().top == 0.0 && l.shown().end == 100
+}
+
+test "a list shorter than the window doesn't scroll" {
+    let l = RowList { count: 3, view: 240.0 }
+    l.scroll_by(100.0)
+    assert l.shown().first == 0 && l.shown().end == 3 && l.shown().anchor == 0
+}
+
+test "a taller window pulls the last rows down with it" {
+    let l = RowList { count: 100, view: 240.0 }
+    l.scroll_by(1_000_000.0)
+    l.resize(480.0)
+    assert l.shown().anchor == 80
+}
+
+test "the end of a very long list is exact" {
+    let l = RowList { count: 5_000_000, view: 240.0 }
+    l.scroll_by(1_000_000_000.0)
+    assert l.shown().anchor == 4_999_990 && l.shown().top == 0.0
+}
+
+priv fn nodes(commits: u64) -> u64 {
+    let s = opened()
+    let _ = update(mut s, .Resized { h: 800.0 })
+    let _ = apply(mut s, .History { seq: 1, part: many(commits) })
+    let w = ui.Scene.open<Msg>(4096, 1000.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    w.node_count()
+}
+
+test "the list draws only visible rows" {
+    let s = opened()
+    let _ = update(mut s, .Resized { h: 800.0 })
+    let _ = apply(mut s, .History { seq: 1, part: many(10_000) })
+    let at = s.rows.shown()
+    assert at.end - at.first < 80 && at.end - at.first >= 34
+    // Ten times the commits, the same work.
+    assert nodes(1_000) == nodes(10_000) && nodes(10) < nodes(1_000)
+}
+
+test "closing the window quits" {
+    let s = opened()
+    let work = update(mut s, .Quit)
+    assert work.len() == 1 && work[0] is .Quit
+}
+
+test "the scroll test adds up its numbers" {
+    let n = Numbers.of([8_300, 8_400, 8_300, 8_300, 30_000])
+    assert n.frames == 5 && n.median_us == 8_300 && n.late == 1 && n.worst_us == 30_000
+    assert Numbers.of([]).frames == 0
+}
+
+test "arguments" {
+    assert read_args(["/r"]) == Options { path: "/r", scroll_seconds: 0 }
+    assert read_args(["/r", "--scroll-test", "10"]) == Options { path: "/r", scroll_seconds: 10 }
+    assert read_args([]) == Options { path: ".", scroll_seconds: 0 }
+}

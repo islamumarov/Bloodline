@@ -1,0 +1,42 @@
+namespace bloodline
+
+/// Runs the history lane over `asks` until they are used up, and gives what it posted.
+priv fn posted(move script: bloodline.repo.Script, latest: std.sync.Atomic<u64>, move asks: Vec<Ask>) -> Vec<Answer> needs { Pipe } {
+    let queue = std.sync.Channel.unbounded<Ask>()
+    let out = std.sync.Channel.unbounded<Answer>()
+    for a in move asks { let _ = queue.send(move a) }
+    queue.close()
+    let got: Vec<Answer> = []
+    let wake = Wake.open() ?? Wake {}
+    provide { bloodline.repo.Repo.Memory(move script) } { history_lane(queue, out, wake.write, latest) }
+    while out.try_recv() is .Ok(a) { got.push(move a) }
+    // One byte per answer is what wakes the window.
+    if got.len() > 0 { assert wake.clear() == got.len() }
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move out)
+    got
+}
+
+test "history_lane posts parts, then done" { provide { Pipe } {
+    let latest = std.sync.Atomic.new<u64>(7)
+    let script = bloodline.repo.Script { history: [[some_commit("a")], [some_commit("b")]] }
+    let got = posted(move script, latest, [.History { seq: 7, place: some_place("/r") }])
+    assert got.len() == 3
+    assert got[0] is .History { seq: 7, part } && part[0].id == "a"
+    assert got[1] is .History { seq: 7, part } && part[0].id == "b"
+    assert got[2] is .HistoryDone { seq: 7 }
+} }
+
+test "a history nobody wants any more posts nothing" { provide { Pipe } {
+    let latest = std.sync.Atomic.new<u64>(8)
+    let script = bloodline.repo.Script { history: [[some_commit("a")]] }
+    assert posted(move script, latest, [.History { seq: 7, place: some_place("/r") }]).len() == 0
+} }
+
+test "opening answers with the place or with the failure" { provide { Pipe } {
+    let latest = std.sync.Atomic.new<u64>(0)
+    let good = posted(bloodline.repo.Script { place: .Some(some_place("/r")) }, latest, [.Open { path: "/r/sub" }])
+    assert good.len() == 1 && good[0] is .Opened { place } && place.root == "/r"
+    let bad = posted(bloodline.repo.Script {}, latest, [.Open { path: "/nowhere" }])
+    assert bad.len() == 1 && bad[0] is .Failed { what: "open", .. }
+} }

@@ -54,7 +54,7 @@ scripts/  check.sh  bundle.sh  speed.sh
 core/     history  graph  refs  changes  diff  words  status            (each .blood + _tests.blood)
 repo/     git  repo  live  memory  place  reader  clean  watcher  changes  shell_env  sync
           testkit_tests.blood   (temporary repositories for tests)
-app/      main  wake  lanes  state  update  actions  settings  system  paint  scroll_test
+app/      main  wake  lanes  state  update  actions  settings  system  paint  pacing
           view/  window  sidebar  history  details  diff  worktree  dialogs  start
 ```
 
@@ -143,7 +143,7 @@ Every operation takes its `Place`, so queued work can never run in the wrong rep
 
 ### Task 3: A window that streams and scrolls. STOP HERE if it fails
 
-**Files:** Create `app/package.blood`, `app/main.blood`, `app/wake.blood`, `app/lanes.blood`, `app/state.blood`, `app/update.blood`, `app/view/window.blood`, `app/view/history.blood`, `app/scroll_test.blood`, `app/lanes_tests.blood`, `app/update_tests.blood`. Modify `workspace.blood`.
+**Files:** Create `app/package.blood`, `app/main.blood`, `app/wake.blood`, `app/lanes.blood`, `app/state.blood`, `app/update.blood`, `app/view/window.blood`, `app/view/history.blood`, `app/pacing.blood`, `app/lanes_tests.blood`, `app/update_tests.blood`. Modify `workspace.blood`.
 
 **Interfaces**
 - Consumes: `repo.Repo`, `repo.Place`, `repo.Halt`, `core.Commit`

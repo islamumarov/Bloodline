@@ -1,0 +1,122 @@
+namespace bloodline
+
+@derive(Copy, Eq)
+priv enum Win { Main }
+
+priv const SCROLL_STEP: f32 = 60.0
+/// The longest to wait for Git before opening the window anyway.
+priv const HEAD_START_NS: u64 = 100_000_000
+
+@derive(Eq, Show)
+pub struct Options { path: str, scroll_seconds: u64 = 0 }
+
+pub fn read_args(args: [str]) -> Options {
+    let o = Options { path: "." }
+    let i: u64 = 0
+    while i < args.len {
+        if args[i] == "--scroll-test" && i + 1 < args.len {
+            o.scroll_seconds = std.num.parse_u64(args[i + 1]) ?? 0
+            i += 2
+        } else {
+            o.path = args[i].clone()
+            i += 1
+        }
+    }
+    o
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Pipe } {
+        let options = read_args(std.os.args())
+        let env: Vec<str> = []
+        for entry in std.sys.Env.vars() { let (key, value) = entry; env.push("$key=$value") }
+        let wake = Wake.open() catch { e => { std.sys.Stdio.eprintln("no pipe: $e"); return 1 } }
+        let program = "git"
+        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, wake) }
+    }
+}
+
+priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+    let asks = std.sync.Channel.unbounded<Ask>()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let latest = std.sync.Atomic.new<u64>(0)
+    let s = State.new()
+    let testing = options.scroll_seconds > 0
+    let took: Vec<u64> = []
+    let started = std.sys.Clock.now()
+    let opened: u64 = 0
+    let first_rows: u64 = 0
+    let arrived = false
+    let r = ui.app.Runner.open<Win, Msg>()
+    let _ = asks.send(.Open { path: options.path.clone() })
+    scope {
+        let lane = fork { history_lane(asks, out, wake.write, latest) }
+        // Opening the window blocks this thread for about 200 ms. With the repository known first,
+        // Git reads the history meanwhile and the rows are there almost at once.
+        if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), asks, latest) }
+        let before = std.sys.Clock.now()
+        while r.next(mut s,
+            { s, mut sh =>
+                sh.window(.Main, "Bloodline", 1200.0, 800.0)
+                sh.on_change({ info => .Resized { h: info.h } })
+                sh.on_close(.Quit)
+                sh.fd(wake.read, .Wake)
+                if testing { sh.frame() }
+            },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move m, mut cmds =>
+                let quit = if m is .Wake { take_answers(mut s, wake, asks, out, latest) } else { hand_out(update(mut s, move m), asks, latest) }
+                if quit { cmds.quit() }
+            }
+        ) {
+            let now = std.sys.Clock.now()
+            // A turn draws before it takes answers, so rows show up one turn after they arrive.
+            if first_rows == 0 && arrived { first_rows = now - started }
+            arrived = s.commits.len() > 0
+            if testing {
+                // The first turn opens the window, so it isn't a frame.
+                if opened == 0 { opened = now } else { took.push((now - before) / 1000) }
+                s.rows.scroll_by(SCROLL_STEP)
+                r.invalidate_all()
+                if now - started > options.scroll_seconds * 1_000_000_000 { r.request_quit() }
+            }
+            before = now
+        }
+        // Stops a history still being read, and ends the lane once its queue is empty.
+        latest.store(std.u64.MAX, .Release)
+        asks.close()
+        r.close()
+        let _ = std.tasks.Task.join(move lane)
+    }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move out)
+    if testing {
+        let n = Numbers.of(took)
+        std.sys.Stdio.eprintln("commits=${s.commits.len()} window_open_us=${(opened - started) / 1000} first_rows_us=${first_rows / 1000} frames=${n.frames} median_us=${n.median_us} late=${n.late} worst_us=${n.worst_us}")
+    }
+    0
+}
+
+priv fn take_answers(mut s: State, wake: Wake, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, latest: std.sync.Atomic<u64>) -> bool needs { Pipe } {
+    let _ = wake.clear()
+    let quit = false
+    while out.try_recv() is .Ok(a) { if hand_out(apply(mut s, move a), asks, latest) { quit = true } }
+    quit
+}
+
+/// Gives work to the lanes. True means quit.
+priv fn hand_out(move work: Vec<Do>, asks: std.sync.Channel<Ask>, latest: std.sync.Atomic<u64>) -> bool {
+    let quit = false
+    for w in move work {
+        match move w {
+            .Read(ask) => { let _ = asks.send(move ask) }
+            .History(ask) => {
+                // Set before sending, so a history still running stops and makes way.
+                if ask is .History { seq, .. } { latest.store(seq, .Release) }
+                let _ = asks.send(move ask)
+            }
+            .Quit => quit = true
+        }
+    }
+    quit
+}

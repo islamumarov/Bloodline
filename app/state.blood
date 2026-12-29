@@ -1,0 +1,31 @@
+namespace bloodline
+
+@derive(Copy, Eq)
+pub enum Screen { Start, Main }
+
+/// Everything the window draws.
+pub struct State {
+    screen: Screen = .Start
+    place: Option<bloodline.repo.Place> = .None
+    commits: Vec<bloodline.core.Commit> = []
+    rows: RowList = RowList {}
+    /// The number of the newest history asked for. Answers with an older one are ignored.
+    seq: u64 = 0
+    loading: bool = false
+    /// What went wrong last, ready to show.
+    failure: Option<str> = .None
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Copy)
+pub enum Msg {
+    /// Answers are waiting in the channel.
+    Wake
+    Wheel { dy: f32 }
+    Resized { h: f32 }
+    Quit
+}
+
+/// Work `update` and `apply` hand to `main`, which owns the lanes.
+pub enum Do { Read(Ask), History(Ask), Quit }

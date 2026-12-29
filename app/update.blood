@@ -1,0 +1,56 @@
+namespace bloodline
+
+/// Changes the state for something the user did. Touches nothing outside it.
+pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
+    match m {
+        .Wake => {}
+        .Wheel { dy } => s.rows.scroll_by(dy)
+        .Resized { h } => s.rows.resize(h - HEADER_HEIGHT)
+        .Quit => return [.Quit]
+    }
+    []
+}
+
+/// Changes the state for an answer from a lane.
+pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
+    match move a {
+        .Opened { place } => {
+            s.seq += 1
+            s.screen = .Main
+            s.commits = []
+            s.rows = RowList { view: s.rows.view }
+            s.failure = .None
+            s.loading = true
+            let ask = Ask.History { seq: s.seq, place: place.clone() }
+            s.place = .Some(place)
+            return [.History(move ask)]
+        }
+        .History { seq, part } => {
+            if seq != s.seq { return [] }
+            s.commits.append_move(move part)
+            s.rows.count = s.commits.len()
+        }
+        .HistoryDone { seq } => { if seq == s.seq { s.loading = false } }
+        .Failed { seq, what, fault } => {
+            // Opening isn't numbered, so its failure always counts.
+            if seq != s.seq && what != "open" { return [] }
+            s.loading = false
+            s.failure = .Some(explain(fault))
+        }
+    }
+    []
+}
+
+/// Git's command and own words where there are any.
+pub fn explain(fault: bloodline.repo.Fault) -> str {
+    match fault {
+        .Git { command, output, .. } => "$command\n$output"
+        .Io { message } => message.clone()
+        .Blocked { reason } => reason.clone()
+        .Rejected { output } => output.clone()
+        .Unmerged { branch } => "$branch has commits that aren't merged"
+        .Diverged => "The branches have diverged"
+        .Stale => "The file changed in the meantime"
+        .Cancelled => "Stopped"
+    }
+}

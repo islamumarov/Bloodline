@@ -1,0 +1,17 @@
+/// `bloodline PATH --scroll-test 10` scrolls by itself for ten seconds and says how even the
+/// frames were.
+namespace bloodline
+
+@derive(Copy)
+pub struct Numbers { frames: u64 = 0, median_us: u64 = 0, late: u64 = 0, worst_us: u64 = 0 }
+
+/// Sums up how long each frame took. A frame is late when it took over 1.5 times the median.
+pub fn Numbers.of(took_us: [u64]) -> Numbers {
+    if took_us.len == 0 { return Numbers {} }
+    let sorted = took_us.to_vec()
+    sorted.sort()
+    let median_us = sorted[sorted.len() / 2]
+    let late: u64 = 0
+    for t in took_us { if t * 2 > median_us * 3 { late += 1 } }
+    Numbers { frames: took_us.len, median_us, late, worst_us: sorted[sorted.len() - 1] }
+}

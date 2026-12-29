@@ -1,0 +1,53 @@
+namespace bloodline
+
+pub const ROW_HEIGHT: f32 = 24.0
+
+/// Lengths are whole 1/64 pt, so positions stay exact however long the list gets.
+priv const UNIT: f32 = 64.0
+priv const ROW: i64 = 24 * 64
+/// Rows drawn beyond each edge, so a fast flick never shows a gap.
+priv const SPARE: u64 = 4
+
+/// Which rows of equal height are on screen. Unlike `ui.VList` it has no fixed capacity.
+@derive(Copy)
+pub struct RowList { count: u64 = 0, view: f32 = 0.0, priv offset: i64 = 0 }
+
+pub fn RowList.scroll_by(mut l: RowList, dy: f32) { l.move_to(l.offset.saturating_add((dy * UNIT).to_i64())) }
+
+pub fn RowList.resize(mut l: RowList, view: f32) {
+    l.view = view
+    l.move_to(l.offset)
+}
+
+priv fn RowList.move_to(mut l: RowList, offset: i64) {
+    let end = l.count.to_i64() * ROW - (l.view * UNIT).to_i64()
+    l.offset = std.num.max(std.num.min(offset, end), 0)
+}
+
+pub fn RowList.shown(l: RowList) -> ui.ListAt {
+    let anchor = (l.offset / ROW).to_u64()
+    let last = ((l.offset + (l.view * UNIT).to_i64() + ROW - 1) / ROW).to_u64()
+    let within = (l.offset % ROW).to_f32() / UNIT
+    ui.ListAt { first: anchor.saturating_sub(SPARE), end: std.num.min(last + SPARE, l.count), anchor, top: 0.0 - within, sticky: .None, count: l.count }
+}
+
+pub fn draw_history(s: State, mut v: ui.View<Msg>) {
+    let theme = ui.Theme.dark()
+    let quiet = v.style(ui.Style { color: .Some(theme.subtle), font: ui.Font.sized(12.0, 0) })
+    let plain = v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(13.0, 0) })
+    // Text wraps when it doesn't fit. A box one line high keeps only the first line.
+    let line = v.style(ui.Style { clip_children: true })
+    let at = s.rows.shown()
+    v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+        for i in at.first..at.end {
+            let c = s.commits[i]
+            v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
+                v.text_box("id", short(c.id), .Fixed { pt: 60.0 }, .Hug, quiet)
+                v.col("line", ui.Box { h: .Fixed { pt: 17.0 }, style: line }) { mut v => v.text_box("subject", c.subject, .Fill, .Hug, plain) }
+                v.col("by", ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 17.0 }, style: line }) { mut v => v.text_box("author", c.author, .Fill, .Hug, quiet) }
+            }
+        }
+    }
+}
+
+priv fn short(id: str) -> str { if id.len() > 7 { id[0..7].clone() } else { id.clone() } }
