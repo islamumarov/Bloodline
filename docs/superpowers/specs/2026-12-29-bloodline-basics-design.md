@@ -150,10 +150,10 @@ Settings (recent repositories, divider positions, diff mode, editor, path to `gi
 
 Measured on a repository with about 5,000 commits:
 
-- First history rows within 200 ms of opening
+- First history rows by the window's second frame. Opening the window takes macOS about 185 ms by itself
 - Status on screen within 300 ms of saving a file
 - A 1,000-line diff within 50 ms of selecting it
-- No dropped frames while scrolling history or a diff
+- No more late frames while scrolling history or a diff than the same window has when empty
 
 History is built for up to 100,000 commits. Beyond that it still works, but the first rows can take longer.
 

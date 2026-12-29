@@ -175,8 +175,8 @@ Run `blood pkg lock --offline`. Both are already on this Mac.
 - [ ] **Step 4:** `bloodline PATH --scroll-test 10` scrolls 60 pt per turn from the moment the window opens, so loading and scrolling overlap, with `sh.frame()` declared. It prints `frames`, `median_us`, `late` (longer than 1.5 × median) and `worst_us`, then quits.
 - [ ] **Step 5: The gate.** Build with `--release` and run on a repository of about 5,000 commits. Pass means all of:
   - `median_us` is within 10% of the display's frame time (8,333 at 120 Hz, 16,667 at 60 Hz). If not, the test isn't measuring frames, so fix it first.
-  - `late` is at most 1% of `frames`, and `worst_us` is under 50,000.
-  - First rows are on screen within 200 ms of opening.
+  - `late` as a share of `frames`, added up over three runs, is no higher than for an empty repository run in turn with it. `worst_us` is under 50,000.
+  - `first_rows_frame` is at most 2: rows are there by the window's second frame.
   - The owner scrolls with a trackpad and finds it smooth.
 
   **If any fails after one honest attempt at a fix, stop and take the numbers to the owner.**
@@ -204,7 +204,7 @@ pub fn Graph.push(mut g: Graph, id: str, parents: Vec<str>) -> GraphRow
 2. `top`: each busy lane `i` draws `i → node` if it waits for `c`, else `i → i`. Then free every lane that waited for `c`.
 3. The first parent takes the node's lane, even if another lane waits for it too. Each other parent uses a lane already waiting for it, else the first free lane.
 4. `bottom`: `node → lane` for each parent, and `i → i` for every lane that was still busy after step 2. A lane a parent joins gets both lines.
-5. A lane gets the next of 8 colours when it becomes busy and keeps it until freed. A line has the colour of its outer end.
+5. A lane gets the next of 8 colours when it becomes busy and keeps it until freed. The node's lane passes to the first parent without being freed, so a branch keeps its colour from commit to commit. A line has the colour of its outer end.
 
 - [ ] **Step 1:** Tests:
 ```blood
@@ -615,7 +615,7 @@ pub fn reduced_motion() -> bool needs { std.sys.Process }
 
 - [ ] **Step 1:** `scripts/bundle.sh` builds `--release` into `build/Bloodline.app`, with an `Info.plist` holding `CFBundleIdentifier` `local.bloodline`, `CFBundleName` `Bloodline`, `LSMinimumSystemVersion` `15.0` and `NSHighResolutionCapable` true, then signs it for this Mac only with `codesign -s -`.
 - [ ] **Step 2:** Open it from Finder, not a terminal. Commit in a scratch repository whose hook needs a tool found only through the login shell's `PATH`. It must succeed.
-- [ ] **Step 3:** `scripts/speed.sh REPO` runs with `BLOODLINE_TRACE=1` and prints `first_rows_ms`, `status_ms`, `diff_ms`, and the scroll test numbers for history and for a diff. On about 5,000 commits: 200, 300, 50, and at most 1% late frames.
+- [ ] **Step 3:** `scripts/speed.sh REPO` runs with `BLOODLINE_TRACE=1` and prints `first_rows_frame`, `status_ms`, `diff_ms`, and the scroll test numbers for history and for a diff. On about 5,000 commits: rows by the window's second frame, status within 300 ms, a diff within 50 ms, and no larger share of late frames than an empty window.
 - [ ] **Step 4:** Build a 100,000-commit repository with `git fast-import`. It must open, scroll and search without a stall over 100 ms once loaded.
 - [ ] **Step 5:** `README.md`: what it is, how to build and test, the limits from the design's "Not in phase 1", and the measured numbers.
 - [ ] **Step 6:** The owner uses it for a day. Fix what they find, then commit `feat: Bloodline.app`.

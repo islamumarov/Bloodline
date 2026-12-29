@@ -46,6 +46,8 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
     let started = std.sys.Clock.now()
     let opened: u64 = 0
     let first_rows: u64 = 0
+    let first_rows_frame: u64 = 0
+    let turns: u64 = 0
     let arrived = false
     let r = ui.app.Runner.open<Win, Msg>()
     let _ = asks.send(.Open { path: options.path.clone() })
@@ -70,8 +72,9 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
             }
         ) {
             let now = std.sys.Clock.now()
+            turns += 1
             // A turn draws before it takes answers, so rows show up one turn after they arrive.
-            if first_rows == 0 && arrived { first_rows = now - started }
+            if first_rows == 0 && arrived { first_rows = now - started; first_rows_frame = turns }
             arrived = s.commits.len() > 0
             if testing {
                 // The first turn opens the window, so it isn't a frame.
@@ -92,7 +95,7 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
     std.sync.Channel.release(move out)
     if testing {
         let n = Numbers.of(took)
-        std.sys.Stdio.eprintln("commits=${s.commits.len()} window_open_us=${(opened - started) / 1000} first_rows_us=${first_rows / 1000} frames=${n.frames} median_us=${n.median_us} late=${n.late} worst_us=${n.worst_us}")
+        std.sys.Stdio.eprintln("commits=${s.commits.len()} window_open_us=${(opened - started) / 1000} first_rows_us=${first_rows / 1000} first_rows_frame=$first_rows_frame frames=${n.frames} median_us=${n.median_us} late=${n.late} worst_us=${n.worst_us}")
     }
     0
 }
