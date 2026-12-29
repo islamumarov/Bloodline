@@ -1,0 +1,86 @@
+/// Reads the output of `git log -z` as it arrives and turns it into commits.
+namespace bloodline.core
+
+/// Six fields split by 0x1f. The message comes last because it may hold any text.
+pub const LOG_FORMAT: str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%B"
+
+priv const FIELD_END: u8 = 0x1f
+priv const RECORD_END: u8 = 0
+
+pub struct Commit {
+    id: str
+    parents: Vec<str>
+    author: str
+    email: str
+    time: i64
+    /// The first paragraph of the message on one line.
+    subject: str
+    message: str
+}
+
+pub struct LogReader {
+    priv rest: Vec<u8> = []
+    /// How much of `rest` is known to hold no record end.
+    priv seen: u64 = 0
+    priv done: Vec<Commit> = []
+}
+
+pub fn LogReader.new() -> LogReader { LogReader {} }
+
+/// Takes the next bytes of output. They may stop anywhere, even inside a character.
+pub fn LogReader.feed(mut r: LogReader, bytes: [u8]) fails { std.Malformed } {
+    r.rest.push_bytes(bytes)
+    let start: u64 = 0
+    let end = std.bytes.find_byte(r.rest, r.seen, r.rest.len(), RECORD_END)
+    while end < r.rest.len() {
+        let commit = parse_commit(r.rest[start..end])?
+        r.done.push(move commit)
+        start = end + 1
+        end = std.bytes.find_byte(r.rest, start, r.rest.len(), RECORD_END)
+    }
+    if start > 0 { r.rest = r.rest[start..r.rest.len()].to_vec() }
+    r.seen = r.rest.len()
+}
+
+pub fn LogReader.ready(r: LogReader) -> u64 { r.done.len() }
+
+/// Hands over the oldest-read commits, at most `most` of them.
+pub fn LogReader.take(mut r: LogReader, most: u64) -> Vec<Commit> {
+    if most >= r.done.len() { return std.mem.take(mut r.done) }
+    let all = std.mem.take(mut r.done)
+    let out: Vec<Commit> = []
+    for c in move all {
+        if out.len() < most { out.push(c) } else { r.done.push(c) }
+    }
+    out
+}
+
+priv fn parse_commit(record: [u8]) -> Commit fails { std.Malformed } {
+    let fields: Vec<str> = []
+    let start: u64 = 0
+    while fields.len() < 5 {
+        let end = std.bytes.find_byte(record, start, record.len(), FIELD_END)
+        if end == record.len() { fail std.Malformed { at: start } }
+        fields.push(std.sys.decode_utf8_lossy(record[start..end].to_vec()))
+        start = end + 1
+    }
+    let message = std.sys.decode_utf8_lossy(record[start..record.len()].to_vec()).trim().clone()
+    let parents: Vec<str> = []
+    if !fields[1].is_empty() {
+        for p in fields[1].split(" ") { parents.push(p.clone()) }
+    }
+    let time = std.num.parse_i64(fields[4]) catch { _ => fail std.Malformed { at: start } }
+    Commit {
+        id: fields[0].clone(), parents, author: fields[2].clone(), email: fields[3].clone(), time
+        subject: subject_of(message), message
+    }
+}
+
+priv fn subject_of(message: str) -> str {
+    let words: Vec<str> = []
+    for line in message.lines() {
+        if line.trim().is_empty() { break }
+        words.push(line.trim().clone())
+    }
+    std.text.join(words, " ")
+}

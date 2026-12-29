@@ -1,0 +1,72 @@
+namespace bloodline.core
+
+priv const ONE: str = "aa\u{1f}bb cc\u{1f}Ann\u{1f}a@x\u{1f}1700000000\u{1f}Fix it\nnow\n\nBody\n\u{0}"
+priv const ROOT: str = "bb\u{1f}\u{1f}Sam\u{1f}s@x\u{1f}5\u{1f}First\n\u{0}"
+
+test "one record" {
+    let r = LogReader.new()
+    r.feed(std.bytes.of_str(ONE))?
+    let c = r.take(10)
+    assert c.len() == 1 && c[0].parents.len() == 2 && c[0].time == 1700000000
+    assert c[0].id == "aa" && c[0].parents[1] == "cc" && c[0].author == "Ann" && c[0].email == "a@x"
+    assert c[0].subject == "Fix it now" && c[0].message == "Fix it\nnow\n\nBody"
+}
+
+test "byte by byte equals all at once" {
+    let bytes = std.bytes.of_str("$ONE$ROOT")
+    let r = LogReader.new()
+    for i in 0..bytes.len() { r.feed(bytes[i..i + 1])? }
+    let c = r.take(10)
+    assert c.len() == 2
+    assert c[0].message == "Fix it\nnow\n\nBody" && c[1].id == "bb" && c[1].subject == "First"
+}
+
+test "take hands over at most what was asked, in order" {
+    let r = LogReader.new()
+    r.feed(std.bytes.of_str("$ONE$ROOT"))?
+    assert r.ready() == 2
+    assert r.take(1)[0].id == "aa"
+    assert r.ready() == 1
+    assert r.take(5)[0].id == "bb"
+    assert r.ready() == 0 && r.take(5).len() == 0
+}
+
+test "an unfinished record waits for its end" {
+    let r = LogReader.new()
+    r.feed(std.bytes.of_str("aa\u{1f}\u{1f}Ann\u{1f}a@x\u{1f}1\u{1f}Half"))?
+    assert r.ready() == 0
+    r.feed(std.bytes.of_str(" done\u{0}"))?
+    assert r.take(1)[0].subject == "Half done"
+}
+
+test "root commit has no parents" {
+    let r = LogReader.new()
+    r.feed(std.bytes.of_str(ROOT))?
+    assert r.take(1)[0].parents.len() == 0
+}
+
+test "separator inside a message is kept" {
+    let r = LogReader.new()
+    r.feed(std.bytes.of_str("aa\u{1f}\u{1f}Ann\u{1f}a@x\u{1f}1\u{1f}one\u{1f}two\u{0}"))?
+    assert r.take(1)[0].message == "one\u{1f}two"
+}
+
+test "bytes that aren't UTF-8 are replaced, not refused" {
+    let bytes = std.bytes.of_str("aa\u{1f}\u{1f}J?rg\u{1f}a@x\u{1f}1\u{1f}hi\u{0}")
+    bytes[5] = 0xf6u8
+    let r = LogReader.new()
+    r.feed(bytes)?
+    assert r.take(1)[0].author == "J\u{fffd}rg"
+}
+
+test "a record with too few fields fails" {
+    let r = LogReader.new()
+    let failed = try { r.feed(std.bytes.of_str("aa\u{1f}bb\u{0}"))?; false } catch { std.Malformed { .. } => true }
+    assert failed
+}
+
+test "a date that isn't a number fails" {
+    let r = LogReader.new()
+    let failed = try { r.feed(std.bytes.of_str("aa\u{1f}\u{1f}Ann\u{1f}a@x\u{1f}soon\u{1f}hi\u{0}"))?; false } catch { std.Malformed { .. } => true }
+    assert failed
+}
