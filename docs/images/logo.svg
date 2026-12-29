@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Bloodline logo: a drop of blood with a commit graph inside">
+  <defs>
+    <linearGradient id="blood" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#f87171"/>
+      <stop offset="0.45" stop-color="#dc2626"/>
+      <stop offset="1" stop-color="#7f1d1d"/>
+    </linearGradient>
+  </defs>
+  <path d="M128 8C112 48 44 98 44 160a84 84 0 0 0 168 0C212 98 144 48 128 8Z" fill="url(#blood)"/>
+  <g fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round">
+    <path d="M108 92V212"/>
+    <path d="M108 196C108 176 154 184 154 158S108 140 108 116"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="108" cy="92" r="14"/>
+    <circle cx="108" cy="212" r="14"/>
+  </g>
+  <circle cx="154" cy="156" r="14" fill="#7f1d1d" stroke="#fff" stroke-width="9"/>
+</svg>
