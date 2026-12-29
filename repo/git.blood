@@ -31,7 +31,7 @@ priv const POLL_NS: u64 = 50_000_000
 pub fn Git.run(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let out = std.sys.run_bytes(command(g, root, args, []), MOST_OUTPUT) catch { e => fail .Io { message: "$e" } }
     if out.truncated { fail .Io { message: "${label(g, args)} wrote more than 256 MB" } }
-    check(g, args, out.status, out.stderr, out.stdout)?
+    check(g, args, out.status, std.sys.decode_utf8_lossy(out.stderr), out.stdout)?
     out.stdout
 }
 
@@ -41,8 +41,10 @@ pub fn Git.run_input(g: Git, root: str, args: [str], input: [u8]) -> Vec<u8> nee
 }
 
 /// Like `run`, for commands that take file paths. The paths go in on stdin and mean exactly
-/// themselves, so `[id].t` never matches `i.t`.
+/// themselves, so `[id].t` never matches `i.t`. Without paths it does nothing, where Git would
+/// take the whole repository.
 pub fn Git.run_paths(g: Git, root: str, args: [str], paths: [str]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    if paths.len == 0 { return [] }
     let all = args.to_vec()
     all.push("--pathspec-from-file=-")
     all.push("--pathspec-file-nul")
@@ -55,16 +57,20 @@ pub fn Git.run_paths(g: Git, root: str, args: [str], paths: [str]) -> Vec<u8> ne
 pub fn Git.stream(g: Git, root: str, args: [str], halt: Halt, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
     if halt.stopped() { fail .Cancelled }
     let child = start(command(g, root, args, []), .Null)?
-    pump(g, args, move child, { => halt.stopped() }, on_bytes)?
+    let (status, words) = pump(move child, { => halt.stopped() }, on_bytes)?
+    check(g, args, status, words, [])?
 }
 
 priv fn feed(g: Git, cmd: std.sys.Command, args: [str], input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let child = start(cmd, .Pipe)?
-    // A program may exit without reading its input. Its exit code and words say why.
-    let _ = try std.sys.IoChild.write_all(mut child, input)
+    if (try std.sys.IoChild.write_all(mut child, input)) is .Err(e) {
+        // A program may exit without reading its input. Its exit code and words say why.
+        if e.kind != .BrokenPipe { std.sys.IoChild.abort(move child); fail .Io { message: "$e" } }
+    }
     std.sys.IoChild.close_stdin(mut child)
     let out: Vec<u8> = []
-    pump(g, args, move child, { => false }, { bytes => out.push_bytes(bytes) })?
+    let (status, words) = pump(move child, { => false }, { bytes => out.push_bytes(bytes) })?
+    check(g, args, status, words, out)?
     out
 }
 
@@ -74,8 +80,8 @@ priv fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild
 }
 
 /// Reads until Git closes its output or exits. A program Git left running can hold the pipes
-/// open, so the exit counts too.
-priv fn pump(g: Git, args: [str], move child: std.sys.IoChild, stopped: () -> bool, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
+/// open, so the exit counts too. Gives the exit and what Git wrote to stderr.
+priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, on_bytes: ([u8]) -> ()) -> (std.sys.Exit, str) needs { std.sys.Process } fails { Fault } {
     let buf = std.bytes.Bytes.new()
     let exited = false
     let reading = true
@@ -83,29 +89,26 @@ priv fn pump(g: Git, args: [str], move child: std.sys.IoChild, stopped: () -> bo
         if stopped() { std.sys.IoChild.abort(move child); fail .Cancelled }
         match try std.sys.IoChild.read_stdout_within(mut child, mut buf, if exited { 0 } else { POLL_NS }) {
             .Ok(n) => reading = n > 0
-            .Err(_) => {
+            .Err(e) => {
+                if e.kind != .TimedOut { std.sys.IoChild.abort(move child); fail .Io { message: "$e" } }
                 reading = !exited
                 exited = (std.sys.IoChild.try_wait(mut child) ?? .None) is .Some(_)
             }
         }
         if buf.len() > 0 { on_bytes(buf.view_of()); buf.clear() }
     }
-    let words = std.bytes.Bytes.new()
-    while (std.sys.IoChild.read_stderr_within(mut child, mut words, if exited { 0 } else { POLL_NS }) ?? 0) > 0 {}
-    let status = std.sys.IoChild.close_exit(move child) catch { e => fail .Io { message: "$e" } }
-    check(g, args, status, words.view_of(), [])?
+    let end = std.sys.IoChild.close(move child) catch { e => fail .Io { message: "$e" } }
+    (end.status, end.stderr.clone())
 }
 
-priv fn check(g: Git, args: [str], status: std.sys.Exit, stderr: [u8], stdout: [u8]) fails { Fault } {
+priv fn check(g: Git, args: [str], status: std.sys.Exit, stderr: str, stdout: [u8]) fails { Fault } {
     let code: u8 = match status {
         .Code { code } => code
         .Signal { number } => 128 + number
         .Unknown => 255
     }
     if code == 0 { return }
-    let output = std.sys.decode_utf8_lossy(stderr.to_vec())
-    if stdout.len > 0 { output = "$output${std.sys.decode_utf8_lossy(stdout.to_vec())}" }
-    fail .Git { command: label(g, args), output, code }
+    fail .Git { command: label(g, args), output: "$stderr${std.sys.decode_utf8_lossy(stdout.to_vec())}", code }
 }
 
 priv fn label(g: Git, args: [str]) -> str { "${g.program} ${std.text.join(args.to_vec(), " ")}" }

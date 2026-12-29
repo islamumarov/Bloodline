@@ -92,3 +92,48 @@ test "the memory layer hands out its script" { provide { std.sys.Host } {
     }
     assert seen == ["aa"]
 } }
+
+test "the user's log settings don't change what is read" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let id = t.commit("a", "1", "Grüße")?
+    let _ = t.git(["config", "log.showSignature", "true"])?
+    let _ = t.git(["config", "i18n.logOutputEncoding", "ISO-8859-1"])?
+    let latest = std.sync.Atomic.new<u64>(1)
+    let program = "git"
+    let env = t.live_env()
+    let seen: Vec<str> = []
+    provide { Repo.Live(move program, move env) } {
+        Repo.history(t.place(), Halt { latest, mine: 1 }, { move part => for c in part { seen.push("${c.id} ${c.subject}") } })?
+    }
+    assert seen == ["$id Grüße"]
+} }
+
+test "a folder called head doesn't hide the history" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/head")?
+    let _ = t.commit("head/a", "1", "one")?
+    assert subjects(t)? == ["one"]
+} }
+
+test "a signed commit keeps its id when signatures are switched on" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    let g = Git { program: "git", env: t.live_env() }
+    // Any text will do as a signature: Git reports on it without it being valid.
+    let plain = t.git(["cat-file", "commit", "HEAD"])?
+    let signed = plain.replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abcd\n -----END PGP SIGNATURE-----\n\n")
+    let id = std.sys.decode_utf8_lossy(g.run_input(t.root, ["hash-object", "-t", "commit", "-w", "--stdin"], std.bytes.of_str("$signed\n"))?).trim().clone()
+    let _ = t.git(["reset", "-q", "--soft", id.clone()])?
+    let _ = t.git(["config", "log.showSignature", "true"])?
+    let latest = std.sync.Atomic.new<u64>(1)
+    let program = "git"
+    let env = t.live_env()
+    let seen: Vec<str> = []
+    provide { Repo.Live(move program, move env) } {
+        Repo.history(t.place(), Halt { latest, mine: 1 }, { move part => for c in part { seen.push(c.id.clone()) } })?
+    }
+    assert seen == [id]
+} }

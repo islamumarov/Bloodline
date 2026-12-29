@@ -65,8 +65,9 @@ test "a record with too few fields fails" {
     assert failed
 }
 
-test "a date that isn't a number fails" {
+test "a commit without a usable date still shows, dated 0" {
     let r = LogReader.new()
-    let failed = try { r.feed(std.bytes.of_str("aa\u{1f}\u{1f}Ann\u{1f}a@x\u{1f}soon\u{1f}hi\u{0}"))?; false } catch { std.Malformed { .. } => true }
-    assert failed
+    r.feed(std.bytes.of_str("aa\u{1f}\u{1f}Ann\u{1f}a@x\u{1f}\u{1f}none\u{0}bb\u{1f}\u{1f}Ann\u{1f}a@x\u{1f}99999999999999999999\u{1f}huge\u{0}"))?
+    let c = r.take(2)
+    assert c.len() == 2 && c[0].time == 0 && c[1].time == 0 && c[1].subject == "huge"
 }

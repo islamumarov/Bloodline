@@ -21,9 +21,9 @@ priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodl
     let args: Vec<str> = ["log", "--branches", "--tags", "--remotes"]
     // Git refuses HEAD while the current branch has no commits.
     if head { args.push("HEAD") }
-    args.push("--topo-order")
-    args.push("-z")
-    args.push("--format=${bloodline.core.LOG_FORMAT}")
+    // The user's settings can add signatures or change the encoding. `--` ends the list of
+    // branches, or Git can't tell HEAD from a folder of that name.
+    for a in ["--topo-order", "--no-show-signature", "--encoding=UTF-8", "-z", "--format=${bloodline.core.LOG_FORMAT}", "--"] { args.push(a.clone()) }
     let reader = bloodline.core.LogReader.new()
     let broken = false
     g.stream(place.root, args, halt, { bytes =>

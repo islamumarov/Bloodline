@@ -69,7 +69,8 @@ priv fn parse_commit(record: [u8]) -> Commit fails { std.Malformed } {
     if !fields[1].is_empty() {
         for p in fields[1].split(" ") { parents.push(p.clone()) }
     }
-    let time = std.num.parse_i64(fields[4]) catch { _ => fail std.Malformed { at: start } }
+    // Old imports can carry no date or an absurd one. That mustn't hide the rest of the history.
+    let time = std.num.parse_i64(fields[4]) ?? 0
     Commit {
         id: fields[0].clone(), parents, author: fields[2].clone(), email: fields[3].clone(), time
         subject: subject_of(message), message

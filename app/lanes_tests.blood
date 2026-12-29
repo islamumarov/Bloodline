@@ -40,3 +40,16 @@ test "opening answers with the place or with the failure" { provide { Pipe } {
     let bad = posted(bloodline.repo.Script {}, latest, [.Open { path: "/nowhere" }])
     assert bad.len() == 1 && bad[0] is .Failed { what: "open", .. }
 } }
+
+test "asking for a history makes it the newest before it is queued" {
+    let asks = std.sync.Channel.unbounded<Ask>()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let quit = hand_out([.History(.History { seq: 2, place: some_place("/r") })], asks, latest)
+    assert !quit && latest.load(.Acquire) == 2
+    assert asks.try_recv() is .Ok(.History { seq: 2, .. })
+    // Other work leaves the running history alone.
+    assert !hand_out([.Read(.Open { path: "/x" })], asks, latest)
+    assert latest.load(.Acquire) == 2 && asks.try_recv() is .Ok(.Open { .. })
+    assert hand_out([.Quit], asks, latest)
+    std.sync.Channel.release(move asks)
+}

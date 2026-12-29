@@ -141,3 +141,43 @@ test "a program left running in the background doesn't hold up the answer" { pro
     assert shell(t).run_input(t.root, ["-c", "sleep 7.0417 & cat"], std.bytes.of_str("in"))?.len() == 2
     assert shell(t).run(t.root, ["-c", "sleep 7.0417 & echo hi"])?.len() == 3
 } }
+
+@timeout(ms: 9000)
+test "a noisy program left running doesn't hold up the answer" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let noisy = r"(for i in $(seq 300); do echo tick >&2; sleep 0.01; done) >/dev/null & echo hi"
+    let before = std.sys.Clock.now()
+    let _ = shell(t).run_input(t.root, ["-c", noisy], [])?
+    assert std.sys.Clock.now() - before < 1_500_000_000
+} }
+
+test "words written late, after stdout is closed, are kept" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let got = try shell(t).run_input(t.root, ["-c", "exec >&-; sleep 0.3; echo late >&2; exit 3"], [])
+    assert got is .Err(.Git { output, code: 3, .. }) && output.contains("late")
+} }
+
+test "a failure with input keeps what Git wrote to stdout" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let got = try real(t).run_input(t.root, ["commit", "-F", "-"], std.bytes.of_str("words"))
+    assert got is .Err(.Git { output, code: 1, .. }) && output.contains("nothing to commit")
+} }
+
+test "output too big to hold is a fault, not a short answer" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    // Input that doesn't fit in the pipe, so the output piles up while it is being written.
+    let got = try shell(t).run_input(t.root, ["-c", "head -c 140000000 /dev/zero; cat >/dev/null"], million())
+    assert got is .Err(.Io { .. })
+} }
+
+test "run_paths without paths touches nothing" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("a", "1")?
+    let _ = real(t).run_paths(t.root, ["add", "-A"], [])?
+    assert t.git(["ls-files"])? == ""
+} }

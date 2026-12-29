@@ -20,6 +20,7 @@
 - Never run `git push --force`, `git clean`, `git reset --hard` or `git hash-object --path`.
 - Ask before discarding a file, dropping a stash, force-deleting a branch or aborting a merge or rebase.
 - When Git fails, show the command and Git's own output.
+- Commands that print commits, `git log` and `git stash list` included, get `--no-show-signature --encoding=UTF-8`, and `log` ends in `--`. Otherwise the user's settings change what the parser reads.
 - Tests never touch a real repository or the user's Git configuration. They use temporary folders with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_SYSTEM=/dev/null`.
 - Before using Blood in a shell: `export PATH=$HOME/.blood/bin:$PATH`.
 
@@ -45,6 +46,14 @@ Throwaway programs, since discarded, showed that:
 - `IoChild.abort` on a child started with `own_group: true` also ends its children. It took 11 ms.
 
 **Not proven:** smooth scrolling on a real screen (Task 3 decides), and `diff`, `git`, `watch` and `syntax`, which aren't on this Mac yet.
+
+## Small gaps to close on the way
+
+Found in the review of Tasks 1 to 4. None can lose work.
+
+- Task 6: a failed open must not clear `loading` while another repository's history is still arriving.
+- Task 18: opening a folder that doesn't exist says "git: No such file or directory". Name the folder instead.
+- Task 20: if no window can be opened, say so and exit. Today the loop would wait on the empty wake pipe.
 
 ## Files
 
@@ -135,10 +144,10 @@ Every operation takes its `Place`, so queued work can never run in the wrong rep
   - `run` uses `std.sys.run_bytes` with a 256 MB limit. A truncated result is `.Io`.
   - `Fault.Git.output` is what Git wrote to stderr, then stdout if there was any.
   - `run_paths` is `run_input` with `--pathspec-from-file=- --pathspec-file-nul` added and the paths joined by NUL.
-  - `run_input` uses `spawn_io` with `stderr: .MergeStdout`: write everything, close stdin, read to the end.
+  - `run_input` uses `spawn_io` with both streams captured apart: write everything, close stdin, read to the end. A failure carries both.
   - `stream` uses `own_group: true`, reads both streams in turn with a 50 ms timeout, checks `halt` between reads and calls `IoChild.abort` when stopped.
   - `open` runs `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`.
-  - `history` first checks `git for-each-ref --count=1` and `git rev-parse -q --verify HEAD`, leaves `HEAD` out if it doesn't resolve, and returns at once if there is nothing. Then it streams `git log --branches --tags --remotes HEAD --topo-order -z --format=<LOG_FORMAT>` in parts of 1,000 commits.
+  - `history` first checks `git for-each-ref --count=1` and `git rev-parse -q --verify HEAD`, leaves `HEAD` out if it doesn't resolve, and returns at once if there is nothing. Then it streams `git log --branches --tags --remotes HEAD --topo-order --no-show-signature --encoding=UTF-8 -z --format=<LOG_FORMAT> --` in parts of 1,000 commits.
 - [ ] **Step 5:** Commit `feat: git command layer and streamed history`
 
 ### Task 3: A window that streams and scrolls. STOP HERE if it fails
@@ -248,7 +257,7 @@ fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<core.Fi
   - An annotated tag uses `%(*objectname)`, its commit. `refs/remotes/origin/HEAD` has a `symref` and is skipped.
   - A path that isn't valid UTF-8 gives `readable: false` and a replaced name. Such files are shown but can't be changed from the app.
 - [ ] **Step 2:** `Repo.Live` tests on a `TestRepo`: current branch marked; root commit lists its files as added; a merge commit is compared with its first parent.
-- [ ] **Step 3:** Implement with `git for-each-ref`, `git stash list -z`, and `git diff-tree -r -z -M` (two commits when there is a parent, `--root --no-commit-id` when there isn't).
+- [ ] **Step 3:** Implement with `git for-each-ref`, `git stash list -z --no-show-signature --encoding=UTF-8`, and `git diff-tree -r -z -M` (two commits when there is a parent, `--root --no-commit-id` when there isn't).
 - [ ] **Step 4:** Commit `feat: refs, stashes and commit files`
 
 ### Task 6: Main window, read-only
@@ -400,7 +409,7 @@ fn work_diff(place: Place, entry: core.Entry, staged: bool, force: bool) -> core
 - [ ] **Step 3:** `work_diff` tests: staged compares `HEAD` with the index; unstaged compares the index with `clean_side`; untracked compares with nothing; a conflict compares stage 2 with the working file and is `whole_only`.
 - [ ] **Step 4:** Implement `status` with the design's exact command. An untracked folder ends in `/` and shows "Untracked folder. Stage it to see its files." Conversion is possible when `core.autocrlf` is `true` or `input` and `text` isn't unset, or when `git check-attr -z --stdin text eol filter ident working-tree-encoding` reports any of them set. Only then use the scratch index:
   1. Copy the index to a temporary folder.
-  2. Set `GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY` to that folder, and `GIT_ALTERNATE_OBJECT_DIRECTORIES` to `<common_dir>/objects`.
+  2. Through `command`'s `extra` list, set `GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY` to that folder, and `GIT_ALTERNATE_OBJECT_DIRECTORIES` to `<common_dir>/objects`. `Git.env` won't do: `command` drops these variables from it, so Git would change the real index.
   3. Run `git add` on the path, read its id with `git ls-files -s -z` and its bytes with `git cat-file blob`.
   4. Delete the folder, also on failure.
 - [ ] **Step 5:** Commit `feat: status and working file diffs`
@@ -462,6 +471,7 @@ test "discarding [id].t leaves i.t alone" {
   - `stage_hunks`: check that `git --literal-pathspecs ls-files -s -z -- <path>` still reports `d.old.id`, else `.Stale`. (`ls-files` can't read paths from standard input, and runs no hooks.) Then `d.with_hunks(chosen)` → `git hash-object -w --stdin` → `git update-index --add --cacheinfo <mode>,<id>,<path>`, keeping the index's mode.
   - `unstage_hunks`: `d` is the staged diff, so check `d.new.id` and write `with_hunks` of the hunks *not* chosen.
   - `load_shell_env` runs `<shell> -lic "printf '\0BLOODLINE\0'; /usr/bin/env -0"` with a 5 s limit and reads only what follows the marker. On failure, keep the current environment and report it once. The write lane calls it first, then sets `env_ready`.
+  - `Git.start` finds a bare `git` through the `PATH` inside `Git.env`. Blood searches the app's own `PATH`, which from Finder means Apple's Git, for hooks too. Test: `"a git first in the environment's PATH is the one that runs"`.
 - [ ] **Step 5:** Commit `feat: staging, discarding and ordered writes`
 
 ### Task 13: Commit and amend
@@ -575,6 +585,7 @@ pub fn network_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, 
 - [ ] **Step 2:** App tests: `"a commit runs while a fetch is waiting"`; `"pull is fetch, then pull_in"`; `"Rejected offers Pull"`; `"Diverged asks Merge or Rebase, then runs that one"`; `"several remotes ask which one"`; `"push and pull are off with no branch checked out"`; quitting cancels a running fetch.
 - [ ] **Step 3:** Implement.
   - `pull_in` is `git pull . <full name>`, where the full name comes from `git rev-parse --symbolic-full-name @{upstream}` (it can be a local branch). An explicit choice adds `--no-rebase` or `--rebase`. For `.Configured`, return `.Diverged` first if `git rev-list --left-right --count HEAD...@{upstream}` shows commits on both sides and `git config --get-regexp '^(pull\.(rebase|ff)|branch\.<name>\.rebase)$'` finds nothing.
+  - `fetch` and `push` run through `Git.stream`, so they can be cancelled. First change how `stream` stops: send SIGTERM to the process group, wait up to 1 s for it to end, and only then `IoChild.abort`. Killing a fetch outright left hundreds of stale `.lock` files, and the next fetch failed. Test: `"a fetch works after a cancelled one"`.
   - `push` is `git push --porcelain`, with `--set-upstream <remote> <branch>` when asked. An output line that starts with `!` and contains `[rejected]` means `.Rejected`.
 - [ ] **Step 4:** Try a real fetch and push with the owner's own remote. **Ask first which repository to use.**
 - [ ] **Step 5:** Commit `feat: fetch, pull and push`
