@@ -1,0 +1,70 @@
+/// Reads which files a commit touched, from `git diff-tree -r -z`.
+namespace bloodline.core
+
+@derive(Copy, Eq, Show)
+pub enum Change { Same, Added, Modified, Deleted, Renamed, Copied, TypeChanged, Unmerged, Untracked }
+
+/// One file, before and after. An id of zeros means the file isn't there on that side.
+pub struct FileChange {
+    path: str
+    old_path: Option<str> = .None
+    kind: Change
+    old_id: str
+    new_id: str
+    old_mode: u32
+    new_mode: u32
+    /// False when a path isn't valid UTF-8. The file can be shown, but its real name is lost.
+    readable: bool = true
+}
+
+pub fn parse_diff_tree(bytes: [u8]) -> Vec<FileChange> fails { std.Malformed } {
+    let out: Vec<FileChange> = []
+    let at: u64 = 0
+    while at < bytes.len {
+        // ":100644 100644 <old id> <new id> R100", then one path, or two for a rename or copy.
+        let head = next_part(bytes, mut at)?
+        let f: Vec<str> = []
+        for part in std.sys.decode_utf8_lossy(head).split(" ") { f.push(part.clone()) }
+        if f.len() != 5 || !f[0].starts_with(":") { fail std.Malformed { at } }
+        let kind = change_of(f[4])?
+        let old_mode = mode_of(f[0][1..f[0].len()])?
+        let c = FileChange { path: "", kind, old_id: f[2].clone(), new_id: f[3].clone(), old_mode, new_mode: mode_of(f[1])? }
+        let first = next_part(bytes, mut at)?
+        c.readable = (try std.bytes.validate_utf8(first)) is .Ok(_)
+        c.path = std.sys.decode_utf8_lossy(first)
+        if kind == .Renamed || kind == .Copied {
+            // The old path comes first here. `git status` does it the other way round.
+            let second = next_part(bytes, mut at)?
+            c.readable = c.readable && (try std.bytes.validate_utf8(second)) is .Ok(_)
+            c.old_path = .Some(c.path.clone())
+            c.path = std.sys.decode_utf8_lossy(second)
+        }
+        out.push(move c)
+    }
+    out
+}
+
+/// The bytes up to the next NUL. Moves `at` past it.
+priv fn next_part(bytes: [u8], mut at: u64) -> Vec<u8> fails { std.Malformed } {
+    let end = std.bytes.find_byte(bytes, std.num.min(at, bytes.len), bytes.len, RECORD_END)
+    if end == bytes.len { fail std.Malformed { at } }
+    let part = bytes[at..end].to_vec()
+    at = end + 1
+    part
+}
+
+priv fn mode_of(text: str) -> u32 fails { std.Malformed } {
+    (std.num.parse_u64_radix(text, 8) catch { _ => fail std.Malformed { at: 0 } }).to_u32()
+}
+
+/// The letter may carry a score, as in R100.
+priv fn change_of(text: str) -> Change fails { std.Malformed } {
+    if text.starts_with("A") { return .Added }
+    if text.starts_with("M") { return .Modified }
+    if text.starts_with("D") { return .Deleted }
+    if text.starts_with("R") { return .Renamed }
+    if text.starts_with("C") { return .Copied }
+    if text.starts_with("T") { return .TypeChanged }
+    if text.starts_with("U") { return .Unmerged }
+    fail std.Malformed { at: 0 }
+}

@@ -1,0 +1,41 @@
+namespace bloodline.core
+
+priv const BLOB_OLD: str = "7898192261a7ad2d5b0e9a7d0f8d4d1b4a1f0a11"
+priv const BLOB_NEW: str = "f719efd430d52bcfc8566a43b2eb655688d38871"
+priv const BLOB_NONE: str = "0000000000000000000000000000000000000000"
+
+test "a rename gives the old path first" {
+    let c = parse_diff_tree(std.bytes.of_str(":100644 100644 $BLOB_OLD $BLOB_OLD R100\u{0}a\u{0}b c\u{0}"))?
+    assert c.len() == 1 && c[0].old_path == .Some("a") && c[0].path == "b c" && c[0].kind == .Renamed && c[0].readable
+}
+
+test "added, modified, deleted, copied and type changed" {
+    let text = ":000000 100755 $BLOB_NONE $BLOB_NEW A\u{0}new\u{0}:100644 100644 $BLOB_OLD $BLOB_NEW M\u{0}Grüße \"x\".txt\u{0}:100644 000000 $BLOB_OLD $BLOB_NONE D\u{0}gone\u{0}:100644 100644 $BLOB_OLD $BLOB_NEW C075\u{0}from\u{0}to\u{0}:100644 120000 $BLOB_OLD $BLOB_NEW T\u{0}link\u{0}"
+    let c = parse_diff_tree(std.bytes.of_str(text))?
+    assert c.len() == 5
+    assert c[0].kind == .Added && c[0].old_mode == 0 && c[0].new_mode == 0o100755 && c[0].new_id == BLOB_NEW && c[0].old_path is .None
+    assert c[1].kind == .Modified && c[1].path == "Grüße \"x\".txt" && c[1].old_id == BLOB_OLD
+    assert c[2].kind == .Deleted && c[2].new_mode == 0
+    assert c[3].kind == .Copied && c[3].old_path == .Some("from") && c[3].path == "to"
+    assert c[4].kind == .TypeChanged && c[4].new_mode == 0o120000
+}
+
+test "a path that isn't UTF-8 is shown but marked" {
+    let bytes = std.bytes.of_str(":100644 100644 $BLOB_OLD $BLOB_NEW M\u{0}J?rg\u{0}")
+    bytes[bytes.len() - 4] = 0xf6u8
+    let c = parse_diff_tree(bytes)?
+    assert c[0].path == "J\u{fffd}rg" && !c[0].readable
+}
+
+test "output cut off in the middle fails" {
+    assert (try parse_diff_tree(std.bytes.of_str(":100644 100644 $BLOB_OLD $BLOB_NEW R100\u{0}a\u{0}"))) is .Err(_)
+    assert (try parse_diff_tree(std.bytes.of_str(":100644 100644 $BLOB_OLD\u{0}a\u{0}"))) is .Err(_)
+    assert parse_diff_tree([])?.len() == 0
+}
+
+test "a rename onto a name that isn't UTF-8 is marked too" {
+    let bytes = std.bytes.of_str(":100644 100644 $BLOB_OLD $BLOB_OLD R100\u{0}plain\u{0}J?rg\u{0}")
+    bytes[bytes.len() - 4] = 0xf6u8
+    let c = parse_diff_tree(bytes)?
+    assert c[0].old_path == .Some("plain") && c[0].path == "J\u{fffd}rg" && !c[0].readable
+}

@@ -1,0 +1,105 @@
+namespace bloodline.repo
+
+priv fn named(refs: Vec<bloodline.core.Ref>, name: str) -> Option<u64> {
+    for i in 0..refs.len() { if refs[i].name == name { return .Some(i) } }
+    .None
+}
+
+test "refs mark the current branch and count what is ahead" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let one = t.commit("a", "1", "one")?
+    let _ = t.git(["tag", "-a", "v1", "-m", "first"])?
+    let _ = t.git(["update-ref", "refs/remotes/origin/main", "HEAD"])?
+    let _ = t.git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])?
+    let _ = t.git(["switch", "-q", "-c", "side", "--track", "main"])?
+    let two = t.commit("a", "2", "two")?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let r = Repo.refs(t.place())?
+        assert r.len() == 4
+        assert named(r, "side") is .Some(i) && r[i].current && r[i].ahead == 1 && r[i].behind == 0 && r[i].upstream == .Some("main") && r[i].commit == two
+        assert named(r, "main") is .Some(j) && !r[j].current && r[j].commit == one
+        assert named(r, "v1") is .Some(k) && r[k].commit == one && r[k].kind == .Tag
+        assert named(r, "origin/main") is .Some(l) && r[l].kind == .Remote
+        assert Repo.head(t.place())? == .Some(two)
+    }
+} }
+
+test "a detached HEAD has a commit but no current branch" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let one = t.commit("a", "1", "one")?
+    let _ = t.git(["switch", "-q", "--detach"])?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let r = Repo.refs(t.place())?
+        assert r.len() == 1 && !r[0].current && Repo.head(t.place())? == .Some(one)
+    }
+} }
+
+test "an empty repository has no refs, stashes or head" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        assert Repo.refs(t.place())?.len() == 0 && Repo.stashes(t.place())?.len() == 0 && Repo.head(t.place())? is .None
+    }
+} }
+
+test "stashes are listed by number whatever the user's date settings" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    for text in ["first try", "Grüße"] {
+        t.write("a", text)?
+        let _ = t.git(["stash", "push", "-q", "-m", text.clone()])?
+    }
+    let _ = t.git(["config", "log.date", "iso"])?
+    let _ = t.git(["config", "log.showSignature", "true"])?
+    let _ = t.git(["config", "i18n.logOutputEncoding", "ISO-8859-1"])?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let s = Repo.stashes(t.place())?
+        assert s.len() == 2 && s[0].name == "stash@{0}" && s[0].message == "On main: Grüße" && s[1].name == "stash@{1}" && s[1].message == "On main: first try"
+        assert s[0].commit == t.git(["rev-parse", "stash@{0}"])?
+    }
+} }
+
+test "a root commit lists its files as added" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/deep/er")?
+    t.write("deep/er/b", "x")?
+    let one = t.commit("a", "1", "one")?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let f = Repo.commit_files(t.place(), one, .None)?
+        assert f.len() == 2 && f[0].path == "a" && f[0].kind == .Added && f[1].path == "deep/er/b" && f[1].kind == .Added
+    }
+} }
+
+test "a merge is compared with its first parent, and renames are found" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("long", "line one\nline two\nline three\nline four\n")?
+    let _ = t.commit("a", "1", "one")?
+    let _ = t.git(["switch", "-q", "-c", "side"])?
+    let _ = t.git(["mv", "long", "Grüße \"x\".txt"])?
+    let _ = t.git(["commit", "-q", "-m", "rename"])?
+    let _ = t.git(["switch", "-q", "main"])?
+    let main = t.commit("a", "2", "two")?
+    let _ = t.git(["merge", "-q", "--no-edit", "side"])?
+    let merge = t.git(["rev-parse", "HEAD"])?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let f = Repo.commit_files(t.place(), merge, .Some(main))?
+        assert f.len() == 1 && f[0].kind == .Renamed && f[0].old_path == .Some("long") && f[0].path == "Grüße \"x\".txt"
+    }
+} }

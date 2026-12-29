@@ -1,0 +1,44 @@
+namespace bloodline.core
+
+priv const ID_ONE: str = "1111111111111111111111111111111111111111"
+priv const ID_TWO: str = "2222222222222222222222222222222222222222"
+
+test "branches, remotes and tags" {
+    let text = "refs/heads/main\u{1f}$ID_ONE\u{1f}\u{1f}\u{1f}origin/main\u{1f}ahead 2, behind 1\u{1f}*\nrefs/remotes/origin/feature/x\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f}\u{1f} \nrefs/tags/v1\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f}\u{1f} \n"
+    let r = parse_refs(std.bytes.of_str(text))?
+    assert r.len() == 3
+    assert r[0].full == "refs/heads/main" && r[0].name == "main" && r[0].kind == .Branch && r[0].commit == ID_ONE && r[0].current
+    assert r[0].upstream == .Some("origin/main") && r[0].ahead == 2 && r[0].behind == 1 && !r[0].gone
+    assert r[1].name == "origin/feature/x" && r[1].kind == .Remote && !r[1].current && r[1].upstream is .None
+    assert r[2].name == "v1" && r[2].kind == .Tag && r[2].commit == ID_TWO
+}
+
+priv fn tracked(track: str) -> str { "refs/heads/a\u{1f}$ID_ONE\u{1f}\u{1f}\u{1f}origin/a\u{1f}$track\u{1f} \n" }
+
+test "tracking text comes in four forms" {
+    let r = parse_refs(std.bytes.of_str("${tracked("ahead 12")}${tracked("behind 3")}${tracked("gone")}${tracked("")}"))?
+    assert r[0].ahead == 12 && r[0].behind == 0 && r[1].ahead == 0 && r[1].behind == 3
+    assert r[2].gone && r[2].ahead == 0 && !r[3].gone && r[3].upstream == .Some("origin/a")
+}
+
+test "an annotated tag stands for its commit" {
+    let r = parse_refs(std.bytes.of_str("refs/tags/v2\u{1f}$ID_ONE\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f} \n"))?
+    assert r[0].commit == ID_TWO
+}
+
+test "a ref that only points at another ref is skipped" {
+    let r = parse_refs(std.bytes.of_str("refs/remotes/origin/HEAD\u{1f}$ID_ONE\u{1f}\u{1f}refs/remotes/origin/main\u{1f}\u{1f}\u{1f} \n"))?
+    assert r.len() == 0
+}
+
+test "refs with missing fields fail, and none at all is fine" {
+    assert parse_refs([])?.len() == 0
+    assert (try parse_refs(std.bytes.of_str("refs/heads/main\u{1f}$ID_ONE\n"))) is .Err(_)
+}
+
+test "stashes keep name, time and message" {
+    let s = parse_stashes(std.bytes.of_str("stash@{0}\u{1f}$ID_ONE\u{1f}1700000000\u{1f}On main: try\nthis\u{0}stash@{1}\u{1f}$ID_TWO\u{1f}5\u{1f}WIP on main: 1111111 one\u{0}"))?
+    assert s.len() == 2 && s[0].name == "stash@{0}" && s[0].commit == ID_ONE && s[0].time == 1700000000 && s[0].message == "On main: try\nthis"
+    assert s[1].name == "stash@{1}" && s[1].message == "WIP on main: 1111111 one"
+    assert parse_stashes([])?.len() == 0
+}

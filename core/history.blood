@@ -56,15 +56,8 @@ pub fn LogReader.take(mut r: LogReader, most: u64) -> Vec<Commit> {
 }
 
 priv fn parse_commit(record: [u8]) -> Commit fails { std.Malformed } {
-    let fields: Vec<str> = []
-    let start: u64 = 0
-    while fields.len() < 5 {
-        let end = std.bytes.find_byte(record, start, record.len(), FIELD_END)
-        if end == record.len() { fail std.Malformed { at: start } }
-        fields.push(std.sys.decode_utf8_lossy(record[start..end].to_vec()))
-        start = end + 1
-    }
-    let message = std.sys.decode_utf8_lossy(record[start..record.len()].to_vec()).trim().clone()
+    let (fields, rest) = split_fields(record, 5)?
+    let message = rest.trim().clone()
     let parents: Vec<str> = []
     if !fields[1].is_empty() {
         for p in fields[1].split(" ") { parents.push(p.clone()) }
@@ -75,6 +68,19 @@ priv fn parse_commit(record: [u8]) -> Commit fails { std.Malformed } {
         id: fields[0].clone(), parents, author: fields[2].clone(), email: fields[3].clone(), time
         subject: subject_of(message), message
     }
+}
+
+/// Takes `count` fields off the front of a record. The rest may hold any text, separators too.
+priv fn split_fields(record: [u8], count: u64) -> (Vec<str>, str) fails { std.Malformed } {
+    let fields: Vec<str> = []
+    let start: u64 = 0
+    while fields.len() < count {
+        let end = std.bytes.find_byte(record, start, record.len, FIELD_END)
+        if end == record.len { fail std.Malformed { at: start } }
+        fields.push(std.sys.decode_utf8_lossy(record[start..end].to_vec()))
+        start = end + 1
+    }
+    (move fields, std.sys.decode_utf8_lossy(record[start..record.len].to_vec()))
 }
 
 priv fn subject_of(message: str) -> str {

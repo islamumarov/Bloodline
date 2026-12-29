@@ -4,6 +4,10 @@ namespace bloodline.repo
 pub struct Script {
     place: Option<Place> = .None
     history: Vec<Vec<bloodline.core.Commit>> = []
+    refs: Vec<bloodline.core.Ref> = []
+    stashes: Vec<bloodline.core.Stash> = []
+    head: Option<str> = .None
+    files: Vec<bloodline.core.FileChange> = []
 }
 
 pub layer Repo.Memory(move script: Script): Repo {
@@ -16,4 +20,8 @@ pub layer Repo.Memory(move script: Script): Repo {
             on_part(part.clone())
         }
     }
+    fn refs(place: Place) -> Vec<bloodline.core.Ref> fails { Fault } { script.refs.clone() }
+    fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault } { script.stashes.clone() }
+    fn head(place: Place) -> Option<str> fails { Fault } { script.head.clone() }
+    fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault } { script.files.clone() }
 }

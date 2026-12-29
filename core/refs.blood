@@ -1,0 +1,68 @@
+/// Reads the output of `git for-each-ref` and `git stash list`.
+namespace bloodline.core
+
+/// Seven fields split by 0x1f, one ref per line. A ref name can't hold either.
+pub const REF_FORMAT: str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(symref)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)"
+/// Four fields split by 0x1f. The message comes last because it may hold any text.
+pub const STASH_FORMAT: str = "%gd%x1f%H%x1f%at%x1f%gs"
+
+@derive(Copy, Eq, Show)
+pub enum RefKind { Branch, Remote, Tag }
+
+/// A branch, remote branch or tag. `commit` is what it stands for, also for annotated tags.
+pub struct Ref {
+    full: str
+    name: str
+    kind: RefKind
+    commit: str
+    upstream: Option<str> = .None
+    ahead: u64 = 0
+    behind: u64 = 0
+    /// The upstream was deleted.
+    gone: bool = false
+    current: bool = false
+}
+
+/// `name` is "stash@{0}" and so on. The numbers shift when a stash is dropped, `commit` doesn't.
+pub struct Stash { name: str, commit: str, time: i64, message: str }
+
+pub fn parse_refs(bytes: [u8]) -> Vec<Ref> fails { std.Malformed } {
+    let out: Vec<Ref> = []
+    for line in std.sys.decode_utf8_lossy(bytes.to_vec()).split("\n") {
+        if line.is_empty() { continue }
+        let f: Vec<str> = []
+        for part in line.split("\u{1f}") { f.push(part.clone()) }
+        if f.len() != 7 { fail std.Malformed { at: 0 } }
+        // origin/HEAD only repeats another ref.
+        if !f[3].is_empty() { continue }
+        let (kind, name) = kind_of(f[0])?
+        let r = Ref { full: f[0].clone(), name, kind, commit: if f[2].is_empty() { f[1].clone() } else { f[2].clone() }, current: f[6] == "*" }
+        if !f[4].is_empty() { r.upstream = .Some(f[4].clone()) }
+        for part in f[5].split(", ") {
+            if part == "gone" { r.gone = true }
+            if part.starts_with("ahead ") { r.ahead = std.num.parse_u64(part[6..part.len()]) ?? 0 }
+            if part.starts_with("behind ") { r.behind = std.num.parse_u64(part[7..part.len()]) ?? 0 }
+        }
+        out.push(move r)
+    }
+    out
+}
+
+priv fn kind_of(full: str) -> (RefKind, str) fails { std.Malformed } {
+    if full.starts_with("refs/heads/") { return (.Branch, full[11..full.len()].clone()) }
+    if full.starts_with("refs/remotes/") { return (.Remote, full[13..full.len()].clone()) }
+    if full.starts_with("refs/tags/") { return (.Tag, full[10..full.len()].clone()) }
+    fail std.Malformed { at: 0 }
+}
+
+pub fn parse_stashes(bytes: [u8]) -> Vec<Stash> fails { std.Malformed } {
+    let out: Vec<Stash> = []
+    let start: u64 = 0
+    while start < bytes.len {
+        let end = std.bytes.find_byte(bytes, start, bytes.len, RECORD_END)
+        let (f, rest) = split_fields(bytes[start..end], 3)?
+        out.push(Stash { name: f[0].clone(), commit: f[1].clone(), time: std.num.parse_i64(f[2]) ?? 0, message: rest })
+        start = end + 1
+    }
+    out
+}

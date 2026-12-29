@@ -6,4 +6,12 @@ pub shareable service Repo {
     fn open(path: str) -> Place fails { Fault }
     /// Commits of all branches, tags and remotes, newest first, in parts.
     fn history(place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) fails { Fault }
+    /// Branches, remote branches and tags.
+    fn refs(place: Place) -> Vec<bloodline.core.Ref> fails { Fault }
+    /// Newest first.
+    fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault }
+    /// The commit that is checked out, or none in a repository without commits.
+    fn head(place: Place) -> Option<str> fails { Fault }
+    /// The files a commit touched, compared with its first parent.
+    fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault }
 }
