@@ -1,0 +1,15 @@
+namespace bloodline.repo
+
+/// Where a repository is. A linked worktree has its own `git_dir` and shares `common_dir`.
+@derive(Eq, Show)
+pub struct Place { root: str, git_dir: str, common_dir: str }
+
+/// Finds the repository that holds `path`.
+pub fn open_place(g: Git, path: str) -> Place needs { std.sys.Process } fails { Fault } {
+    let out = g.run(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])?
+    let text = std.sys.decode_utf8_lossy(out)
+    let lines: Vec<str> = []
+    for line in text.lines() { lines.push(line.clone()) }
+    if lines.len() != 3 { fail .Io { message: "Git gave no usable answer for $path" } }
+    Place { root: lines[0].clone(), git_dir: lines[1].clone(), common_dir: lines[2].clone() }
+}

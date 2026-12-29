@@ -1,0 +1,19 @@
+namespace bloodline.repo
+
+/// Canned answers for tests, one field per operation.
+pub struct Script {
+    place: Option<Place> = .None
+    history: Vec<Vec<bloodline.core.Commit>> = []
+}
+
+pub layer Repo.Memory(move script: Script): Repo {
+    fn open(path: str) -> Place fails { Fault } {
+        match script.place { .Some(p) => p.clone(), .None => fail .Io { message: "no repository at $path" } }
+    }
+    fn history(place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) fails { Fault } {
+        for part in script.history {
+            if halt.stopped() { fail .Cancelled }
+            on_part(part.clone())
+        }
+    }
+}

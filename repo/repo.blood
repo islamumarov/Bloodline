@@ -1,0 +1,9 @@
+namespace bloodline.repo
+
+/// Everything the window asks of a repository. Every operation takes its `Place`, so queued work
+/// can never run in the wrong one.
+pub shareable service Repo {
+    fn open(path: str) -> Place fails { Fault }
+    /// Commits of all branches, tags and remotes, newest first, in parts.
+    fn history(place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) fails { Fault }
+}

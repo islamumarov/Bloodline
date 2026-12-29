@@ -1,0 +1,7 @@
+Package {
+    name: "bloodline.repo"
+    caps: [.Fs, .Process, .Clock]
+    ffi: Ffi {}
+    deps: [Dep { name: "bloodline.core", caps: [] }]
+    test_caps: [.Env, .Stdio, .Scheduler]
+}

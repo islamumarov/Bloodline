@@ -1,0 +1,94 @@
+namespace bloodline.repo
+
+priv fn subjects(t: TestRepo) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { Fault } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let out: Vec<str> = []
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        Repo.history(t.place(), Halt { latest, mine: 1 }, { move part => for c in part { out.push(c.subject.clone()) } })?
+    }
+    out
+}
+
+test "history covers every branch once, newest first" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    let _ = t.git(["tag", "v1"])?
+    let _ = t.git(["switch", "-q", "-c", "side"])?
+    let _ = t.commit("b", "1", "side work")?
+    let _ = t.git(["switch", "-q", "main"])?
+    let _ = t.commit("a", "2", "two")?
+    assert subjects(t)? == ["two", "side work", "one"]
+} }
+
+test "a commit only HEAD points at is included" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    let _ = t.git(["switch", "-q", "--detach"])?
+    let _ = t.commit("a", "2", "loose")?
+    assert subjects(t)? == ["loose", "one"]
+} }
+
+test "a stash adds no commits" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    t.write("a", "changed")?
+    let _ = t.git(["stash", "push", "-q"])?
+    assert subjects(t)? == ["one"]
+} }
+
+test "an empty repository gives no parts and no fault" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    assert subjects(t)?.len() == 0
+} }
+
+test "a new branch without commits still shows the others" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    let _ = t.git(["switch", "-q", "--orphan", "fresh"])?
+    assert subjects(t)? == ["one"]
+} }
+
+test "history arrives in parts and stops when halted" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    // 2,500 commits through fast-import: one process instead of 2,500.
+    let feed = "blob\nmark :1\ndata 1\nx\n"
+    for i in 0..2500u64 {
+        feed = "${feed}commit refs/heads/main\ncommitter Ann <ann@example.com> ${1_700_000_000 + i} +0000\ndata 1\nc\nM 100644 :1 f${i}\n\n"
+    }
+    let g = Git { program: "git", env: t.live_env() }
+    let _ = g.run_input(t.root, ["fast-import", "--quiet"], std.bytes.of_str(feed))?
+    let latest = std.sync.Atomic.new<u64>(1)
+    let sizes: Vec<u64> = []
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        Repo.history(t.place(), Halt { latest, mine: 1 }, { move part => sizes.push(part.len()) })?
+    }
+    assert sizes == [1000, 1000, 500]
+    let calls: u64 = 0
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let got = try Repo.history(t.place(), Halt { latest, mine: 1 }, { move _ => { calls += 1; latest.store(2, .Release) } })
+        assert got is .Err(.Cancelled)
+    }
+    assert calls == 1
+} }
+
+test "the memory layer hands out its script" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let one = bloodline.core.Commit { id: "aa", parents: [], author: "Ann", email: "a@x", time: 1, subject: "one", message: "one" }
+    let seen: Vec<str> = []
+    provide { Repo.Memory(Script { history: [[one]] }) } {
+        Repo.history(Place { root: "/r", git_dir: "/r/.git", common_dir: "/r/.git" }, Halt { latest, mine: 1 }, { move part => for c in part { seen.push(c.id.clone()) } })?
+    }
+    assert seen == ["aa"]
+} }

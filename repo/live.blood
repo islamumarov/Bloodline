@@ -1,0 +1,44 @@
+namespace bloodline.repo
+
+priv const PART: u64 = 1000
+
+/// The real thing, over the user's own Git.
+pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys.Process } {
+    let git: Git = new_git(move program, move env)
+    fn open(path: str) -> Place fails { Fault } { open_place(git, path)? }
+    fn history(place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) fails { Fault } {
+        read_history(git, place, halt, on_part)?
+    }
+}
+
+// A layer's `let` takes a call but not a struct literal.
+priv fn new_git(move program: str, move env: Vec<str>) -> Git { Git { program, env } }
+
+priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) needs { std.sys.Process } fails { Fault } {
+    let refs = g.run(place.root, ["for-each-ref", "--count=1", "refs/heads", "refs/tags", "refs/remotes"])?
+    let head = has_head(g, place)?
+    if refs.len() == 0 && !head { return }
+    let args: Vec<str> = ["log", "--branches", "--tags", "--remotes"]
+    // Git refuses HEAD while the current branch has no commits.
+    if head { args.push("HEAD") }
+    args.push("--topo-order")
+    args.push("-z")
+    args.push("--format=${bloodline.core.LOG_FORMAT}")
+    let reader = bloodline.core.LogReader.new()
+    let broken = false
+    g.stream(place.root, args, halt, { bytes =>
+        if !broken { broken = (try reader.feed(bytes)) is .Err(_) }
+        while reader.ready() >= PART { on_part(reader.take(PART)) }
+    })?
+    if broken { fail .Io { message: "Git wrote a history this app can't read" } }
+    if halt.stopped() { fail .Cancelled }
+    if reader.ready() > 0 { on_part(reader.take(PART)) }
+}
+
+priv fn has_head(g: Git, place: Place) -> bool needs { std.sys.Process } fails { Fault } {
+    match try g.run(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
+        .Ok(_) => true
+        .Err(.Git { code: 1, .. }) => false
+        .Err(e) => fail e
+    }
+}

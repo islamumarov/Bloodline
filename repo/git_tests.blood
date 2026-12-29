@@ -1,0 +1,143 @@
+namespace bloodline.repo
+
+priv fn shell(t: TestRepo) -> Git needs { std.sys.Env } { Git { program: "sh", env: t.live_env() } }
+priv fn real(t: TestRepo) -> Git needs { std.sys.Env } { Git { program: "git", env: t.live_env() } }
+priv fn text(move bytes: Vec<u8>) -> str { std.sys.decode_utf8_lossy(bytes) }
+
+priv fn million() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..1_000_000u64 { out.push(120) }
+    out
+}
+
+/// One million bytes on stderr, then one million on stdout.
+priv const BOTH_STREAMS: str = "head -c 1000000 /dev/zero | tr '\\0' e >&2; head -c 1000000 /dev/zero | tr '\\0' o"
+
+test "failure carries Git's words" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let got = try real(t).run(t.base, ["status"])
+    assert got is .Err(.Git { output, code: 128, command }) && output.contains("not a git repository") && command == "git status"
+} }
+
+test "a program that isn't there is an Io fault" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let g = Git { program: "/no/such/git", env: t.live_env() }
+    assert (try g.run(t.root, ["status"])) is .Err(.Io { .. })
+} }
+
+@timeout(ms: 5000)
+test "large output on both streams doesn't hang run" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    assert shell(t).run(t.root, ["-c", BOTH_STREAMS])?.len() == 1_000_000
+} }
+
+@timeout(ms: 5000)
+test "large output on both streams doesn't hang stream" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let total: u64 = 0
+    shell(t).stream(t.root, ["-c", BOTH_STREAMS], Halt { latest, mine: 1 }, { bytes => total += bytes.len })?
+    assert total == 1_000_000
+} }
+
+test "stream reports a failure with both streams" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let got = try shell(t).stream(t.root, ["-c", "echo why >&2; exit 3"], Halt { latest, mine: 1 }, { _ => () })
+    assert got is .Err(.Git { output, code: 3, .. }) && output.contains("why")
+} }
+
+@timeout(ms: 5000)
+test "stream stops a silent program when halted" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let got = try shell(t).stream(t.root, ["-c", "echo first; sleep 7.0417"], Halt { latest, mine: 1 }, { _ => latest.store(2, .Release) })
+    assert got is .Err(.Cancelled)
+} }
+
+@timeout(ms: 5000)
+test "large input and output together don't hang" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let input = million()
+    assert shell(t).run_input(t.root, ["-c", "cat"], input)? == input
+} }
+
+test "a program that ignores its input still answers" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let input = million()
+    let got = try shell(t).run_input(t.root, ["-c", "echo no >&2; exit 4"], input)
+    assert got is .Err(.Git { output, code: 4, .. }) && output.contains("no")
+} }
+
+test "Git can't open an editor or ask for a password" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let env = t.live_env()
+    env.push("GIT_EDITOR=vim")
+    env.push("SSH_ASKPASS=/bin/ask")
+    let g = Git { program: "sh", env }
+    let got = text(g.run(t.root, ["-c", r"echo $GIT_EDITOR $GIT_TERMINAL_PROMPT $SSH_ASKPASS $SSH_ASKPASS_REQUIRE"])?)
+    assert got == "true 0 /usr/bin/false force\n"
+} }
+
+test "a repository named in the environment is ignored" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let env = t.live_env()
+    env.push("GIT_DIR=/somewhere/else")
+    env.push("GIT_INDEX_FILE=/somewhere/index")
+    let g = Git { program: "git", env }
+    assert text(g.run(t.root, ["rev-parse", "--show-toplevel"])?) == "${t.root}\n"
+} }
+
+test "run_paths takes a name with brackets literally" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("[id].t", "a")?
+    t.write("i.t", "b")?
+    let _ = real(t).run_paths(t.root, ["add"], ["[id].t"])?
+    assert t.git(["ls-files"])? == "[id].t"
+} }
+
+test "literal names are only for commands that take paths" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    assert text(shell(t).run(t.root, ["-c", r"echo ${GIT_LITERAL_PATHSPECS-unset}"])?) == "unset\n"
+} }
+
+test "open finds the root from a subfolder" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/a/b")?
+    assert open_place(real(t), "${t.root}/a/b")? == t.place()
+} }
+
+test "open works in a linked worktree" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1", "one")?
+    let _ = t.git(["worktree", "add", "-q", "../side"])?
+    let p = open_place(real(t), "${t.base}/side")?
+    assert p.root == "${t.base}/side"
+    assert p.git_dir == "${t.root}/.git/worktrees/side" && p.common_dir == "${t.root}/.git"
+} }
+
+@timeout(ms: 5000)
+test "a program left running in the background doesn't hold up the answer" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let total: u64 = 0
+    shell(t).stream(t.root, ["-c", "sleep 7.0417 & echo hi"], Halt { latest, mine: 1 }, { bytes => total += bytes.len })?
+    assert total == 3
+    assert shell(t).run_input(t.root, ["-c", "sleep 7.0417 & cat"], std.bytes.of_str("in"))?.len() == 2
+    assert shell(t).run(t.root, ["-c", "sleep 7.0417 & echo hi"])?.len() == 3
+} }
