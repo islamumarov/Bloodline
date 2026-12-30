@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" width="150" alt="Bloodline logo: a drop of blood with a commit graph inside">
-
 # Bloodline
 
 **A fast desktop Git client, written in [Blood](https://github.com/anomalyco/blood) and drawn on the GPU.**
@@ -9,8 +7,6 @@
 ![Platform: macOS 15+](https://img.shields.io/badge/macOS_15+-Apple_Silicon-18181b?style=flat-square)
 ![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-dc2626?style=flat-square)
 ![Status: early, read-only](https://img.shields.io/badge/status-early,_read--only-fbbf24?style=flat-square)
-
-<img src="docs/images/history.png" width="900" alt="The main window: branches on the left, the commit graph on the right, and the picked commit's files and message below">
 
 </div>
 
@@ -28,10 +24,6 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Diffs.** One column or side by side, with coloured code and changed words marked. Click and Shift-click select lines, Cmd-C copies them.
 - **Live refresh.** Commits and branches made in a terminal or an editor show up by themselves.
 - **Resizable layout.** Drag the gaps between the panels.
-
-<div align="center">
-<img src="docs/images/search.png" width="900" alt="Searching for the word map leaves 4 of 23 commits">
-</div>
 
 ## Built to stay smooth
 
@@ -66,8 +58,6 @@ Without a path, it opens the repository you are in.
 - [ ] Branches, merging, stashing, fetch, pull and push
 - [ ] A proper `Bloodline.app` with settings and shortcuts
 - [ ] Custom diffs with AI
-
-The [design](docs/superpowers/specs/2026-12-29-bloodline-basics-design.md) and the [build plan](docs/superpowers/plans/2026-12-29-bloodline-basics.md) have the details.
 
 ## How it is put together
 
