@@ -6,7 +6,8 @@ export PATH="$HOME/.blood/bin:$PATH"
 app=build/Bloodline.app
 new=$(mktemp -d "${TMPDIR:-/tmp}/bloodline-app.XXXXXX")
 trap 'rm -rf "$new"' EXIT
-mkdir -p "$new/Contents/MacOS" build
+mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources" build
+cp assets/Bloodline.icns "$new/Contents/Resources/"
 blood build app --release -o "$new/Contents/MacOS/Bloodline"
 cat > "$new/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -14,6 +15,7 @@ cat > "$new/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>Bloodline</string>
+    <key>CFBundleIconFile</key><string>Bloodline</string>
     <key>CFBundleIdentifier</key><string>local.bloodline</string>
     <key>CFBundleName</key><string>Bloodline</string>
     <key>CFBundlePackageType</key><string>APPL</string>

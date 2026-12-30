@@ -1,16 +1,17 @@
 #!/bin/sh
-# scripts/speed.sh REPO measures build/Bloodline.app on a repository, in about 40 seconds. Windows
+# scripts/speed.sh REPO [LOOK] measures build/Bloodline.app on a repository, in about 40 seconds. Windows
 # open and scroll by themselves meanwhile. Leave them in front, and the computer alone.
 # It works on a copy that shares nothing with REPO, and with settings of its own.
 set -e
-[ -d "$1" ] || { echo "usage: scripts/speed.sh REPO" >&2; exit 1; }
+[ -d "$1" ] || { echo "usage: scripts/speed.sh REPO [Classic|Vein]" >&2; exit 1; }
 repo=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 bin=$PWD/build/Bloodline.app/Contents/MacOS/Bloodline
 [ -x "$bin" ] || { echo "run scripts/bundle.sh first" >&2; exit 1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodline-speed.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/home" "$tmp/nothing"
+mkdir -p "$tmp/home/Library/Application Support/Bloodline" "$tmp/nothing"
+echo "{ \"look\": \"${2:-Classic}\" }" > "$tmp/home/Library/Application Support/Bloodline/settings.json"
 git clone -q --no-hardlinks "$repo" "$tmp/repo"
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 run() { HOME="$tmp/home" BLOODLINE_TRACE=1 "$bin" "$@" 2>&1; }
