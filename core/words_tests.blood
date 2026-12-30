@@ -1,0 +1,102 @@
+namespace bloodline.core
+
+/// Both lines with each mark in brackets.
+priv fn marked(old: str, new: str) -> (str, str) {
+    let (o, n) = word_marks(std.bytes.of_str(old), std.bytes.of_str(new))
+    (bracketed(old, o), bracketed(new, n))
+}
+
+priv fn bracketed(text: str, marks: Vec<Range>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for m in marks {
+        assert m.start >= at && m.start < m.end && m.end <= text.len()
+        out.push("${text[at..m.start]}[${text[m.start..m.end]}]")
+        at = m.end
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+test "let x = 1 against let y = 1 marks only x and y" {
+    assert marked("let x = 1", "let y = 1") == ("let [x] = 1", "let [y] = 1")
+}
+
+test "equal lines have no marks" {
+    assert marked("let x = 1\n", "let x = 1\n") == ("let x = 1\n", "let x = 1\n")
+    assert marked("", "") == ("", "")
+}
+
+test "words are whole names, runs of spaces, or one other byte" {
+    assert marked("count_all(items2, 1)", "count_any(items2, 1)") == ("[count_all](items2, 1)", "[count_any](items2, 1)")
+    assert marked("naïve = größe + 1", "naïve = grüße + 1") == ("naïve = [größe] + 1", "naïve = [grüße] + 1")
+    assert marked("  return a + b", "    return a + b") == ("[  ]return a + b", "[    ]return a + b")
+    assert marked("return a == b", "return a != b") == ("return a [=]= b", "return a [!]= b")
+}
+
+test "marks that touch are one" {
+    assert marked("return value", "return value.next()") == ("return value", "return value[.next()]")
+}
+
+test "a changed ending is marked" {
+    assert marked("let x = 1\r\n", "let x = 1\n") == ("let x = 1[\r]\n", "let x = 1\n")
+}
+
+test "lines sharing under 30% of their text get no marks" {
+    assert marked("alpha beta gamma", "one two three") == ("alpha beta gamma", "one two three")
+    // 3 of 10 letters on both sides is enough, 2 of 10 is not.
+    assert marked("abc defghij", "abc klmnopq") == ("abc [defghij]", "abc [klmnopq]")
+    assert marked("ab cdefghij", "ab klmnopqr") == ("ab cdefghij", "ab klmnopqr")
+    // Being indented alike doesn't make two lines alike.
+    assert marked("                return total", "                items.clear()") == ("                return total", "                items.clear()")
+}
+
+test "lines of more than 400 words get no marks" {
+    // Each "a " is two words.
+    let long = ""
+    for _ in 0..199 { long.push("a ") }
+    // 398 words, then 2 and 3 more.
+    assert marked("$long+x", "$long+y") == ("$long+[x]", "$long+[y]")
+    assert marked("$long+x;", "$long+y") == ("$long+x;", "$long+y")
+    assert marked("$long+x", "$long+y;") == ("$long+x", "$long+y;")
+}
+
+test "outside the marks both lines are the same" (seed: u64) {
+    let state = seed + 5
+    let several: u64 = 0
+    for _ in 0..200 {
+        let old: Vec<u8> = []
+        let new: Vec<u8> = []
+        for _ in 0..roll(mut state, 20) {
+            let word: Vec<u8> = []
+            match roll(mut state, 4) {
+                0 => { for _ in 0..=roll(mut state, 3) { word.push(' ') } }
+                1 => { word.push('.') }
+                2 => { word.push(0xc3u8); word.push(0xa9u8) }
+                _ => { word.push((97 + roll(mut state, 4)).to_u8()) }
+            }
+            let both = roll(mut state, 4)
+            if both != 0 { old.append_copy(word) }
+            if both != 1 { new.append_copy(word) }
+        }
+        let (o, n) = word_marks(old, new)
+        if o.len() + n.len() == 0 { continue }
+        assert outside(old, o) == outside(new, n)
+        if o.len() + n.len() > 2 { several += 1 }
+    }
+    assert enough(several, 200)
+}
+
+/// The bytes without a mark. Checks that marks are in order and don't touch.
+priv fn outside(line: Vec<u8>, marks: Vec<Range>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    for i in 0..marks.len() {
+        let m = marks[i]
+        assert m.start < m.end && (i == 0 || m.start > at)
+        out.push_bytes(line[at..m.start])
+        at = m.end
+    }
+    out.push_bytes(line[at..line.len()])
+    out
+}

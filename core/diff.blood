@@ -1,0 +1,300 @@
+/// A file before and after, as data. Views, staging and notes all work on the same `FileDiff`.
+/// Lines count from 1 and keep their endings. Only a line feed ends a line, as in Git.
+namespace bloodline.core
+
+/// Files over either limit are shown only when asked for.
+pub const MAX_BYTES: u64 = 2_097_152
+pub const MAX_LINES: u64 = 50_000
+
+/// One version of a file. `id` is the blob id of `bytes`.
+pub struct Side { path: str, id: str, mode: u32, bytes: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub enum LineOp { Same, Removed, Added }
+
+/// Lines of one kind. A side without lines has count 0, and its start is the line that comes next.
+/// Between two `Same` parts there is at most one `Removed`, then at most one `Added`.
+@derive(Copy, Eq, Show)
+pub struct Part { op: LineOp, old_start: u64, old_count: u64, new_start: u64, new_count: u64 }
+
+/// Changes close together, with the lines around them. Starts count as in `Part`.
+pub struct Hunk { old_start: u64, old_count: u64, new_start: u64, new_count: u64, parts: Vec<Part> }
+
+pub enum Body { Text { hunks: Vec<Hunk> }, Binary, TooLarge, Submodule }
+
+/// Made by `build`. `whole_only` means that no single hunk or line can be staged.
+pub struct FileDiff {
+    kind: Change
+    old: Side
+    new: Side
+    body: Body
+    whole_only: bool
+    /// Where each line starts, then where the last one ends. Empty when the body isn't text.
+    priv old_lines: Vec<u64>
+    priv new_lines: Vec<u64>
+}
+
+/// Names one line of one version of a file. `content` is that version's blob id.
+@derive(Eq, Show)
+pub struct LineAddr { path: str, content: str, line: u64 }
+
+/// `Gap` stands above every hunk. `skipped` is how many unchanged lines are left out there, maybe none.
+@derive(Copy, Eq, Show)
+pub enum Row {
+    Gap { hunk: u64, skipped: u64 }
+    Line { op: LineOp, hunk: u64, old_line: Option<u64>, new_line: Option<u64> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SplitRow {
+    Gap { hunk: u64, skipped: u64 }
+    Pair { hunk: u64, left: Option<u64>, right: Option<u64>, changed: bool }
+}
+
+/// Changed lines: numbers in the old file, and numbers in the new one. Any order.
+pub struct Picked { removed: Vec<u64>, added: Vec<u64> }
+
+priv const CONTEXT: u64 = 3
+priv const SYMLINK: u32 = 0o120000
+priv const SUBMODULE: u32 = 0o160000
+/// Git looks this far for a NUL to tell a binary file.
+priv const BINARY_PROBE: u64 = 8_000
+
+/// Compares two versions of a file. `force` shows it even when it is large.
+pub fn build(kind: Change, move old: Side, move new: Side, force: bool) -> FileDiff {
+    let old_lines: Vec<u64> = []
+    let new_lines: Vec<u64> = []
+    let body = if old.mode == SUBMODULE || new.mode == SUBMODULE {
+        Body.Submodule
+    } else if is_binary(old.bytes) || is_binary(new.bytes) {
+        Body.Binary
+    } else if !force && (is_large(old.bytes) || is_large(new.bytes)) {
+        Body.TooLarge
+    } else {
+        old_lines = line_starts(old.bytes)
+        new_lines = line_starts(new.bytes)
+        Body.Text { hunks: hunks_between(old.bytes, new.bytes) }
+    }
+    let linked = old.mode == SYMLINK || new.mode == SYMLINK
+    let whole_only = !(body is .Text { .. }) || linked || kind is .Added | .Deleted | .Untracked | .Unmerged
+    FileDiff { kind, old: move old, new: move new, body: move body, whole_only, old_lines: move old_lines, new_lines: move new_lines }
+}
+
+priv fn is_binary(bytes: [u8]) -> bool {
+    let end = std.num.min(bytes.len, BINARY_PROBE)
+    std.bytes.find_byte(bytes, 0, end, 0) < end
+}
+
+priv fn is_large(bytes: [u8]) -> bool { bytes.len > MAX_BYTES || diff.line_count(bytes) > MAX_LINES }
+
+priv fn line_starts(bytes: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < bytes.len {
+        at = std.num.min(std.bytes.find_byte(bytes, at, bytes.len, '\n') + 1, bytes.len)
+        out.push(at)
+    }
+    out
+}
+
+/// `diff` counts lines from 0. It may also give several edits in a row, in any order.
+priv fn hunks_between(old: [u8], new: [u8]) -> Vec<Hunk> {
+    let out: Vec<Hunk> = []
+    for h in diff.group_hunks(diff.diff_lines(old, new), CONTEXT) {
+        let first = h.edits[0]
+        let old_at = first.a_start + 1
+        let new_at = first.b_start + 1
+        let hunk = Hunk { old_start: old_at, old_count: 0, new_start: new_at, new_count: 0, parts: [] }
+        let removed: u64 = 0
+        let added: u64 = 0
+        for e in h.edits {
+            if e.op == .Equal {
+                hunk.add_run(mut old_at, mut new_at, mut removed, mut added)
+                hunk.add(.Same, mut old_at, mut new_at, e.a_len, e.b_len)
+            } else {
+                removed += e.a_len
+                added += e.b_len
+            }
+        }
+        hunk.add_run(mut old_at, mut new_at, mut removed, mut added)
+        out.push(move hunk)
+    }
+    out
+}
+
+/// Ends a run of changes: what was removed first, then what was added.
+priv fn Hunk.add_run(mut h: Hunk, mut old_at: u64, mut new_at: u64, mut removed: u64, mut added: u64) {
+    h.add(.Removed, mut old_at, mut new_at, removed, 0)
+    h.add(.Added, mut old_at, mut new_at, 0, added)
+    removed = 0
+    added = 0
+}
+
+priv fn Hunk.add(mut h: Hunk, op: LineOp, mut old_at: u64, mut new_at: u64, old_count: u64, new_count: u64) {
+    if old_count + new_count == 0 { return }
+    h.parts.push(Part { op, old_start: old_at, old_count, new_start: new_at, new_count })
+    h.old_count += old_count
+    h.new_count += new_count
+    old_at += old_count
+    new_at += new_count
+}
+
+/// The unchanged lines left out above each hunk, and none for a body without text.
+priv fn FileDiff.skipped(d: FileDiff) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 1
+    if d.body is .Text { hunks } {
+        for h in hunks {
+            out.push(h.old_start - at)
+            at = h.old_start + h.old_count
+        }
+    }
+    out
+}
+
+/// One column: removed lines above the added ones.
+pub fn FileDiff.unified(d: FileDiff) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let .Text { hunks } = d.body else { return out }
+    let skipped = d.skipped()
+    for hunk in 0..hunks.len() {
+        out.push(.Gap { hunk, skipped: skipped[hunk] })
+        for part in hunks[hunk].parts {
+            for i in 0..std.num.max(part.old_count, part.new_count) {
+                let old_line: Option<u64> = if part.op == .Added { .None } else { .Some(part.old_start + i) }
+                let new_line: Option<u64> = if part.op == .Removed { .None } else { .Some(part.new_start + i) }
+                out.push(.Line { op: part.op, hunk, old_line, new_line })
+            }
+        }
+    }
+    out
+}
+
+/// Two columns: in each run of changes, the nth removed line beside the nth added one.
+pub fn FileDiff.split(d: FileDiff) -> Vec<SplitRow> {
+    let out: Vec<SplitRow> = []
+    let .Text { hunks } = d.body else { return out }
+    let skipped = d.skipped()
+    for hunk in 0..hunks.len() {
+        out.push(.Gap { hunk, skipped: skipped[hunk] })
+        let parts = hunks[hunk].parts.view_of()
+        let k: u64 = 0
+        while k < parts.len {
+            let left = parts[k]
+            let right = left
+            // An added part right after a removed one stands beside it.
+            if left.op == .Removed && k + 1 < parts.len && parts[k + 1].op == .Added { k += 1; right = parts[k] }
+            for i in 0..std.num.max(left.old_count, right.new_count) {
+                out.push(.Pair {
+                    hunk,
+                    left: if i < left.old_count { .Some(left.old_start + i) } else { .None },
+                    right: if i < right.new_count { .Some(right.new_start + i) } else { .None },
+                    changed: left.op != .Same,
+                })
+            }
+            k += 1
+        }
+    }
+    out
+}
+
+/// Where a row's line is. Removed lines are in the old version, all others in the new one.
+pub fn FileDiff.address(d: FileDiff, row: Row) -> Option<LineAddr> {
+    let .Line { op, old_line, new_line, .. } = row else { return .None }
+    let line = (if op == .Removed { old_line } else { new_line }) ?? return .None
+    let content = if op == .Removed { d.old.id.clone() } else { d.new.id.clone() }
+    let path = if op == .Removed { d.old.path.clone() } else { d.new.path.clone() }
+    .Some(LineAddr { path, content, line })
+}
+
+/// The line at an address, with its ending. `None` when the address is for another version.
+pub fn FileDiff.line(d: FileDiff, a: LineAddr) -> Option<[u8]> from { d } {
+    if a.content == d.new.id { return line_at(d.new.bytes, d.new_lines, a.line) }
+    if a.content == d.old.id { return line_at(d.old.bytes, d.old_lines, a.line) }
+    .None
+}
+
+priv fn line_at(bytes: [u8], starts: [u64], line: u64) -> Option<[u8]> from { bytes } {
+    if line == 0 || line >= starts.len { return .None }
+    .Some(bytes[starts[line - 1]..starts[line]])
+}
+
+/// Every changed line of these hunks.
+pub fn FileDiff.picked(d: FileDiff, hunks: [u64]) -> Picked {
+    let out = Picked { removed: [], added: [] }
+    let .Text { hunks: all } = d.body else { return out }
+    for i in hunks {
+        if i >= all.len() { continue }
+        for part in all[i].parts {
+            if part.op == .Removed { for n in 0..part.old_count { out.removed.push(part.old_start + n) } }
+            if part.op == .Added { for n in 0..part.new_count { out.added.push(part.new_start + n) } }
+        }
+    }
+    out
+}
+
+/// The old file with only these changes made. In a run of changes, removed lines that weren't picked
+/// stay, and the added ones that were follow them. Numbers that aren't changed lines are ignored, so
+/// without a text body this is the old file.
+pub fn FileDiff.with_lines(d: FileDiff, p: Picked) -> Vec<u8> {
+    let .Text { hunks } = d.body else { return d.old.bytes.clone() }
+    let removed = flags(p.removed, d.old_lines.len())
+    let added = flags(p.added, d.new_lines.len())
+    let ending = usual_ending(d.old.bytes, d.old_lines) ?? usual_ending(d.new.bytes, d.new_lines) ?? "\n"
+    let out = Vec.with_capacity<u8>(d.old.bytes.len())
+    // The next old line that is neither copied nor dropped yet.
+    let at: u64 = 1
+    for h in hunks {
+        for part in h.parts {
+            if part.op == .Removed {
+                for n in part.old_start..part.old_start + part.old_count {
+                    if !removed[n] { continue }
+                    add_lines(mut out, lines_between(d.old.bytes, d.old_lines, at, n), ending)
+                    at = n + 1
+                }
+            }
+            if part.op == .Added {
+                add_lines(mut out, lines_between(d.old.bytes, d.old_lines, at, part.old_start), ending)
+                at = part.old_start
+                for n in part.new_start..part.new_start + part.new_count {
+                    if added[n] { add_lines(mut out, lines_between(d.new.bytes, d.new_lines, n, n + 1), ending) }
+                }
+            }
+        }
+    }
+    add_lines(mut out, lines_between(d.old.bytes, d.old_lines, at, d.old_lines.len()), ending)
+    out
+}
+
+/// The old file with only these hunks changed.
+pub fn FileDiff.with_hunks(d: FileDiff, hunks: [u64]) -> Vec<u8> { d.with_lines(d.picked(hunks)) }
+
+/// True at each number that is in `lines`. Numbers from `n` up are left out.
+priv fn flags(lines: Vec<u64>, n: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _ in 0..n { out.push(false) }
+    for line in lines { if line < n { out[line] = true } }
+    out
+}
+
+/// Lines `from` up to, but without, `to`.
+priv fn lines_between(bytes: [u8], starts: [u64], from: u64, to: u64) -> [u8] from { bytes } { bytes[starts[from - 1]..starts[to - 1]] }
+
+/// Adds whole lines. If the last line so far has no ending, it gets one first.
+priv fn add_lines(mut out: Vec<u8>, lines: [u8], ending: str) {
+    if lines.len == 0 { return }
+    if !out.is_empty() && out[out.len() - 1] != '\n' { out.push_bytes(ending) }
+    out.push_bytes(lines)
+}
+
+/// The ending most lines have, or `None` when no line has one.
+priv fn usual_ending(bytes: [u8], starts: [u64]) -> Option<str> {
+    let windows: u64 = 0
+    let unix: u64 = 0
+    for end in starts[1..] {
+        if bytes[end - 1] != '\n' { continue }
+        if end > 1 && bytes[end - 2] == '\r' { windows += 1 } else { unix += 1 }
+    }
+    if windows + unix == 0 { return .None }
+    .Some(if windows > unix { "\r\n" } else { "\n" })
+}

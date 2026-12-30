@@ -1,0 +1,403 @@
+namespace bloodline.core
+
+priv const FILE: u32 = 0o100644
+priv const LINK: u32 = 0o120000
+priv const MODULE: u32 = 0o160000
+
+priv fn side(text: str) -> Side { side_of(std.bytes.of_str(text), "id of $text", FILE) }
+
+priv fn side_of(move bytes: Vec<u8>, id: str, mode: u32) -> Side { Side { path: "f.txt", id: id.clone(), mode, bytes: move bytes } }
+
+/// The diff of two texts.
+priv fn between(old: str, new: str) -> FileDiff { build(.Modified, side(old), side(new), false) }
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn hunks_of(d: FileDiff) -> Vec<Hunk> { if d.body is .Text { hunks } { hunks.clone() } else { [] } }
+
+priv fn body_name(b: Body) -> str {
+    match b { .Text { .. } => "text", .Binary => "binary", .TooLarge => "too large", .Submodule => "submodule" }
+}
+
+/// "a1", "a2" and so on, one per line.
+priv fn numbered(n: u64, changed: Vec<u64>) -> str {
+    let out = ""
+    for i in 1..=n {
+        out.push(if changed.contains(i) { "A$i\n" } else { "a$i\n" })
+    }
+    out
+}
+
+test "positions count from 1, also on a side without lines" {
+    let hunks = hunks_of(between("a\nb\nc\n", "a\nX\nb\nc\n"))
+    assert hunks.len() == 1
+    let h = hunks[0]
+    assert (h.old_start, h.old_count, h.new_start, h.new_count) == (1, 3, 1, 4)
+    assert h.parts == [
+        Part { op: .Same, old_start: 1, old_count: 1, new_start: 1, new_count: 1 },
+        Part { op: .Added, old_start: 2, old_count: 0, new_start: 2, new_count: 1 },
+        Part { op: .Same, old_start: 2, old_count: 2, new_start: 3, new_count: 2 },
+    ]
+    let deep = hunks_of(between(numbered(30, []), numbered(30, [15])))
+    assert deep.len() == 1 && (deep[0].old_start, deep[0].old_count, deep[0].new_start, deep[0].new_count) == (12, 7, 12, 7)
+    let from_nothing = hunks_of(between("", "a\nb\n"))
+    assert from_nothing.len() == 1 && (from_nothing[0].old_start, from_nothing[0].old_count, from_nothing[0].new_start, from_nothing[0].new_count) == (1, 0, 1, 2)
+    let to_nothing = hunks_of(between("a\nb\n", ""))
+    assert to_nothing.len() == 1 && (to_nothing[0].old_start, to_nothing[0].old_count, to_nothing[0].new_start, to_nothing[0].new_count) == (1, 2, 1, 0)
+}
+
+test "equal files have no hunks and no rows" {
+    let d = between("a\nb", "a\nb")
+    assert body_name(d.body) == "text" && hunks_of(d).len() == 0 && d.unified().len() == 0 && d.split().len() == 0
+    assert text_of(d.with_hunks([])) == "a\nb"
+}
+
+test "no final newline survives staging one of two hunks" {
+    let d = build(.Modified, side("a\nb\nc\nd\ne\nf\ng\nh\ni\nj"), side("A\nb\nc\nd\ne\nf\ng\nh\ni\nJ"), false)
+    assert d.with_hunks([0]) == std.bytes.of_str("A\nb\nc\nd\ne\nf\ng\nh\ni\nj")
+    assert d.with_hunks([1]) == std.bytes.of_str("a\nb\nc\nd\ne\nf\ng\nh\ni\nJ")
+}
+
+test "single lines can be picked" {
+    let d = between("a\nb\n", "A\nb\nc\n")
+    assert text_of(d.with_lines(Picked { removed: [], added: [3] })) == "a\nb\nc\n"
+    assert text_of(d.with_lines(Picked { removed: [1], added: [] })) == "b\n"
+    assert text_of(d.with_lines(Picked { removed: [], added: [1] })) == "a\nA\nb\n"
+}
+
+test "a line added after an unfinished last line starts on its own line" {
+    assert text_of(between("a", "a\nb").with_lines(Picked { removed: [], added: [2] })) == "a\nb"
+}
+
+test "an unfinished line gets the file's usual ending" {
+    // Windows endings in the old file.
+    assert text_of(between("x\r\ny", "x\r\ny\r\nz").with_lines(Picked { removed: [], added: [3] })) == "x\r\ny\r\nz"
+    // The old file decides, even when the new one was converted.
+    assert text_of(between("x\ny", "x\r\ny\r\nz").with_lines(Picked { removed: [], added: [3] })) == "x\ny\nz"
+    // Mixed: the more common one.
+    assert text_of(between("p\r\nq\r\nr\ny", "p\r\nq\r\nr\ny\nz").with_lines(Picked { removed: [], added: [5] })) == "p\r\nq\r\nr\ny\r\nz"
+    // A single line has no ending of its own, so the new file tells.
+    assert text_of(between("a", "a\r\nb").with_lines(Picked { removed: [], added: [2] })) == "a\r\nb"
+    // Neither file has one.
+    assert text_of(between("a", "b").with_lines(Picked { removed: [], added: [1] })) == "a\nb"
+}
+
+test "an ending is added only between lines, never at the end" {
+    let d = between("a\nb", "a\nc")
+    assert text_of(d.with_lines(Picked { removed: [2], added: [2] })) == "a\nc"
+    assert text_of(d.with_lines(Picked { removed: [2], added: [] })) == "a\n"
+    assert text_of(d.with_lines(Picked { removed: [], added: [] })) == "a\nb"
+    // Only the final newline differs.
+    let finished = between("a\nb", "a\nb\n")
+    assert text_of(finished.with_hunks([0])) == "a\nb\n" && text_of(finished.with_hunks([])) == "a\nb"
+    let unfinished = between("a\nb\n", "a\nb")
+    assert text_of(unfinished.with_hunks([0])) == "a\nb" && text_of(unfinished.with_hunks([])) == "a\nb\n"
+}
+
+test "in a mixed run, lines that stay come first and picked ones follow" {
+    let d = between("top\n1\n2\n3\nend\n", "top\nx\ny\nz\nend\n")
+    assert text_of(d.with_lines(Picked { removed: [2], added: [3] })) == "top\n2\n3\ny\nend\n"
+    assert text_of(d.with_lines(Picked { removed: [3], added: [2, 4] })) == "top\n1\n3\nx\nz\nend\n"
+    assert text_of(d.with_lines(Picked { removed: [2, 3, 4], added: [] })) == "top\nend\n"
+}
+
+test "picks that aren't changed lines do nothing" {
+    let d = between("a\nb\nc\n", "a\nB\nc\n")
+    assert text_of(d.with_lines(Picked { removed: [0, 1, 3, 4, 999], added: [0, 1, 3, 4, std.u64.MAX] })) == "a\nb\nc\n"
+    // Order and repeats don't matter.
+    assert text_of(d.with_lines(Picked { removed: [2, 2], added: [3, 2, 2] })) == "a\nB\nc\n"
+    assert text_of(d.with_hunks([7])) == "a\nb\nc\n" && text_of(d.with_hunks([0, 0])) == "a\nB\nc\n" && text_of(d.with_hunks([7, 0])) == "a\nB\nc\n"
+}
+
+test "picked lists the changed lines of the chosen hunks" {
+    let d = between(numbered(30, []), numbered(30, [3, 15, 28]))
+    let p = d.picked([2, 0])
+    p.removed.sort()
+    p.added.sort()
+    assert p.removed == [3, 28] && p.added == [3, 28]
+}
+
+/// Two versions of a file, made of few different lines so that they repeat. The bytes needn't be UTF-8.
+priv struct Versions { old: Vec<u8>, new: Vec<u8> }
+
+priv fn random_versions(seed: u64) -> Versions {
+    let state = seed + 1
+    // 0 is LF, 1 is CRLF, 2 is both.
+    let endings = roll(mut state, 3)
+    let old: Vec<u8> = []
+    let new: Vec<u8> = []
+    let changes = 2 + roll(mut state, 12)
+    for _ in 0..roll(mut state, 60) {
+        let line = random_line(mut state, endings)
+        match roll(mut state, changes) {
+            0 => {
+                // Replaced, now and then by the same line.
+                old.append_copy(line)
+                for _ in 0..roll(mut state, 3) { new.append_copy(random_line(mut state, endings)) }
+            }
+            1 => { new.append_copy(line) }
+            _ => { old.append_copy(line); new.append_copy(line) }
+        }
+    }
+    if roll(mut state, 2) == 0 { old.append_copy(b"last") }
+    if roll(mut state, 2) == 0 { new.append_copy(b"last") }
+    Versions { old, new }
+}
+
+priv fn random_line(mut state: u64, endings: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match roll(mut state, 7) {
+        0 => {}
+        1 => { out.append_copy(b"}") }
+        2 => { out.append_copy(b"one\rtwo") }
+        3 => { out.append_copy([0xffu8, 0x80u8]) }
+        _ => { out.push((97 + roll(mut state, 20)).to_u8()) }
+    }
+    if endings == 1 || (endings == 2 && roll(mut state, 2) == 0) { out.push('\r') }
+    out.push('\n')
+    out
+}
+
+/// The lines of a file, worked out the slow way.
+priv fn cut_lines(bytes: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let line: Vec<u8> = []
+    for b in bytes {
+        line.push(b)
+        if b == '\n' { out.push(std.mem.take(mut line)) }
+    }
+    if !line.is_empty() { out.push(move line) }
+    out
+}
+
+/// How many of the random cases have what a test is about. Guards against a generator that goes stale.
+priv fn enough(found: u64, of: u64) -> bool { found * 10 >= of }
+
+test "every hunk gives the new file, none the old one" (seed: u64) {
+    let several: u64 = 0
+    for round in 0..200 {
+        let v = random_versions(seed * 1000 + round)
+        let d = build(.Modified, side_of(v.old.clone(), "o", FILE), side_of(v.new.clone(), "n", FILE), false)
+        let all: Vec<u64> = []
+        for i in 0..hunks_of(d).len() { all.push(i) }
+        assert d.with_hunks(all) == v.new
+        assert d.with_hunks([]) == v.old
+        if all.len() > 1 { several += 1 }
+    }
+    assert enough(several, 200)
+}
+
+test "a choice of hunks replaces those hunks and nothing else" (seed: u64) {
+    let state = seed + 77
+    let partly: u64 = 0
+    for round in 0..200 {
+        let v = random_versions(seed * 1000 + round)
+        let d = build(.Modified, side_of(v.old.clone(), "o", FILE), side_of(v.new.clone(), "n", FILE), false)
+        let hunks = hunks_of(d)
+        let old = cut_lines(v.old)
+        let new = cut_lines(v.new)
+        let chosen: Vec<u64> = []
+        let want: Vec<u8> = []
+        let at: u64 = 1
+        for i in 0..hunks.len() {
+            let h = hunks[i]
+            while at < h.old_start { want.append_copy(old[at - 1]); at += 1 }
+            if roll(mut state, 2) == 0 {
+                chosen.push(i)
+                for n in h.new_start..h.new_start + h.new_count { want.append_copy(new[n - 1]) }
+            } else {
+                for n in h.old_start..h.old_start + h.old_count { want.append_copy(old[n - 1]) }
+            }
+            at = h.old_start + h.old_count
+        }
+        while at <= old.len() { want.append_copy(old[at - 1]); at += 1 }
+        assert d.with_hunks(chosen) == want
+        if chosen.len() > 0 && chosen.len() < hunks.len() { partly += 1 }
+    }
+    assert enough(partly, 200)
+}
+
+/// `with_lines`, worked out from the rows on screen.
+priv fn by_rows(d: FileDiff, p: Picked) -> Vec<u8> {
+    let old = cut_lines(d.old.bytes)
+    let new = cut_lines(d.new.bytes)
+    let keep: Vec<Vec<u8>> = []
+    let at: u64 = 1
+    for row in d.unified() {
+        match row {
+            .Gap { skipped, .. } => { for _ in 0..skipped { keep.push(old[at - 1].clone()); at += 1 } }
+            .Line { op, old_line, new_line, .. } => {
+                if op == .Added {
+                    let n = new_line ?? 0
+                    if p.added.contains(n) { keep.push(new[n - 1].clone()) }
+                } else {
+                    assert old_line == .Some(at)
+                    if op == .Same || !p.removed.contains(at) { keep.push(old[at - 1].clone()) }
+                    at += 1
+                }
+            }
+        }
+    }
+    while at <= old.len() { keep.push(old[at - 1].clone()); at += 1 }
+    let ending = common_ending(old) ?? common_ending(new) ?? "\n"
+    let out: Vec<u8> = []
+    for i in 0..keep.len() {
+        out.append_copy(keep[i])
+        if i + 1 < keep.len() && keep[i][keep[i].len() - 1] != '\n' { out.append_copy(std.bytes.of_str(ending)) }
+    }
+    out
+}
+
+priv fn common_ending(lines: Vec<Vec<u8>>) -> Option<str> {
+    let windows: u64 = 0
+    let unix: u64 = 0
+    for line in lines {
+        let text = text_of(line)
+        if text.ends_with("\r\n") { windows += 1 } else if text.ends_with("\n") { unix += 1 }
+    }
+    if windows + unix == 0 { return .None }
+    .Some(if windows > unix { "\r\n" } else { "\n" })
+}
+
+test "a choice of lines changes those lines and nothing else" (seed: u64) {
+    let state = seed + 99
+    let mixed: u64 = 0
+    let joined: u64 = 0
+    for round in 0..200 {
+        let v = random_versions(seed * 1000 + round)
+        let d = build(.Modified, side_of(v.old.clone(), "o", FILE), side_of(v.new.clone(), "n", FILE), false)
+        let all: Vec<u64> = []
+        for i in 0..hunks_of(d).len() { all.push(i) }
+        let full = d.picked(all)
+        let p = Picked { removed: [], added: [] }
+        for n in full.removed { if roll(mut state, 2) == 0 { p.removed.push(n) } }
+        for n in full.added { if roll(mut state, 2) == 0 { p.added.push(n) } }
+        assert d.with_lines(p) == by_rows(d, p)
+        if p.removed.len() > 0 && p.removed.len() < full.removed.len() && p.added.len() > 0 { mixed += 1 }
+        // The old last line has no ending, isn't removed, and something is added after it.
+        let old_lines = cut_lines(v.old).len()
+        let new_lines = cut_lines(v.new).len()
+        if old_lines > 0 && v.old[v.old.len() - 1] != '\n' && full.removed.contains(old_lines) && !p.removed.contains(old_lines) && p.added.contains(new_lines) { joined += 1 }
+    }
+    assert enough(mixed, 200) && joined > 0
+}
+
+test "rows show each hunk under a gap that counts the lines left out" {
+    let d = between(numbered(30, []), numbered(30, [3, 15]))
+    let rows = d.unified()
+    // Lines 1 to 6, then 12 to 18, with one more row for each changed line.
+    assert rows.len() == 1 + 7 + 1 + 8
+    assert rows[0] == Row.Gap { hunk: 0, skipped: 0 }
+    assert rows[1] == Row.Line { op: .Same, hunk: 0, old_line: .Some(1), new_line: .Some(1) }
+    assert rows[3] == Row.Line { op: .Removed, hunk: 0, old_line: .Some(3), new_line: .None }
+    assert rows[4] == Row.Line { op: .Added, hunk: 0, old_line: .None, new_line: .Some(3) }
+    assert rows[8] == Row.Gap { hunk: 1, skipped: 5 }
+    assert rows[9] == Row.Line { op: .Same, hunk: 1, old_line: .Some(12), new_line: .Some(12) }
+}
+
+test "split pairs the nth removed with the nth added line" {
+    let d = between("a\n1\n2\n3\nb\n", "a\nx\ny\nb\nnew\n")
+    let rows = d.split()
+    assert rows == [
+        SplitRow.Gap { hunk: 0, skipped: 0 },
+        SplitRow.Pair { hunk: 0, left: .Some(1), right: .Some(1), changed: false },
+        SplitRow.Pair { hunk: 0, left: .Some(2), right: .Some(2), changed: true },
+        SplitRow.Pair { hunk: 0, left: .Some(3), right: .Some(3), changed: true },
+        SplitRow.Pair { hunk: 0, left: .Some(4), right: .None, changed: true },
+        SplitRow.Pair { hunk: 0, left: .Some(5), right: .Some(4), changed: false },
+        SplitRow.Pair { hunk: 0, left: .None, right: .Some(5), changed: true },
+    ]
+}
+
+test "removed lines point at the old version, the rest at the new one" {
+    let old = Side { path: "before.txt", ..side("a\nb\n") }
+    let new = Side { path: "after.txt", ..side("a\nB\n") }
+    let d = build(.Renamed, move old, move new, false)
+    let found: Vec<LineAddr> = []
+    for row in d.unified() { if d.address(row) is .Some(a) { found.push(a) } }
+    assert found == [
+        LineAddr { path: "after.txt", content: "id of a\nB\n", line: 1 },
+        LineAddr { path: "before.txt", content: "id of a\nb\n", line: 2 },
+        LineAddr { path: "after.txt", content: "id of a\nB\n", line: 2 },
+    ]
+    assert d.address(Row.Gap { hunk: 0, skipped: 0 }) == .None
+}
+
+/// The text at an address, or "none".
+priv fn read_at(d: FileDiff, content: str, line: u64) -> str {
+    let a = LineAddr { path: "f.txt", content: content.clone(), line }
+    if d.line(a) is .Some(bytes) { text_of(bytes) } else { "none" }
+}
+
+test "line returns None for an address from another version" {
+    let d = build(.Modified, side_of(b"a\r\nold".to_vec(), "o", FILE), side_of(b"a\r\nnew\n".to_vec(), "n", FILE), false)
+    // Lines come with their endings.
+    assert read_at(d, "o", 1) == "a\r\n" && read_at(d, "o", 2) == "old" && read_at(d, "n", 2) == "new\n"
+    assert read_at(d, "another", 1) == "none" && read_at(d, "", 1) == "none"
+    assert read_at(d, "o", 0) == "none" && read_at(d, "o", 3) == "none" && read_at(d, "n", 3) == "none" && read_at(d, "n", std.u64.MAX) == "none"
+}
+
+/// `n` bytes of "x" with a NUL at `at`.
+priv fn with_nul(n: u64, at: u64) -> Side {
+    let bytes: Vec<u8> = []
+    for i in 0..n { bytes.push(if i == at { 0u8 } else { 'x' }) }
+    side_of(move bytes, "nul", FILE)
+}
+
+test "NUL in the first 8,000 bytes is binary" {
+    assert body_name(build(.Modified, with_nul(9000, 7999), side("a"), false).body) == "binary"
+    assert body_name(build(.Modified, side("a"), with_nul(9000, 7999), false).body) == "binary"
+    assert body_name(build(.Modified, side("a"), with_nul(9000, 8000), false).body) == "text"
+    // Force is for large files. It doesn't turn a picture into text.
+    assert body_name(build(.Modified, side("a"), with_nul(9000, 0), true).body) == "binary"
+    assert body_name(build(.Modified, side("a"), with_nul(MAX_BYTES + 1, 0), false).body) == "binary"
+}
+
+/// `bytes` bytes in `lines` lines.
+priv fn sized(lines: u64, bytes: u64) -> Side {
+    let out: Vec<u8> = []
+    for i in 0..bytes { out.push(if i < lines { '\n' } else { 'x' }) }
+    if bytes > lines { out[bytes - 1] = '\n'; out[lines - 1] = 'x' }
+    side_of(move out, "sized", FILE)
+}
+
+test "over 2 MB or 50,000 lines is TooLarge unless forced" {
+    assert body_name(build(.Modified, side("a\n"), sized(2, MAX_BYTES), false).body) == "text"
+    assert body_name(build(.Modified, side("a\n"), sized(2, MAX_BYTES + 1), false).body) == "too large"
+    assert body_name(build(.Modified, sized(2, MAX_BYTES + 1), side("a\n"), false).body) == "too large"
+    assert body_name(build(.Modified, side("a\n"), sized(MAX_LINES, MAX_LINES), false).body) == "text"
+    assert body_name(build(.Modified, side("a\n"), sized(MAX_LINES + 1, MAX_LINES + 1), false).body) == "too large"
+    let forced = build(.Modified, side("a\n"), sized(MAX_LINES + 1, MAX_BYTES + 1), true)
+    assert body_name(forced.body) == "text" && hunks_of(forced).len() == 1 && forced.with_hunks([0]) == forced.new.bytes
+}
+
+test "mode 160000 is Submodule" {
+    let commit = side_of([], "c1", MODULE)
+    assert body_name(build(.Modified, commit.clone(), side_of([], "c2", MODULE), false).body) == "submodule"
+    assert body_name(build(.TypeChanged, side("a\n"), commit.clone(), false).body) == "submodule"
+    assert body_name(build(.TypeChanged, move commit, side("a\n"), true).body) == "submodule"
+}
+
+test "some changes can only be taken whole" {
+    let a = side("a\n")
+    let b = side("b\n")
+    let link = side_of(b"to/there".to_vec(), "l", LINK)
+    assert !build(.Modified, a.clone(), b.clone(), false).whole_only
+    assert !build(.Renamed, a.clone(), b.clone(), false).whole_only && !build(.Copied, a.clone(), b.clone(), false).whole_only
+    assert build(.Modified, link.clone(), link.clone(), false).whole_only
+    assert build(.TypeChanged, a.clone(), link.clone(), false).whole_only && build(.TypeChanged, link.clone(), a.clone(), false).whole_only
+    assert build(.Modified, side_of([], "c1", MODULE), side_of([], "c2", MODULE), false).whole_only
+    assert build(.Modified, with_nul(10, 5), a.clone(), false).whole_only
+    assert build(.Unmerged, a.clone(), b.clone(), false).whole_only
+    assert build(.Added, side(""), b.clone(), false).whole_only && build(.Untracked, side(""), b.clone(), false).whole_only
+    assert build(.Deleted, a.clone(), side(""), false).whole_only
+    // Nothing is shown, so there is nothing to pick.
+    assert build(.Modified, a.clone(), sized(2, MAX_BYTES + 1), false).whole_only
+    assert !build(.Modified, a.clone(), sized(2, MAX_BYTES + 1), true).whole_only
+}
+
+test "without a text body no pick changes anything" {
+    let d = build(.Modified, side("a\n"), with_nul(10, 5), false)
+    assert d.with_hunks([0]) == d.old.bytes && d.with_lines(Picked { removed: [1], added: [1] }) == d.old.bytes
+    assert d.unified().len() == 0 && d.split().len() == 0 && d.picked([0]).added.len() == 0
+}
