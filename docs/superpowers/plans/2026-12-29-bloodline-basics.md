@@ -87,6 +87,18 @@ Interfaces settled in Tasks 8 and 9:
 - The wheel goes to the innermost `on_input` only. Anything inside a scrolling pane that has its own `on_input` must send the wheel on.
 - A text node draws no background. Put a box around it.
 
+Interfaces settled in Tasks 10 to 12:
+
+- `Repo.status` and `Repo.work_diff` take a `Halt` too. An `Entry` in conflict compares our side with the file. `Entry.readable` is false when a name isn't valid text: such a file gets no buttons.
+- A working file is converted by Git itself, in a copy of the index, before it is compared. So what a hunk stages is what Git would have stored.
+- Watching is a plain function, `repo.watch_place`, because Blood 0.0.25 refuses a layer that reaches the standard library's watch calls. `watch_lane` takes it as a parameter. `Repo.ignored` asks Git which names don't matter.
+- `Touched.git` means branches or commits moved, `Touched.files` everything else, staging included. A refresh that is asked for while one is running follows it once.
+- `State.failed` says which kind of work the message on screen is about. When that kind works again, `worked` takes the message back.
+- All changes are one request, `Ask.Change { seq, place, change: Change }`, sent with `Do.Write`. `make` in `app/lanes.blood` is the only place that knows them all. The answer is `Changed { seq }`, or `Failed` with kind `.Change`. Both already ask for the status. Task 13 and later need the branches as well.
+- `write_lane` takes the shell's name first. `Queues` holds `quitting` and `env_ready`; Task 17's network lane waits for the latter.
+- `Repo.Live` makes a `Git` for each call, from settings that `load_shell_env` replaces. Task 18's setting for Git's path belongs there.
+- `discard` and `unstage` fail with `Blocked` before touching anything. Task 14 shows the reason as it is.
+
 ## Files
 
 ```

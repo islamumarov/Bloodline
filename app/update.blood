@@ -191,7 +191,10 @@ priv fn has(c: bloodline.core.Commit, q: str) -> bool {
 pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
     match move a {
         .Opened { place } => {
+            // The shell can fail before the repository is open. That is still worth knowing.
+            let words: Option<str> = if s.failed == .Some(.Shell) { s.failure.clone() } else { .None }
             start_over(mut s, .Main)
+            if words is .Some(_) { s.failure = words; s.failed = .Some(.Shell); s.fit() }
             s.loading = true
             s.refs_run.busy = true
             let work: Vec<Do> = [

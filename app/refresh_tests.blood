@@ -319,3 +319,14 @@ test "a shell that didn't work is mentioned, unless something worse is" {
     let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
     assert s.failure == .Some("no such folder")
 }
+
+test "a shell that fails before the repository is open is mentioned all the same" {
+    let s = State.new()
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    assert s.failure == .Some("The shell x")
+    // Other messages belong to the repository that was open before.
+    let _ = apply(mut s, .Failed { seq: s.refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert s.failure is .None
+}
