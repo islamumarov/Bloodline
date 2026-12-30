@@ -94,8 +94,14 @@ priv fn Code.new(p: DiffPane, d: Painted, k: Look, mut v: ui.View<Msg>) -> Code 
 
 pub fn draw_diff(s: State, k: Look, mut v: ui.View<Msg>) {
     // The file of a commit, or one in the working tree.
-    let title = if s.pick != .WorkingTree { if s.file is .Some(at) { file_text(s.files[at]) } else { return } } else if s.open_entry() is .Some(e) && s.work is .Some(w) { entry_text(e, w.staged) } else {
-        if s.work_rows.len() > 0 { note(k, mut v, "Pick a file to see its changes") }
+    let title = if s.pick != .WorkingTree { if s.file is .Some(at) { file_text(s.files[at]) } else {
+        if k.skin == .Vein && s.files_ready && s.files.len() == 0 { k.empty(mut v, "note", "No files changed", "", s.diff.rows.view + k.z.title) }
+        return
+    } } else if s.open_entry() is .Some(e) && s.work is .Some(w) { entry_text(e, w.staged) } else {
+        let all = s.diff.rows.view + k.z.title
+        if k.skin == .Classic { if s.work_rows.len() > 0 { note(k, mut v, "Pick a file to see its changes") } }
+        else if s.work_rows.len() > 0 { k.empty(mut v, "note", "Pick a file to see its changes", "Or press ↓ to go through the list", all) }
+        else if s.pick == .WorkingTree && s.status is .Some(_) { k.empty(mut v, "note", "No changes", "Edited files show up here by themselves", all) }
         return
     }
     let torn = s.pick == .WorkingTree && s.open_entry() is .Some(e) && e.conflict
@@ -112,7 +118,7 @@ pub fn draw_diff(s: State, k: Look, mut v: ui.View<Msg>) {
         }
     }
     let .Some(d) = s.diff.painted else {
-        note(k, mut v, if s.diff.failed is .Some(_) { "Couldn't read the file. Click it again to retry" } else { "Reading the file" })
+        note(k, mut v, if s.diff.failed is .Some(_) { "Couldn't read the file. Click it again to retry" } else { "Reading the file" }, s.diff.rows.view)
         return
     }
     draw_changes(s.diff, d, .Main, if !s.has_hunk_buttons() { "" } else if s.work is .Some(w) && w.staged { "Unstage hunk" } else { "Stage hunk" }, k, mut v)
@@ -124,9 +130,9 @@ fn Win.send(win: Win, move m: Msg) -> Msg { match win { .Main => m, .Diff { id }
 /// The lines, or what to say instead. `does` is what a button above each hunk says, if there is one.
 fn draw_changes(p: DiffPane, d: Painted, win: Win, does: str, k: Look, mut v: ui.View<Msg>) {
     if d.unified.len() > 0 { draw_lines(p, d, win, does, k, mut v); return }
-    note(k, mut v, summary(d.diff))
+    note(k, mut v, summary(d.diff), if d.diff.body is .TooLarge { 0.0 } else { p.rows.view })
     if d.diff.body is .TooLarge {
-        let face = v.style(ui.Style { bg: .Some(k.p.button), hover_bg: .Some(k.p.button_over), color: .Some(k.p.text), radius: 6.0, font: ui.Font.aligned(k.z.quiet, 0, .Center) })
+        let face = v.style(ui.Style { bg: .Some(k.p.button), hover_bg: .Some(k.p.button_over), color: .Some(k.p.text), radius: 6.0, font: ui.Font.aligned(k.z.quiet, 0, .Center), text_trim: k.trim() })
         v.row("load", ui.Box { h: .Hug, pad: ui.Insets { left: 8.0 } }) { mut v => v.button_box("button", "Load anyway", .Fixed { pt: 104.0 }, .Fixed { pt: k.z.button }, face, win.send(.LoadAnyway)) }
     }
 }
@@ -138,7 +144,8 @@ fn mode_buttons(p: DiffPane, win: Win, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
-fn note(k: Look, mut v: ui.View<Msg>, text: str) {
+fn note(k: Look, mut v: ui.View<Msg>, text: str, height: f32 = 0.0) {
+    if k.skin == .Vein && height > 0.0 { k.empty(mut v, "note", text, "", height); return }
     v.col("note", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 8.0) }) { mut v => v.text_box("text", text, .Fill, .Hug, k.quiet) }
 }
 

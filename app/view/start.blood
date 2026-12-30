@@ -10,6 +10,7 @@ pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
     if back { v.key(.Escape, ui.Mods {}, .Home) }
     v.row("start", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { top: 40.0, bottom: 24.0, left: GAP, right: GAP } }) { mut v =>
         v.col("middle", ui.Box { w: .Fixed { pt: START_WIDTH }, h: .Fill, gap: 16.0 }) { mut v =>
+            if k.skin == .Vein { drop(mut v, "drop", 72.0, vein_color()) }
             v.text("title", "Open a repository", big)
             v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 k.button(mut v, "open", "Open…", .Main, why_not(s, .OpenRepo).is_empty(), .Run { act: .OpenRepo })
@@ -18,7 +19,10 @@ pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
                 if back { k.button(mut v, "back", "Back", .Plain, true, .Home) }
                 k.one_line(mut v, "why", why_not_open(s), .Fill, k.quiet)
             }
-            if s.kept.settings.recent.len() == 0 { return }
+            if s.kept.settings.recent.len() == 0 {
+                if k.skin == .Vein { k.empty(mut v, "none", "No repositories yet", "Open a folder that has one", 160.0) }
+                return
+            }
             v.text("recent", k.section("Recent"), k.title)
             v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
                 for i in 0..s.kept.settings.recent.len() { recent_row(s, k, mut v, i, s.kept.settings.recent[i]) }

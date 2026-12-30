@@ -1,0 +1,49 @@
+namespace bloodline.core
+
+/// One letter for each row: "o" is a commit in the vein, "|" the vein passing by, "." neither. After
+/// it come the lanes it comes in and leaves by, as in "o-1".
+priv fn traced(columns: u32, head: str, all: [(str, [str])]) -> str {
+    let g = Graph.new(columns)
+    let n = Vein.new(head)
+    let out = ""
+    for (id, parents) in all {
+        let row = g.push(id, parents.to_vec())
+        let w = n.push(row, id, parents)
+        let mark = if w.on { "o" } else if w.above is .Some(_) { "|" } else { "." }
+        if !out.is_empty() { out.push(" ") }
+        out.push("$mark${lane_text(w.above)}${lane_text(w.below)}")
+        // Exactly one line of each half is the vein, where it is there at all.
+        let tops: u64 = 0
+        for l in row.top { if w.is_top(row, l) { tops += 1 } }
+        let bottoms: u64 = 0
+        for l in row.bottom { if w.is_bottom(l) { bottoms += 1 } }
+        if tops != (if w.above is .Some(_) { 1 } else { 0 }) || bottoms != (if w.below is .Some(_) { 1 } else { 0 }) { out.push("!") }
+    }
+    out
+}
+
+priv fn lane_text(lane: Option<u32>) -> str { if lane is .Some(n) { "$n" } else { "-" } }
+
+test "a straight line is all vein" { assert traced(24, "c", [("c", ["b"]), ("b", ["a"]), ("a", [])]) == "o-0 o00 o0-" }
+
+test "what is newer than the checked-out commit isn't in the vein" {
+    assert traced(24, "b", [("c", ["b"]), ("b", ["a"]), ("a", [])]) == ".-- o-0 o0-"
+}
+
+test "a merge goes on with its first parent" {
+    assert traced(24, "M", [("M", ["A", "B"]), ("B", ["C"]), ("A", ["C"]), ("C", [])]) == "o-0 |00 o00 o0-"
+}
+
+test "a branch joins the lane of the commit it came from" {
+    // "x" is newer and has the first lane, so the vein starts in the second one.
+    assert traced(24, "y", [("x", ["r"]), ("y", ["r"]), ("r", ["q"]), ("q", [])]) == ".-- o-1 o10 o0-"
+}
+
+test "without a checked-out commit in the history there is no vein" {
+    assert traced(24, "", [("b", ["a"]), ("a", [])]) == ".-- .--"
+    assert traced(24, "z", [("b", ["a"]), ("a", [])]) == ".-- .--"
+}
+
+test "the vein is found among lanes that share the last column" {
+    assert traced(2, "d", [("a", ["r"]), ("b", ["r"]), ("c", ["r"]), ("d", ["r"]), ("r", [])]) == ".-- .-- .-- o-1 o1-"
+}

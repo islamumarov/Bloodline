@@ -1,0 +1,34 @@
+/// Finds the line of the checked-out branch in the graph: its last commit and the first parent of
+/// each, all the way down.
+namespace bloodline.core
+
+/// What of a row belongs to the vein. `on` is whether its commit does. `above` is the lane in which
+/// it comes in from the upper edge, `below` the one in which it leaves, if it does.
+@derive(Copy, Eq, Show)
+pub struct VeinRow { on: bool = false, above: Option<u32> = .None, below: Option<u32> = .None }
+
+pub struct Vein {
+    /// The next commit in it, or empty at its end.
+    priv next: str
+    /// The lane it is in, once it has begun.
+    priv lane: Option<u32> = .None
+}
+
+/// `head` is the commit that is checked out, or empty.
+pub fn Vein.new(head: str) -> Vein { Vein { next: head.clone() } }
+
+/// Takes the rows in the order in which `Graph.push` made them.
+pub fn Vein.push(mut n: Vein, row: GraphRow, id: str, parents: [str]) -> VeinRow {
+    if n.next.is_empty() || n.next != id { return VeinRow { above: n.lane, below: n.lane } }
+    let above = n.lane
+    // The first parent goes on in the lane of its child.
+    n.lane = if parents.len() > 0 { .Some(row.node) } else { .None }
+    n.next = if parents.len() > 0 { parents[0].clone() } else { "" }
+    VeinRow { on: true, above, below: n.lane }
+}
+
+/// Whether a line in the upper half of the row is the vein.
+pub fn VeinRow.is_top(w: VeinRow, row: GraphRow, l: GraphLine) -> bool { w.above == .Some(l.from) && l.to == (if w.on { row.node } else { l.from }) }
+
+/// The same for the lower half.
+pub fn VeinRow.is_bottom(w: VeinRow, l: GraphLine) -> bool { w.below == .Some(l.from) && l.to == l.from }

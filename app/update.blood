@@ -177,6 +177,8 @@ fn leave(mut s: State, move to: Pick) {
     s.work = .None
     s.lost_work = .None
     choose_side(mut s, .None)
+    // The files of a commit and those of the working tree have different room.
+    s.fit()
     drop_diff(mut s)
     // Other messages aren't about what was picked.
     if s.failed == .Some(.Files) || s.failed == .Some(.Diff) { s.failure = .None; s.failed = .None }
@@ -337,6 +339,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             let from = s.commits.len()
             for c in part { let row = s.graph.push(c.id, c.parents); s.lines.push(move row) }
             s.commits.append_move(move part)
+            s.trace()
             filter(mut s, from)
             s.rows.count = if s.query.is_empty() { s.commits.len() } else { s.found.len() }
             return pick_late(mut s, from)
@@ -429,6 +432,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.head = head
             s.amend_block = amend_block
             s.refs_ready = true
+            s.trace()
             list_side(mut s)
             let work = refs_done(mut s)
             if moved { work.append_move(ask_history(mut s)) }
@@ -438,6 +442,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         .Files { seq, files } => {
             if seq != s.files_seq { return [] }
             worked(mut s, .Files)
+            s.room_for = files.len()
+            s.fit()
             s.file_rows.restart(files.len())
             s.files = files
             s.files_ready = true
@@ -584,6 +590,11 @@ priv fn show_fresh(mut s: State) -> Vec<Do> {
     s.commits = commits
     s.lines = lines
     s.graph = graph
+    s.vein = []
+    s.traced = ""
+    s.tracer = bloodline.core.Vein.new("")
+    s.longest_author = ""
+    s.trace()
     s.found = []
     filter(mut s, 0)
     let count = if s.query.is_empty() { s.commits.len() } else { s.found.len() }

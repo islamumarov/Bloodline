@@ -17,7 +17,12 @@ pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
     let at = s.rows.shown()
     let l = s.layout()
     // What labels and subject share, but for the graph.
-    let shared = l.files + GAP + l.diff - 2.0 * CARD_PAD - 16.0 - k.z.author - k.z.age - 3.0 * ROW_GAP
+    let author = k.author_width(s, mut v)
+    let shared = l.files + GAP + l.diff - 2.0 * CARD_PAD - 16.0 - author - k.z.age - 3.0 * ROW_GAP
+    if k.skin == .Vein && !s.query.is_empty() && s.found.len() == 0 && !s.loading {
+        k.empty(mut v, "none", "No commits match", "Search looks at messages, authors and ids", s.rows.view)
+        return
+    }
     v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
         for row in at.first..at.end {
             let .Some(i) = s.commit_at(row) else { continue }
@@ -26,11 +31,11 @@ pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
             v.row_ix(row, ui.Box { h: .Fixed { pt: k.z.row }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }, style: if picked { k.picked } else { k.row } }) { mut v =>
                 let alone = !s.query.is_empty()
                 let left = shared - if alone { LANE } else { graph_width(s.lines[i]) }
-                draw_graph(k, s.lines[i], alone, mut v)
+                draw_graph(k, s.lines[i], alone, if k.skin == .Vein { .Some(s.vein.get(i) ?? bloodline.core.VeinRow {}) } else { .None }, mut v)
                 // The subject keeps half of it, or a few words where there is plenty.
                 draw_labels(s, k, chips, c.id, std.num.max(left * 0.5, left - 320.0), mut v)
                 k.one_line(mut v, "subject", c.subject, .Fill, k.plain)
-                k.one_line(mut v, "author", c.author, .Fixed { pt: k.z.author }, k.quiet)
+                k.one_line(mut v, "author", c.author, .Fixed { pt: author }, k.quiet)
                 k.one_line(mut v, "time", ago(s.now, c.time), .Fixed { pt: k.z.age }, k.quiet)
             }
             v.on_click(.Row { part: .History, row })
@@ -41,30 +46,48 @@ pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
 pub fn graph_width(g: bloodline.core.GraphRow) -> f32 { std.num.min(g.width, MAX_LANES).to_f32() * LANE }
 
 /// The lanes beside one commit. `alone` draws only its dot, for when its neighbours are hidden.
-priv fn draw_graph(k: Look, g: bloodline.core.GraphRow, alone: bool, mut v: ui.View<Msg>) {
-    v.canvas_static("graph", ui.Size { w: if alone { LANE } else { graph_width(g) }, h: k.z.row }) { mut c => paint_graph(g, alone, mut c, k.z.row) }
+priv fn draw_graph(k: Look, g: bloodline.core.GraphRow, alone: bool, vein: Option<bloodline.core.VeinRow>, mut v: ui.View<Msg>) {
+    v.canvas_static("graph", ui.Size { w: if alone { LANE } else { graph_width(g) }, h: k.z.row }) { mut c => paint_graph(g, alone, mut c, k.z.row, vein) }
 }
 
+/// As wide as the longest name needs, up to a limit.
+priv fn Look.author_width(k: Look, s: State, mut v: ui.View<Msg>) -> f32 {
+    if k.skin == .Classic { return k.z.author }
+    std.num.min(v.measure_text(visible(s.longest_author), ui.Font.sized(k.z.quiet, 0)).ceil() + 2.0, k.z.author)
+}
+
+/// With `vein`, commits are drops and the line of the checked-out branch is thick and red.
 /// A canvas takes 256 strokes at most. With at most `MAX_LANES` columns and two strokes for a
 /// curve, a row stays below that.
-pub fn paint_graph(g: bloodline.core.GraphRow, alone: bool, mut c: ui.canvas.Ctx, height: f32 = ROW_HEIGHT) {
+pub fn paint_graph(g: bloodline.core.GraphRow, alone: bool, mut c: ui.canvas.Ctx, height: f32 = ROW_HEIGHT, vein: Option<bloodline.core.VeinRow> = .None) {
     let middle = height / 2.0
+    let red = false
     if !alone {
-        for l in g.top { half(mut c, l, 0.0, middle) }
-        for l in g.bottom { half(mut c, l, middle, height) }
+        let w = vein ?? bloodline.core.VeinRow {}
+        for l in g.top { if !w.is_top(g, l) { half(mut c, l, 0.0, middle, thin(l)) } }
+        for l in g.bottom { if !w.is_bottom(l) { half(mut c, l, middle, height, thin(l)) } }
+        // Over the others, where they cross.
+        let thick = ui.canvas.StrokeStyle { width: 4.0, ink: vein_color() }
+        for l in g.top { if w.is_top(g, l) { half(mut c, l, 0.0, middle, thick) } }
+        for l in g.bottom { if w.is_bottom(l) { half(mut c, l, middle, height, thick) } }
     }
+    if vein is .Some(w) { red = w.on }
     let dot = ui.canvas.Pt.new(if alone { LANE / 2.0 } else { lane_x(g.node) }, middle)
+    // A rim keeps a red drop apart from the red line.
+    if red && !alone { paint_drop(mut c, dot, 6.8, Skin.Vein.paint().panel, true) }
+    if vein is .Some(_) { paint_drop(mut c, dot, 5.0, if red { vein_color() } else { lane_color(g.color) }, red); return }
     // An arc as thick as it is wide is a full disc.
     c.arc(dot, DOT / 2.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: DOT, ink: lane_color(g.color) })
 }
 
 priv fn lane_x(lane: u32) -> f32 { (std.num.min(lane, MAX_LANES - 1).to_f32() + 0.5) * LANE }
 
+priv fn thin(l: bloodline.core.GraphLine) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: 2.0, ink: lane_color(l.color) } }
+
 /// One line across half a row. It leaves and arrives upright, so rows join without a corner.
-priv fn half(mut c: ui.canvas.Ctx, l: bloodline.core.GraphLine, y0: f32, y1: f32) {
+priv fn half(mut c: ui.canvas.Ctx, l: bloodline.core.GraphLine, y0: f32, y1: f32, st: ui.canvas.StrokeStyle) {
     let a = ui.canvas.Pt.new(lane_x(l.from), y0)
     let b = ui.canvas.Pt.new(lane_x(l.to), y1)
-    let st = ui.canvas.StrokeStyle { width: 2.0, ink: lane_color(l.color) }
     if l.from == l.to { c.line(a, b, st); return }
     // An S made of two arcs that meet halfway.
     let half = ui.canvas.Pt.new((a.x + b.x) / 2.0, (y0 + y1) / 2.0)

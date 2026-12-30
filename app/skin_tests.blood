@@ -156,3 +156,196 @@ test "the fields of the dialogs get the keyboard in Vein too" {
     let _ = update(mut s, .Run { act: .NewBranch })
     assert scene(s).slab.v.decl.id.contains(form_field())
 }
+
+/// Which rows are in the vein, as "o" for a commit in it, "|" for its line passing by.
+priv fn vein_of(s: State) -> str {
+    let out = ""
+    for w in s.vein { out.push(if w.on { "o" } else if w.above is .Some(_) { "|" } else { "." }) }
+    out
+}
+
+priv fn refs_at(mut s: State, seq: u64, name: str, commit: str) {
+    let b = some_branch(name, commit)
+    b.current = true
+    let _ = apply(mut s, .Refs { seq, refs: [move b], stashes: [], head: .Some(commit.clone()) })
+}
+
+test "the vein comes with the refs or with the commits, whichever is later" {
+    let s = filled()
+    assert vein_of(s) == "ooo"
+    let t = State.new()
+    let _ = update(mut t, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut t, .Opened { place: some_place("/r") })
+    refs_at(mut t, 1, "main", "b")
+    let _ = apply(mut t, .History { seq: 1, part: [child("c", "b"), child("b", "a")] })
+    assert vein_of(t) == ".o"
+    let _ = apply(mut t, .History { seq: 1, part: [some_commit("a")] })
+    assert vein_of(t) == ".oo"
+}
+
+test "the vein follows a checkout, and a history that is read again" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Refresh })
+    refs_at(mut s, s.refs_seq, "old", "a")
+    assert vein_of(s) == "..o"
+    let _ = apply(mut s, .History { seq: s.seq, part: [child("d", "a"), some_commit("a")] })
+    let _ = apply(mut s, .HistoryDone { seq: s.seq })
+    assert vein_of(s) == ".o" && s.vein.len() == s.commits.len()
+}
+
+test "a row with every lane busy still has all its lines, its vein and its drop" {
+    let g = bloodline.core.Graph.new(MAX_LANES)
+    let n = bloodline.core.Vein.new("fork")
+    let parents: Vec<str> = []
+    for i in 0..200 { parents.push("old$i"); let id = "tip$i"; let row = g.push(id, ["fork"]); let _ = n.push(row, id, ["fork"]) }
+    let row = g.push("fork", parents)
+    let w = n.push(row, "fork", parents)
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, graph_width(row), 30.0), 0)
+    paint_graph(row, false, mut c, 30.0, .Some(w))
+    assert w.on && c.dropped() == 0 && c.len() > 40
+    // Triangles are painted below all strokes, so the rim would go through the drop.
+    assert c.tri_len() == 0
+}
+
+test "Vein says what an empty panel is for, and Classic stays as it was" {
+    let hints = [("Pick a file to see its changes", "Or press ↓ to go through the list"), ("No changes", "Edited files show up here by themselves"), ("No commits match", "Search looks at messages, authors and ids")]
+    for vein in [false, true] {
+        let picky = working([file_entry("a", .Same, .Modified)])
+        picky.work = .None
+        let clean = working([])
+        let lost = filled()
+        let _ = update(mut lost, .Search { text: "zebra" })
+        let all = [move picky, move clean, move lost]
+        for i in 0..all.len() {
+            let _ = update(mut all[i], .Resized { w: 1000.0, h: 800.0 })
+            if vein { all[i].kept.settings.look = "Vein"; all[i].fit() }
+            let w = scene(all[i])
+            assert says(w, hints[i].1) == vein && (says(w, hints[i].0) || !vein)
+            // A low panel keeps the line and drops the rest.
+            let _ = update(mut all[i], .Resized { w: LEAST_WINDOW.w, h: LEAST_WINDOW.h })
+            all[i].panes.history = if i == 2 { 0.15 } else { 0.85 }
+            all[i].fit()
+            assert !says(scene(all[i]), hints[i].1) && (says(scene(all[i]), hints[i].0) || !vein)
+        }
+        let s = State.new()
+        let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+        if vein { s = in_vein(move s) }
+        assert says(scene(s), "No repositories yet") == vein && says(scene(s), "Open a folder that has one") == vein
+    }
+}
+
+test "Push says how many commits it sends, in Vein" {
+    let s = connected()
+    assert !says(scene(s), "Push 2")
+    for i in 0..s.refs.len() { if s.refs[i].current { s.refs[i].ahead = 2 } }
+    assert !says(scene(s), "Push 2")
+    s = in_vein(move s)
+    assert (try only(scene(s), "Push 2")) is .Ok(_)
+    for i in 0..s.refs.len() { if s.refs[i].current { s.refs[i].ahead = 0 } }
+    assert (try only(scene(s), "Push")) is .Ok(_)
+}
+
+test "one commit is one commit" {
+    for vein in [false, true] {
+        let s = long_line(1)
+        let _ = update(mut s, .Resized { w: 1280.0, h: 800.0 })
+        if vein { s = in_vein(move s) }
+        assert says(scene(s), "1 commit") && !says(scene(s), "1 commits")
+    }
+}
+
+test "in Vein the author's column is as wide as the names, up to a limit" {
+    let s = in_vein(filled())
+    let narrow = only(scene(s), "subject of b")?.room
+    let _ = apply(mut s, .History { seq: s.seq, part: [bloodline.core.Commit { author: "Bartholomew Featherstonehaugh the Younger", ..some_commit("z") }] })
+    let wide = only(scene(s), "subject of b")?.room
+    assert narrow > wide + 40.0 && narrow < wide + 130.0
+}
+
+test "in Vein the files of a commit take the room they need, and the message has the rest" {
+    let s = in_vein(filled())
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("a"), some_file("b")] })
+    assert s.file_rows.view == 60.0 && s.layout().message == s.layout().details - GAP - 2.0 * CARD_PAD - 34.0 - 60.0
+    // While the next one is read, nothing jumps.
+    let before = s.layout().message
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    assert s.layout().message == before
+    let many: Vec<bloodline.core.FileChange> = []
+    for i in 0..90 { many.push(some_file("f$i")) }
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: many })
+    assert s.layout().message == std.num.min((s.layout().details * 0.4).round(), 220.0)
+}
+
+test "the commit box stays where it is while files are staged" {
+    let s = in_vein(working([file_entry("a", .Same, .Modified), file_entry("b", .Same, .Modified)]))
+    let before = s.layout().message
+    let _ = update(mut s, .Run { act: .StageToggle })
+    assert s.layout().message == before && before == std.num.min((s.layout().details * 0.4).round(), 220.0)
+}
+
+test "at no width is anything in the header cut off or covered" {
+    for step in 0..12 {
+        let width = LEAST_WINDOW.w + step.to_f32() * 50.0
+        for pushing in [false, true] {
+            let s = connected()
+            s.place = .Some(some_place("/r/a-repository-with-quite-a-long-name-of-its-own"))
+            for i in 0..s.refs.len() { if s.refs[i].current { s.refs[i].ahead = 128 } }
+            s = in_vein(move s)
+            let _ = update(mut s, .Resized { w: width, h: LEAST_WINDOW.h })
+            if pushing { let _ = update(mut s, .Run { act: .Push }); assert s.is_pushing() }
+            let w = scene(s)
+            let right: f32 = 0.0
+            for name in ["Fetch", "Pull", "Push 128", "New branch", "Stash", "Search message, author or id"] {
+                let at = only(w, name)?
+                assert at.x > right && at.x < width - 60.0
+                right = at.x + 20.0
+            }
+            let search = w.slab.v.decl.id.index_of(search_field()) ?? 0
+            let r = w.slab.shown.presented[search]
+            assert r.x + r.w <= width && r.w >= 100.0
+        }
+    }
+}
+
+/// The labels that the toolkit would put at the top of their boxes: it takes text in a box this much
+/// higher than its letters for several lines.
+priv fn too_high(w: ui.Scene<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() {
+        if d.text_len[i] == 0 || d.kind[i] != .Button { continue }
+        // The toolkit puts the words of a field in its middle by itself.
+        let git = ui.key("layers").child("sheet").child("center").child("middle").child("panel").child("git")
+        let id = d.id[i]
+        if id == search_field() || id == sheet_field() || id == git || id == form_field() { continue }
+        let st = w.slab.shown.style[i]
+        let at = d.text_at[i].to_u64()
+        if ui.engine.text_run_is_wrapped(if st.text_trim is .Cap { ui.engine.RUN_TRIM_CAP } else { 0u8 }, st.font.effective_pt(), w.slab.shown.presented[i].h) { out.push(std.sys.decode_utf8_lossy(d.bytes[at..at + d.text_len[i].to_u64()].to_vec())) }
+    }
+    out
+}
+
+test "the labels of buttons are in the middle of them" {
+    for vein in [false, true] {
+        let main = working([file_entry("a", .Same, .Modified)])
+        let sheet = filled()
+        let _ = update(mut sheet, .Run { act: .Settings })
+        let form = filled()
+        let _ = update(mut form, .Run { act: .NewBranch })
+        let first = State.new()
+        let all = [move main, move sheet, move form, move first]
+        for i in 0..all.len() {
+            let _ = update(mut all[i], .Resized { w: 1280.0, h: 800.0 })
+            if vein { all[i].kept.settings.look = "Vein"; if all[i].sheet is .Some(_) { let _ = update(mut all[i], .Wear { skin: .Vein }) }; all[i].fit() }
+            assert std.text.join(too_high(scene(all[i])), ",") == ""
+        }
+        let menu = filled()
+        if vein { menu = in_vein(move menu) }
+        let w = scene(menu)
+        right_click(mut w, mut menu, 60.0, menu.sizes().header + CARD_PAD + 1.5 * menu.sizes().row)
+        assert menu.menu is .Some(_)
+        settle(mut w, menu)
+        assert std.text.join(too_high(w), ",") == ""
+    }
+}

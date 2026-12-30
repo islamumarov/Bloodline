@@ -51,6 +51,11 @@ pub fn State.layout(s: State) -> Layout {
     let history = (rows * s.panes.history).round()
     let details = rows - history
     let message = std.num.min((details * 0.4).round(), MOST_MESSAGE)
+    if s.skin() == .Vein && s.pick is .Commit { .. } {
+        // As much as the files leave. The commit box stays, or it would move while files are staged.
+        let files_need = 2.0 * CARD_PAD + z.title + std.num.max(s.room_for, 1).to_f32() * z.row
+        message = std.num.max(message, details - GAP - files_need)
+    }
     Layout { body, sidebar, history, details, files, message, diff: std.num.max(right - GAP - files, 0.0) }
 }
 

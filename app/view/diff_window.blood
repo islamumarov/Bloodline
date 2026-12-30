@@ -26,7 +26,7 @@ pub fn draw_diff_window(s: State, id: u64, mut v: ui.View<Msg>) {
             if !modes.is_empty() { v.text_box("modes", modes, .Fixed { pt: MODES }, .Hug, k.quiet) }
             if p.painted is .Some(d) && d.unified.len() > 0 { mode_buttons(p, win, k, mut v) }
         }
-        if p.painted is .Some(d) { draw_changes(p, d, win, "", k, mut v) } else { note(k, mut v, what_is_wrong(s, w)) }
+        if p.painted is .Some(d) { draw_changes(p, d, win, "", k, mut v) } else { note(k, mut v, what_is_wrong(s, w), if p.failed is .Some(_) { 0.0 } else { p.rows.view }) }
     }
     wheel(win, mut v)
 }

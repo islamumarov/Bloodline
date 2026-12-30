@@ -25,6 +25,7 @@ pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
     let current = v.style(ui.Style { color: .Some(k.p.current), font: ui.Font.sized(k.z.body, 0) })
+    let here = v.style(ui.Style { bg: .Some(k.p.banner), hover_bg: .Some(k.p.picked), radius: 5.0 })
     // What is left of the card beside the mark and the padding.
     let all = s.layout().sidebar - 2.0 * CARD_PAD - 34.0
     let at = s.side_rows.shown()
@@ -34,7 +35,7 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
             // However deep it is, some of the name has to be seen.
             let indent = std.num.max(std.num.min(depth.to_f32() * INDENT, all - LEAST_NAME), 0.0)
             let room = all - indent
-            v.row_ix(row, ui.Box { h: .Fixed { pt: k.z.row }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0 + indent, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else { k.row } }) { mut v =>
+            v.row_ix(row, ui.Box { h: .Fixed { pt: k.z.row }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0 + indent, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else if k.skin == .Vein && is_current(s, s.side[row]) { here } else { k.row } }) { mut v =>
                 match s.side[row] {
                     .Title { group, count } => {
                         v.system_symbol("fold", if s.folded.contains(group) { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.p.hint })
@@ -42,13 +43,13 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
                         v.text("count", "$count", k.title)
                     }
                     .Detached => {
-                        v.text("mark", "●", current)
+                        k.mark(mut v, current)
                         k.one_line(mut v, "name", where_head_is(s), .Fill, current)
                     }
                     .Folder { group, path, count, current: hides, .. } => {
                         let folded = s.folded_paths.contains(FolderAt { group, path: path.clone() })
                         v.system_symbol("fold", if folded { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.p.hint })
-                        if hides { v.text("mark", "●", current) }
+                        if hides { k.mark(mut v, current) }
                         let number = "$count"
                         let taken = (if hides { 18.0 } else { 0.0 }) + (if folded { v.measure_text(number, ui.Font.sized(k.z.small, 0)) + 6.0 } else { 0.0 })
                         k.name(mut v, "name", last_part(path), room - taken, if hides { current } else { k.plain })
@@ -57,7 +58,7 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
                     .Ref { at, .. } => {
                         let r = s.refs[at]
                         let style = if r.current { current } else { k.plain }
-                        v.text_box("mark", if r.current { "●" } else { "" }, .Fixed { pt: 12.0 }, .Hug, style)
+                        if r.current { k.mark(mut v, current) } else { v.spacer("mark", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
                         let track = if r.ahead + r.behind > 0 { "↑${r.ahead} ↓${r.behind}" } else { "" }
                         let taken = if track.is_empty() { 0.0 } else { v.measure_text(track, ui.Font.sized(k.z.small, 0)) + 6.0 }
                         k.name(mut v, "name", last_part(r.name), room - taken, style)
@@ -78,6 +79,16 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
 priv const INDENT: f32 = 12.0
 /// What is left for a name, in however many folders it is.
 priv const LEAST_NAME: f32 = 72.0
+
+/// Before the current branch: a dot in Classic, a drop in Vein.
+priv fn Look.mark(k: Look, mut v: ui.View<Msg>, style: ui.StyleId) {
+    if k.skin == .Vein { drop(mut v, "mark", 12.0, vein_color()) } else { v.text_box("mark", "●", .Fixed { pt: 12.0 }, .Hug, style) }
+}
+
+/// Whether this is what is checked out, or a folder that hides it.
+priv fn is_current(s: State, row: SideRow) -> bool {
+    match row { .Ref { at, .. } => s.refs[at].current, .Folder { current, .. } => current, .Detached => true, _ => false }
+}
 
 priv fn is_chosen(s: State, row: SideRow) -> bool {
     match row {

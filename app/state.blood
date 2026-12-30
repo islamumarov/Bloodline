@@ -85,6 +85,12 @@ pub struct State {
     /// The graph beside each commit, and the part of it still being worked out.
     lines: Vec<bloodline.core.GraphRow> = []
     graph: bloodline.core.Graph = bloodline.core.Graph.new(MAX_LANES)
+    /// Which rows the line of the checked-out branch goes through, as far as it has been traced, for
+    /// which commit, and the longest name of an author among these rows.
+    vein: Vec<bloodline.core.VeinRow> = []
+    tracer: bloodline.core.Vein = bloodline.core.Vein.new("")
+    traced: str = ""
+    longest_author: str = ""
     rows: RowList = RowList {}
     /// The commits a search leaves, as places in `commits`.
     query: str = ""
@@ -111,6 +117,8 @@ pub struct State {
     files_ready: bool = false
     files_failed: bool = false
     file_rows: RowList = RowList {}
+    /// How many files there were the last time they had been read. Vein makes room for as many.
+    room_for: u64 = 1
     /// The list the arrow keys move through: the one that was clicked last.
     active: Part = .History
 
@@ -193,6 +201,21 @@ pub struct State {
 }
 
 pub fn State.new() -> State { State {} }
+
+/// Traces the vein through the commits that are new, or through all if another one is checked out.
+pub fn State.trace(mut s: State) {
+    let head = s.head.clone() ?? ""
+    if head != s.traced || s.vein.len() > s.commits.len() {
+        s.vein = []
+        s.tracer = bloodline.core.Vein.new(head)
+        s.traced = head
+        s.longest_author = ""
+    }
+    for i in s.vein.len()..s.commits.len() {
+        s.vein.push(s.tracer.push(s.lines[i], s.commits[i].id, s.commits[i].parents))
+        if s.commits[i].author.len() > s.longest_author.len() { s.longest_author = s.commits[i].author.clone() }
+    }
+}
 
 /// The commit in a row of the history.
 pub fn State.commit_at(s: State, row: u64) -> Option<u64> {

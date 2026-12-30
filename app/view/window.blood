@@ -35,29 +35,45 @@ priv const HEADER: [Act; 5] = [.Fetch, .Pull, .Push, .NewBranch, .StashSave]
 
 priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
     let branch = v.style(ui.Style { color: .Some(k.p.current), font: ui.Font.sized(k.z.body, 0) })
-    v.row("header", ui.Box { h: .Fixed { pt: k.z.header }, gap: 12.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
+    // Vein has larger words, so in a small window it leaves out what is said elsewhere as well.
+    let tight = k.skin == .Vein && s.size.w < 1160.0
+    v.row("header", ui.Box { h: .Fixed { pt: k.z.header }, gap: if tight { 8.0 } else { 12.0 }, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
         if s.screen == .Main && s.place is .Some(p) {
             v.row("home", ui.Box { w: .Hug, h: .Fixed { pt: k.z.search }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: k.push }) { mut v =>
-                v.text("name", visible(last_part(p.root)), k.strong)
+                if k.skin == .Vein {
+                    drop(mut v, "drop", 22.0, vein_color())
+                    let name = visible(last_part(p.root))
+                    let most = if tight { 100.0 } else { std.num.min(s.size.w - 1060.0, 260.0) }
+                    let full = v.measure_text(name, ui.Font.sized(k.z.strong, ui.FACE_SEMIBOLD)).ceil() + 1.0
+                    v.text("name", shorten(name, full, most), k.strong)
+                } else { v.text("name", visible(last_part(p.root)), k.strong) }
                 v.system_symbol("more", "chevron.down", 12.0, 9.0, 0u8, .Color { color: k.p.quiet })
             }
             v.on_click(.Home)
             v.describe_click_label("Open another repository")
-        } else { v.text("name", "Bloodline", k.strong) }
+        } else {
+            if k.skin == .Vein { drop(mut v, "drop", 22.0, vein_color()) }
+            v.text("name", "Bloodline", k.strong)
+        }
         if s.screen == .Main {
             k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch)
-            if current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {
+            if !tight && current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {
                 let r = s.refs[i]
                 v.text("track", if r.gone { "upstream is gone" } else { "↑${r.ahead} ↓${r.behind}" }, k.quiet)
             }
             // Why one of the buttons is off has the place of the count while the pointer is there.
             let why = ""
             for act in HEADER { if v.is_hovered(v.scope_id().child("$act")) { why = why_not(s, act) } }
-            v.text("count", if !why.is_empty() { why } else if s.net is .Some(n) { doing(n) } else { count_text(s) }, k.quiet)
+            let words = if !why.is_empty() { why } else if s.net is .Some(n) { doing(n) } else { count_text(s) }
+            if tight { k.one_line(mut v, "count", if why.is_empty() && s.net is .None && s.query.is_empty() { "" } else { words }, .Fill, k.quiet) } else { v.text("count", words, k.quiet) }
             // Left of the others, so none of them moves when it comes.
             if s.net is .Some(_) { let _ = act_button(s, k, mut v, .Cancel, .Plain) }
-            for act in HEADER { let _ = act_button(s, k, mut v, act, .Plain) }
-            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: std.num.max(std.num.min(s.size.w - 780.0, 240.0), 120.0) }, h: .Fixed { pt: k.z.search }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
+            for act in HEADER {
+                // In Vein, Push stands out when there is something to send.
+                let ahead = if act == .Push && k.skin == .Vein && current_branch(s) is .Some(i) { s.refs[i].ahead } else { 0 }
+                if ahead > 0 { k.button(mut v, "$act", "Push $ahead", .Main, why_not(s, act).is_empty(), .Run { act }) } else { let _ = act_button(s, k, mut v, act, .Plain) }
+            }
+            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: std.num.max(std.num.min(s.size.w - 780.0, 240.0), if tight { 104.0 } else { 120.0 }) }, h: .Fixed { pt: k.z.search }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
         }
     }
 }
@@ -76,7 +92,9 @@ pub fn last_part(root: str) -> str {
 }
 
 priv fn count_text(s: State) -> str {
-    let all = if s.loading { "${s.commits.len()} commits, loading" } else { "${s.commits.len()} commits" }
+    let n = s.commits.len()
+    let words = if n == 1 { "1 commit" } else { "$n commits" }
+    let all = if s.loading { "$words, loading" } else { words }
     if s.query.is_empty() { all } else { "${s.found.len()} of $all" }
 }
 

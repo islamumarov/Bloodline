@@ -74,9 +74,13 @@ pub fn Look.button(k: Look, mut v: ui.View<Msg>, key: str, label: str, tone: Ton
         ui.Style { bg: .Some(if small { ground } else { k.p.button }), color: .Some(k.p.hint) }
     }
     let size: f32 = if small { k.z.small } else { k.z.quiet }
-    let style = v.style(ui.Style { radius: 6.0, font: ui.Font.aligned(size, 0, .Center), pad: ui.Insets.xy(if small { 6.0 } else { 12.0 }, 0.0), ..face })
+    let style = v.style(ui.Style { radius: 6.0, font: ui.Font.aligned(size, 0, .Center), pad: ui.Insets.xy(if small { 6.0 } else { 12.0 }, 0.0), text_trim: k.trim(), ..face })
     v.button_box(key, label, w, .Fixed { pt: if small { k.z.small_button } else { k.z.button } }, style, move msg)
 }
+
+/// Puts words in the middle of a high button. Without it, the toolkit takes them for several lines
+/// and starts at the top, as soon as the button is more than 2.2 times as high as they are.
+pub fn Look.trim(k: Look) -> ui.TextTrim { if k.skin == .Vein { .Cap } else { .None } }
 
 /// The button of an action. While the pointer is on one that is off, it gives the reason.
 pub fn act_button(s: State, k: Look, mut v: ui.View<Msg>, act: Act, tone: Tone) -> str {
@@ -168,4 +172,50 @@ pub fn Look.name(k: Look, mut v: ui.View<Msg>, key: str, name: str, width: f32, 
 pub fn lane_color(color: u8) -> ui.Color {
     let all: [u32; 8] = [0x60a5fa, 0x34d399, 0xfbbf24, 0xa78bfa, 0x22d3ee, 0xf472b6, 0xa3e635, 0xfb923c]
     ui.Color.from_rgb(all[(color % 8).to_u64()], 1.0)
+}
+
+/// Red that isn't in any other line.
+pub fn vein_color() -> ui.Color { ui.Color.from_rgb(0xdc2626, 1.0) }
+
+/// A drop with its round part `r` wide from the middle. All of it, tip included, is around `at`.
+/// The toolkit paints triangles below all strokes, so one that lies on another drop has only strokes.
+pub fn paint_drop(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, ink: ui.Color, strokes_only: bool = false) {
+    let round = ui.canvas.Pt.new(at.x, at.y + 0.6 * r)
+    let tip = ui.canvas.Pt.new(at.x, round.y - 2.1 * r)
+    // An arc as thick as it is wide is a full disc.
+    c.arc(round, r / 2.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: r, ink })
+    // From the tip to where the sides touch the disc. A triangle has hard edges, so lines go along
+    // them, and all of it is a little inside.
+    let edge = r * 0.24
+    let q = r - edge / 2.0
+    let far = round.y - tip.y
+    let down = q * q / far
+    let out = q * (1.0 - (q / far) * (q / far)).sqrt()
+    let left = ui.canvas.Pt.new(round.x - out, round.y - down)
+    let right = ui.canvas.Pt.new(round.x + out, round.y - down)
+    let st = ui.canvas.StrokeStyle { width: edge, ink }
+    if strokes_only {
+        // Side by side at the wide end, where they are furthest apart.
+        let fill = ui.canvas.StrokeStyle { width: out * 0.5, ink }
+        for x in [-0.6f32, -0.2, 0.2, 0.6] { c.line(ui.canvas.Pt.new(tip.x, tip.y + r * 0.3), ui.canvas.Pt.new(round.x + x * out, round.y - down), fill) }
+    } else { c.tri_solid(tip, left, right, ink, 0u32) }
+    c.line(tip, left, st)
+    c.line(tip, right, st)
+}
+
+/// A drop in a box `size` wide and high.
+pub fn drop(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_drop(mut c, ui.canvas.Pt.new(size / 2.0, size / 2.0 - size * 0.02), size * 0.31, ink) }
+}
+
+/// What a panel without anything in it says, in the middle of `height`. A low one has only the line.
+pub fn Look.empty(k: Look, mut v: ui.View<Msg>, key: str, text: str, hint: str, height: f32) {
+    let roomy = height >= 130.0
+    let line = v.style(ui.Style { color: .Some(k.p.text), font: ui.Font.aligned(if roomy { k.z.strong } else { k.z.body }, 0, .Center) })
+    let more = v.style(ui.Style { color: .Some(k.p.quiet), font: ui.Font.aligned(k.z.quiet, 0, .Center) })
+    v.col(key, ui.Box { h: .Fixed { pt: std.num.max(height, 0.0) }, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: k.line }) { mut v =>
+        if roomy { drop(mut v, "drop", 44.0, ui.Color.from_rgb(0x7f1d1d, 1.0)) }
+        v.text_box("text", text, .Fill, .Hug, line)
+        if roomy && !hint.is_empty() { v.text_box("hint", hint, .Fill, .Hug, more) }
+    }
 }
