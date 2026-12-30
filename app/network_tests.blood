@@ -1,0 +1,310 @@
+/// Fetch, pull and push as the window sees them: when they are off, what they ask, and what follows.
+namespace bloodline
+
+/// `main` on commit c, which follows `upstream` if that isn't empty, with these remotes.
+priv fn known(mut s: State, upstream: str, remotes: Vec<str>, branch: str = "main") {
+    let r = some_branch(branch, "c")
+    r.current = true
+    if !upstream.is_empty() { r.upstream = .Some(upstream.clone()) }
+    let _ = touch(mut s, false, true)
+    // If it was asked for twice, both get an answer.
+    while s.refs_run.busy { let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [r.clone(), some_branch("old", "a")], stashes: [], head: .Some("c"), remotes: remotes.clone() }) }
+    let _ = report(mut s, [])
+}
+
+/// The window of a repository with one remote, which `main` follows.
+priv fn connected() -> State {
+    let s = working([])
+    known(mut s, "origin/main", ["origin"])
+    s
+}
+
+/// The request to the network that `act` leads to, if it does.
+priv fn net_of(mut s: State, act: Act) -> Option<Ask> { the_net(update(mut s, .Run { act })) }
+priv fn the_net(work: Vec<Do>) -> Option<Ask> { if work.len() == 1 && work[0] is .Net(ask) { .Some(ask.clone()) } else { .None } }
+
+/// What the network lane answers about the newest request.
+priv fn synced(mut s: State) -> Vec<Do> { apply(mut s, .Synced { seq: s.net_seq }) }
+priv fn unreached(mut s: State, move fault: bloodline.repo.Fault) -> Vec<Do> { apply(mut s, .Failed { seq: s.net_seq, kind: .Network, fault }) }
+
+/// The change among several requests.
+priv fn change_in(work: Vec<Do>) -> Option<Change> {
+    for d in work { if d is .Write(.Change { change, .. }) { return .Some(change.clone()) } }
+    .None
+}
+priv fn asks_refs(work: Vec<Do>) -> bool { work.any({ d => d is .Read(.Refs { .. }) }) }
+
+test "a fetch runs beside other work, one at a time, and can be cancelled" {
+    let s = connected()
+    assert why(s, .Cancel) != ""
+    assert net_of(mut s, .Fetch) is .Some(.Fetch { seq: 1, place, remote: .Some("origin"), into: .None }) && place.root == "/r"
+    for act in [Act.Fetch, Act.Pull, Act.Push] { assert why(s, act) != "" && update(mut s, .Run { act }).len() == 0 }
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)])
+    typed(mut s, "message")
+    assert why(s, .Commit) == "" && change_of(mut s, .Commit) is .Some(.Commit { .. })
+    let _ = made(mut s)
+    let work = update(mut s, .Run { act: .Cancel })
+    assert work.len() == 1 && work[0] is .Net(.Stop)
+    // It takes a moment to end.
+    assert why(s, .Cancel) != "" && why(s, .Fetch) != ""
+    known(mut s, "origin/main", ["origin"])
+    assert asks_refs(unreached(mut s, .Cancelled))
+    assert s.failure is .None && s.net is .None
+    known(mut s, "origin/main", ["origin"])
+    assert net_of(mut s, .Fetch) is .Some(.Fetch { seq: 2, .. })
+    // Late answers about the first one mean nothing.
+    assert apply(mut s, .Synced { seq: 1 }).len() == 0 && apply(mut s, .Failed { seq: 1, kind: .Network, fault: .Stale }).len() == 0
+    assert s.net is .Some(_) && s.failure is .None
+    assert asks_refs(synced(mut s)) && s.net is .None
+}
+
+test "without a remote there is nothing to fetch or push" {
+    let s = working([])
+    known(mut s, "", [])
+    assert why(s, .Fetch).contains("no remote") && why(s, .Push).contains("no remote") && why(s, .Pull) != ""
+    // Before the branches are known, nobody can say whether there is a remote.
+    s.refs_ready = false
+    assert why(s, .Fetch).contains("being read") && why(s, .Push).contains("being read")
+}
+
+test "pull is fetch, then pull_in" {
+    let s = connected()
+    // Git knows which remote the branch follows.
+    assert net_of(mut s, .Pull) is .Some(.Fetch { remote: .None, into: .Some("main"), .. })
+    let work = synced(mut s)
+    assert change_in(work) is .Some(.PullIn { how: .Configured }) && asks_refs(work) && s.net is .None
+    assert s.is_busy() && why(s, .Pull) != "" && why(s, .Push) != ""
+    let _ = made(mut s)
+    assert why(s, .Pull) == "" && why(s, .Push) == ""
+    // One that couldn't be fetched goes no further.
+    let _ = update(mut s, .Run { act: .Pull })
+    assert change_in(unreached(mut s, .Git { command: "git fetch", output: "no route", code: 128 })) is .None && complaint(s).contains("no route")
+    // The next one that works takes the message back.
+    let _ = update(mut s, .Run { act: .Fetch })
+    let _ = synced(mut s)
+    assert s.failure is .None
+}
+
+test "Cancel ends a pull before it changes anything, even if the fetch is done by then" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Pull })
+    let _ = update(mut s, .Run { act: .Cancel })
+    assert change_in(synced(mut s)) is .None && s.net is .None
+}
+
+test "a pull only goes into the branch it was asked for" {
+    let s = connected()
+    choose(mut s, 2)
+    let _ = update(mut s, .Run { act: .Pull })
+    assert why(s, .Switch) != "" && why(s, .NewBranch) != ""
+    // Not from here, but from a terminal.
+    known(mut s, "origin/other", ["origin"], "other")
+    assert change_in(synced(mut s)) is .None && complaint(s).contains("main")
+    let _ = update(mut s, .Run { act: .Pull })
+    let _ = apply(mut s, .Opened { place: some_place("/else") })
+    // Only the number says that it is about something else.
+    assert apply(mut s, .Synced { seq: 2 }).len() == 0 && s.net is .None
+    known(mut s, "origin/main", ["origin"])
+    assert net_of(mut s, .Fetch) is .Some(.Fetch { seq: 3, .. })
+}
+
+test "a pull that ends in a conflict opens it" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Pull })
+    let _ = synced(mut s)
+    let _ = failed(mut s, .Git { command: "git pull", output: "CONFLICT", code: 1 })
+    let _ = apply(mut s, .Status { seq: s.status_seq, status: bloodline.core.Status { branch: .Some("main"), entries: [conflict("z")] }, unfinished: .Some(.Merge) })
+    assert s.work is .Some(w) && w.path == "z" && why(s, .Pull) == "Finish the merge first." && complaint(s).contains("CONFLICT")
+}
+
+test "Rejected offers Pull" {
+    let s = connected()
+    assert net_of(mut s, .Push) is .Some(.Push { remote: .None, branch: "main", .. })
+    assert asks_refs(unreached(mut s, .Rejected { output: "! [rejected]" }))
+    assert s.failure is .None && s.confirm is .Some(c) && c.verb == "Pull"
+    assert the_net(update(mut s, .Confirm)) is .Some(.Fetch { remote: .None, into: .Some("main"), .. }) && s.net is .Some(n) && n.act == .Pull
+    assert change_in(synced(mut s)) is .Some(.PullIn { how: .Configured })
+}
+
+test "without a way to pull, a rejected push shows Git's words" {
+    let s = working([])
+    known(mut s, "", ["origin"])
+    let _ = update(mut s, .Run { act: .Push })
+    let _ = unreached(mut s, .Rejected { output: "! [rejected]" })
+    assert s.confirm is .None && complaint(s).contains("[rejected]")
+    // Nor does it replace a question somebody may be about to answer.
+    let s = connected()
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)])
+    let _ = update(mut s, .Run { act: .Push })
+    let _ = update(mut s, .Discard { path: "a" })
+    let _ = unreached(mut s, .Rejected { output: "! [rejected]" })
+    assert s.confirm is .Some(c) && c.verb == "Discard" && complaint(s).contains("[rejected]")
+    // Or after switching, it would pull something else.
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Push })
+    known(mut s, "origin/other", ["origin"], "other")
+    let _ = unreached(mut s, .Rejected { output: "! [rejected]" })
+    assert s.confirm is .None && complaint(s).contains("[rejected]")
+}
+
+/// Pulls, and says that both sides have commits.
+priv fn split_up(mut s: State) {
+    let _ = update(mut s, .Run { act: .Pull })
+    let _ = synced(mut s)
+    let _ = failed(mut s, .Diverged)
+}
+
+test "Diverged asks Merge or Rebase, then runs that one" {
+    let s = connected()
+    split_up(mut s)
+    assert s.failure is .None && s.confirm is .Some(c) && c.body.contains("main") && c.body.contains("origin/main")
+    let w = scene(s)
+    click_on(mut w, mut s, "Rebase")?
+    assert s.confirm is .None && s.is_busy()
+    let _ = made(mut s)
+    split_up(mut s)
+    assert the_change(update(mut s, .Choose { at: 0 })) is .Some(.PullIn { how: .Rebase })
+    let _ = made(mut s)
+    split_up(mut s)
+    // There is only one other way, and nothing else counts meanwhile.
+    assert update(mut s, .Choose { at: 1 }).len() == 0 && update(mut s, .Run { act: .Fetch }).len() == 0 && s.confirm is .Some(_)
+    assert the_change(update(mut s, .Confirm)) is .Some(.PullIn { how: .Merge })
+    let _ = made(mut s)
+    split_up(mut s)
+    let _ = update(mut s, .Cancel)
+    assert s.confirm is .None && !s.is_busy()
+}
+
+test "a question about a branch does nothing once another one is checked out" {
+    let s = connected()
+    split_up(mut s)
+    known(mut s, "origin/other", ["origin"], "other")
+    assert update(mut s, .Confirm).len() == 0 && s.confirm is .None && complaint(s).contains("main")
+    known(mut s, "origin/main", ["origin"])
+    split_up(mut s)
+    known(mut s, "origin/other", ["origin"], "other")
+    assert update(mut s, .Choose { at: 0 }).len() == 0 && s.confirm is .None
+}
+
+test "the first push goes to the only remote and makes the branch follow it" {
+    let s = working([])
+    known(mut s, "", ["fork"], "new")
+    assert why(s, .Pull).contains("Push") && net_of(mut s, .Push) is .Some(.Push { remote: .Some("fork"), branch: "new", .. })
+}
+
+test "several remotes ask which one" {
+    let s = working([])
+    known(mut s, "", ["fork", "origin", "team"])
+    assert update(mut s, .Run { act: .Push }).len() == 0 && s.confirm is .Some(c) && c.title.contains("main") && c.more.len() == 2
+    let w = scene(s)
+    assert says(w, "fork") && says(w, "origin") && says(w, "team")
+    // Git's usual name is what one would expect.
+    assert the_net(update(mut s, .Confirm)) is .Some(.Push { remote: .Some("origin"), branch: "main", .. })
+    let _ = synced(mut s)
+    known(mut s, "", ["fork", "origin", "team"])
+    let _ = update(mut s, .Run { act: .Push })
+    assert the_net(update(mut s, .Choose { at: 1 })) is .Some(.Push { remote: .Some("team"), .. })
+    let _ = synced(mut s)
+    known(mut s, "origin/main", ["fork", "origin", "team"])
+    // A push goes where the branch follows, but a fetch can be about any.
+    assert net_of(mut s, .Push) is .Some(.Push { remote: .None, .. })
+    let _ = synced(mut s)
+    known(mut s, "origin/main", ["fork", "origin", "team"])
+    assert update(mut s, .Run { act: .Fetch }).len() == 0
+    assert the_net(update(mut s, .Choose { at: 0 })) is .Some(.Fetch { remote: .Some("fork"), into: .None, .. })
+}
+
+test "many remotes are below each other, where their names can be read" {
+    let s = working([])
+    known(mut s, "", ["fork", "team"])
+    let _ = update(mut s, .Run { act: .Push })
+    let few = scene(s)
+    assert near(only(few, "fork")?.y, only(few, "team")?.y) && near(only(few, "fork")?.y, only(few, "Cancel")?.y)
+    let _ = update(mut s, .Cancel)
+    let long = "somebody-elses-copy-of-this-repository"
+    known(mut s, "", ["fork", long.clone()])
+    let _ = update(mut s, .Run { act: .Push })
+    let two = scene(s)
+    assert only(two, long)?.y > only(two, "fork")?.y + 20.0
+    let _ = update(mut s, .Cancel)
+    let names: Vec<str> = ["fork", "team", "backup", long.clone()]
+    known(mut s, "", names.clone())
+    let _ = update(mut s, .Run { act: .Push })
+    let w = scene(s)
+    for name in names { assert only(w, name)?.room > 250.0 }
+    assert only(w, "team")?.y > only(w, "fork")?.y + 20.0 && only(w, long)?.y > only(w, "team")?.y + 20.0
+    // However many there are, the way out stays in the window.
+    let _ = update(mut s, .Cancel)
+    for i in 0..60 { names.push("copy-$i") }
+    known(mut s, "", names.clone())
+    let _ = update(mut s, .Run { act: .Push })
+    let all = scene(s)
+    assert only(all, "Cancel")?.y < s.size.h - 10.0 && only(all, "Push main to which remote?")?.y > 10.0
+}
+
+test "push and pull are off with no branch checked out" {
+    let s = connected()
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [some_branch("main", "c")], stashes: [], head: .Some("b"), remotes: ["origin"] })
+    assert why(s, .Push) == "No branch is checked out." && why(s, .Pull) == "No branch is checked out." && why(s, .Fetch) == ""
+    assert update(mut s, .Run { act: .Push }).len() == 0 && update(mut s, .Run { act: .Pull }).len() == 0
+    // Before the first commit there is no branch either.
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [], stashes: [], head: .None, remotes: ["origin"] })
+    assert why(s, .Push) == "There is no commit yet." && why(s, .Fetch) == ""
+}
+
+test "a branch whose upstream is gone can be pushed again, but not pulled" {
+    let s = connected()
+    let main = some_branch("main", "c")
+    main.current = true
+    main.upstream = .Some("origin/main")
+    main.gone = true
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [move main], stashes: [], head: .Some("c"), remotes: ["origin"] })
+    assert why(s, .Pull).contains("origin/main") && net_of(mut s, .Push) is .Some(.Push { remote: .None, .. })
+}
+
+test "what is being pushed can't be amended meanwhile" {
+    let s = connected()
+    let _ = update(mut s, .Amend)
+    assert s.amend is .Some(_)
+    let _ = update(mut s, .Run { act: .Push })
+    assert why(s, .Commit).contains("push") && why_no_amend_now(s) is .Some(_)
+    let _ = unreached(mut s, .Cancelled)
+    assert why(s, .Commit) == "" && why_no_amend_now(s) is .None
+    // Fetching changes no commit.
+    let _ = update(mut s, .Run { act: .Fetch })
+    assert why(s, .Commit) == ""
+}
+
+test "the header has the buttons, and says why one is off and what is running" {
+    let s = connected()
+    let w = scene(s)
+    let at = only(w, "Push")?
+    assert says(w, "Fetch") && says(w, "Pull") && !says(w, "Cancel")
+    click_on(mut w, mut s, "Fetch")?
+    assert s.net is .Some(_) && says(w, "Fetching") && says(w, "Cancel")
+    // Whoever clicks twice shouldn't hit another one.
+    assert only(w, "Push")?.x == at.x
+    mouse(mut w, mut s, .Move { x: at.x + 2.0, y: at.y })
+    assert says(w, why(s, .Push))
+    click_on(mut w, mut s, "Cancel")?
+    assert s.net is .Some(n) && n.stopping && says(w, "Stopping")
+    let _ = unreached(mut s, .Cancelled)
+    settle(mut w, s)
+    assert !says(w, "Cancel") && !says(w, "Stopping")
+}
+
+test "in a narrow window the search makes room for the buttons and the branch" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Fetch })
+    s.size.w = 1200.0
+    let wide = scene(s)
+    let full = only(wide, "Stash")?.x - only(wide, "New branch")?.x
+    s.size.w = 900.0
+    let w = scene(s)
+    assert near(only(w, "Stash")?.x - only(w, "New branch")?.x, full)
+    // The branch has its place between the repository and how far it is from its upstream.
+    assert only(w, "↑0 ↓0")?.x - only(w, "r")?.x > 60.0
+}

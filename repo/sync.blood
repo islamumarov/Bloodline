@@ -1,0 +1,104 @@
+/// Remotes: fetching, pulling and pushing. Pulling is only the half that needs no network.
+namespace bloodline.repo
+
+priv fn list_remotes(g: Git, place: Place) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    lines_of(g.read(place.root, ["remote"])?)
+}
+
+priv fn lines_of(move bytes: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.sys.decode_utf8_lossy(bytes).lines() { if !line.is_empty() { out.push(line.clone()) } }
+    out
+}
+
+priv fn fetch_from(g: Git, place: Place, remote: Option<str>, halt: Halt) needs { std.sys.Process } fails { Fault } {
+    let args: Vec<str> = ["fetch"]
+    if remote is .Some(name) { args.push("--"); args.push(name.clone()) }
+    g.stream(place.root, args, halt, { _ => () })?
+}
+
+priv fn pull_upstream(g: Git, place: Place, how: PullHow) needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    // The full name, because a tag can have the short one too.
+    let from = one_line(g.run(place.root, ["rev-parse", "--symbolic-full-name", "@{upstream}"])?)
+    if how == .Configured && must_ask(g, place)? { fail .Diverged }
+    if first_in_the_way(g, place, from)? is .Some(path) {
+        fail .Blocked { reason: "$path is in the way. Git ignores this file and would replace it with the one from the other side. Move it somewhere else, then pull again." }
+    }
+    let args: Vec<str> = ["pull"]
+    if how != .Configured { args.push(if how == .Merge { "--no-rebase" } else { "--rebase" }) }
+    args.push(".")
+    args.push(from)
+    let _ = g.run(place.root, args)?
+}
+
+priv fn one_line(move bytes: Vec<u8>) -> str { std.sys.decode_utf8_lossy(bytes).trim().clone() }
+
+/// The branch that is checked out, or nothing.
+priv fn branch_now(g: Git, place: Place) -> str needs { std.sys.Process } fails { Fault } {
+    let full = match try g.run(place.root, ["symbolic-ref", "-q", "HEAD"]) {
+        .Ok(out) => std.sys.decode_utf8_lossy(out)
+        // There is none.
+        .Err(.Git { code: 1, .. }) => return ""
+        .Err(e) => fail e
+    }
+    full.trim()[std.num.min("refs/heads/".len(), full.trim().len())..].clone()
+}
+
+/// Whether both sides have commits of their own and Git would refuse to choose between merging and
+/// rebasing.
+priv fn must_ask(g: Git, place: Place) -> bool needs { std.sys.Process } fails { Fault } {
+    let counts = one_line(g.run(place.root, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])?)
+    if counts.starts_with("0\t") || counts.ends_with("\t0") { return false }
+    let branch = branch_now(g, place)?
+    let out = match try g.run(place.root, ["config", "-z", "--get-regexp", r"^(pull\.(rebase|ff)|branch\..*\.rebase)$"]) {
+        .Ok(out) => out
+        .Err(.Git { code: 1, .. }) => return true
+        .Err(e) => fail e
+    }
+    let known = false
+    let ff = ""
+    // Each is a key, a line break and the value. The last one of several counts.
+    for entry in std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}") {
+        let end = std.text.find(entry, "\n") catch { _ => entry.len() }
+        let key = entry[0..end].clone()
+        if key == "pull.ff" { ff = entry[std.num.min(end + 1, entry.len())..].clone() }
+        if key == "pull.ff" || key == "pull.rebase" || key == "branch.$branch.rebase" { known = true }
+    }
+    !known || ff == "only"
+}
+
+/// A file that Git ignores and that `from` would replace. Git does that without a word, and such files
+/// are often settings with no other copy.
+priv fn first_in_the_way(g: Git, place: Place, from: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    let added = g.run(place.root, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD...$from"])?
+    let input: Vec<u8> = []
+    for path in std.text.split(std.sys.decode_utf8_lossy(added), "\u{0}") {
+        if !path.is_empty() && there("${place.root}/$path") { input.push_str(path); input.push(0) }
+    }
+    if input.len() == 0 { return .None }
+    match try g.run_input(place.root, ["check-ignore", "-z", "--stdin"], input) {
+        .Ok(out) => .Some(std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")[0].clone())
+        .Err(.Git { code: 1, .. }) => .None
+        .Err(e) => fail e
+    }
+}
+
+priv fn push_branch(g: Git, place: Place, set_upstream: Option<str>, branch: str, halt: Halt) needs { std.sys.Process } fails { Fault } {
+    // Git sends whatever is checked out by now, and that can't be taken back.
+    let now = branch_now(g, place)?
+    if now != branch { fail .Blocked { reason: if now.is_empty() { "$branch isn't checked out any more, so nothing was pushed." } else { "$now is checked out now, not $branch, so nothing was pushed." } } }
+    let args: Vec<str> = ["push", "--porcelain"]
+    if set_upstream is .Some(remote) { args.push("--set-upstream"); args.push("--"); args.push(remote.clone()); args.push("refs/heads/$branch") }
+    let out: Vec<u8> = []
+    match try g.stream(place.root, args, halt, { bytes => out.push_bytes(bytes) }) {
+        .Ok(_) => {}
+        // The reason for each branch is on stdout.
+        .Err(.Git { command, output, code }) => {
+            let lines = std.sys.decode_utf8_lossy(out)
+            let words = "$output$lines"
+            for line in lines.lines() { if line.starts_with("!") && line.contains("[rejected]") { fail .Rejected { output: words } } }
+            fail .Git { command, output: words, code }
+        }
+        .Err(e) => fail e
+    }
+}

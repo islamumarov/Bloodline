@@ -39,10 +39,10 @@ pub const ACTIONS: [Action; 28] = [
     Action { act: .StashDrop, label: "Drop", menu: .Some(.Stash), button: true },
     Action { act: .Continue, label: "Continue", button: true },
     Action { act: .Abort, label: "Abort", button: true },
-    Action { act: .Fetch, label: "Fetch" },
-    Action { act: .Pull, label: "Pull" },
-    Action { act: .Push, label: "Push" },
-    Action { act: .Cancel, label: "Cancel" },
+    Action { act: .Fetch, label: "Fetch", button: true },
+    Action { act: .Pull, label: "Pull", button: true },
+    Action { act: .Push, label: "Push", button: true },
+    Action { act: .Cancel, label: "Cancel", button: true },
     Action { act: .Settings, label: "Settings" },
     Action { act: .Shortcuts, label: "Shortcuts" },
 ]
@@ -98,7 +98,8 @@ fn why_not(s: State, act: Act) -> str {
         .OpenDiff => if s.picked_file() is .Some(_) { "" } else { "Pick a file first." }
         .Commit => why_no_commit(s) ?? ""
         .NewBranch | .Switch | .Merge | .DeleteBranch | .StashSave | .StashApply | .StashPop | .StashDrop | .Continue | .Abort => if s.is_busy() { "Git is still at work." } else { why_not_branch(s, act) }
-        .OpenRepo | .Search | .Fetch | .Pull | .Push | .Cancel | .Settings | .Shortcuts => "Bloodline can't do this yet."
+        .Fetch | .Pull | .Push | .Cancel => why_not_network(s, act)
+        .OpenRepo | .Search | .Settings | .Shortcuts => "Bloodline can't do this yet."
     }
 }
 
@@ -120,6 +121,8 @@ priv fn why_not_file(s: State, act: Act) -> str {
 }
 
 priv fn why_not_branch(s: State, act: Act) -> str {
+    // It would end up in the other branch.
+    if s.is_pulling() && (act == .Switch || act == .NewBranch) { return "Wait for the pull, or cancel it." }
     let undone = if s.unfinished is .Some(kind) { "Finish the ${noun(kind)} first." } else { "" }
     match act {
         .NewBranch => if s.head is .Some(_) { "" } else { "There is no commit yet." }
@@ -229,6 +232,7 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
             let .Some(kind) = s.unfinished else { return [] }
             change_after(mut s, "Abort the ${noun(kind)}?", "The files go back to how they were before. What you did to solve conflicts is lost.", "Abort ${noun(kind)}", .Abort { kind })
         }
+        .Fetch | .Pull | .Push | .Cancel => perform_network(mut s, act)
         _ => []
     }
 }
@@ -268,7 +272,8 @@ fn try_again(mut s: State, seq: u64, fault: bloodline.repo.Fault) -> bool {
     let form: Option<Form> = if s.sent is .Some(it) && it.seq == seq { .Some(it.form.clone()) } else { .None }
     if form is .Some(_) { s.sent = .None }
     // Somebody may be about to click on what is there already.
-    if s.confirm is .Some(_) || s.form is .Some(_) || s.menu is .Some(_) { return false }
+    if s.is_asking() { return false }
+    if fault is .Diverged { return ask_how(mut s) }
     if fault is .Unmerged { branch } {
         let _ = change_after(mut s, "Delete ${visible(branch)} anyway?", "It has commits that aren't merged. Without the branch they are hard to find again.", "Delete anyway", .DeleteBranch { name: branch.clone(), force: true })
         return true

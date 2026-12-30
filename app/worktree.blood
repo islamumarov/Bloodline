@@ -98,6 +98,16 @@ fn go(mut s: State, move d: Do) -> Vec<Do> {
             if change is .StageHunks { .. } || change is .UnstageHunks { .. } { s.hunks_sent = true }
             [.Write(.Change { seq: s.change_seq, place, change })]
         }
+        .Net(.Fetch { place, remote, into, .. }) => {
+            s.net_seq += 1
+            s.net = .Some(if into is .Some(branch) { Net { seq: s.net_seq, act: .Pull, branch: branch.clone() } } else { Net { seq: s.net_seq, act: .Fetch } })
+            [.Net(.Fetch { seq: s.net_seq, place, remote, into })]
+        }
+        .Net(.Push { place, remote, branch, .. }) => {
+            s.net_seq += 1
+            s.net = .Some(Net { seq: s.net_seq, act: .Push, branch: branch.clone() })
+            [.Net(.Push { seq: s.net_seq, place, remote, branch })]
+        }
         other => [move other]
     }
 }
@@ -212,6 +222,7 @@ pub fn why_no_commit(s: State) -> Option<str> {
     if s.committing is .Some(_) { return .Some("Committing") }
     if s.is_busy() { return .Some("Git is still at work.") }
     if s.status is .None { return .Some("Reading the files") }
+    if s.amend is .Some(_) && s.is_pushing() { return .Some(PUSHING) }
     if s.unfinished is .Some(.Rebase) { return .Some("Finish the rebase first.") }
     if s.conflicts > 0 { return .Some("There are conflicts") }
     // The result of a merge can be what was there before.
@@ -219,10 +230,14 @@ pub fn why_no_commit(s: State) -> Option<str> {
     if s.message.is_blank() { .Some("Write a message") } else { .None }
 }
 
+/// A commit that somebody else may have by now can't be replaced without a forced push.
+priv const PUSHING: str = "Wait for the push, or cancel it."
+
 /// Why Amend is off, if it is.
 pub fn why_no_amend_now(s: State) -> Option<str> {
     if !s.refs_ready { return .Some("The branches are still being read.") }
     if s.amend_block is .Some(reason) { return .Some(reason.clone()) }
+    if s.is_pushing() { return .Some(PUSHING) }
     // In the middle of a revert, the last commit is still the user's own.
     if s.unfinished is .Some(kind) && kind != .Revert { .Some("Finish the ${noun(kind)} first.") } else { .None }
 }

@@ -12,6 +12,11 @@ priv const LEAST_NOTICE: f32 = 44.0
 priv const MOST_NOTICE: f32 = 160.0
 priv const NOTICE_LINE: f32 = 17.0
 
+/// A button of a question with many answers, and the space under it.
+priv const CHOICE: f32 = 34.0
+/// What such a question needs besides these.
+priv const AROUND_CHOICES: f32 = 260.0
+
 /// As high as the message needs, within reason. The rest can be scrolled to.
 pub fn State.notice_height(s: State) -> f32 {
     let .Some(n) = s.failure else { return 0.0 }
@@ -42,6 +47,13 @@ priv fn beginning_of(text: str) -> str {
     if text.len() <= most { text.clone() } else { "${text[0..std.text.floor_char_boundary(text, most)]}…" }
 }
 
+/// Two short names beside Cancel are the most a row has room for.
+priv fn Confirm.fits_in_a_row(c: Confirm) -> bool {
+    let long = c.verb.len() > 20
+    for it in c.more { if it.verb.len() > 20 { long = true } }
+    c.more.len() < 2 && !long
+}
+
 pub fn draw_confirm(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(c) = s.confirm else { return }
     let title = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
@@ -49,8 +61,18 @@ pub fn draw_confirm(s: State, k: Look, mut v: ui.View<Msg>) {
         // The toolkit's title doesn't wrap, and a name can be long.
         v.text_box("title", c.title, .Fill, .Hug, title)
         v.text_box("body", c.body, .Fill, .Hug, k.quiet)
+        if !c.fits_in_a_row() {
+            let rows = (c.more.len() + 1).to_f32() * CHOICE - 8.0
+            v.scroll("choices", ui.Box { h: .Fixed { pt: std.num.min(rows, std.num.max(s.size.h - AROUND_CHOICES, CHOICE)) }, gap: 8.0 }) { mut v =>
+                k.button(mut v, "yes", c.verb, .Main, true, .Confirm, .Fill)
+                for i in 0..c.more.len() { k.button(mut v, "more-$i", c.more[i].verb, .Plain, true, .Choose { at: i }, .Fill) }
+            }
+            k.button(mut v, "cancel", "Cancel", .Plain, true, .Cancel, .Fill)
+            return
+        }
         v.row("buttons", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
             k.button(mut v, "cancel", "Cancel", .Plain, true, .Cancel)
+            for i in 0..c.more.len() { k.button(mut v, "more-$i", c.more[i].verb, .Plain, true, .Choose { at: i }) }
             k.button(mut v, "yes", c.verb, .Main, true, .Confirm)
         }
     }

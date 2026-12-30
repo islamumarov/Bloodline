@@ -34,7 +34,11 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         .FormSend => return send_form(mut s)
         .Typed { t } => type_in(mut s, move t)
         .Amend => switch_amend(mut s)
-        .Confirm => { if std.mem.replace(mut s.confirm, .None) is .Some(c) { let Confirm { then, .. } = move c; return go(mut s, move then) } }
+        .Confirm => { if std.mem.replace(mut s.confirm, .None) is .Some(c) { let Confirm { then, branch, .. } = move c; return answer_question(mut s, branch, move then) } }
+        .Choose { at } => {
+            if !(s.confirm is .Some(c) && at < c.more.len()) { return [] }
+            if std.mem.replace(mut s.confirm, .None) is .Some(c) { return answer_question(mut s, c.branch, c.more[at].then.clone()) }
+        }
         .Cancel => { s.confirm = .None; s.form = .None }
         .CopyNotice => { if s.failure is .Some(n) { s.clip = .Some(n.text().trim_end().clone()) } }
         .CloseNotice => { s.failure = .None; s.failed = .None; s.fit() }
@@ -70,7 +74,7 @@ fn come_back(mut s: State) -> Vec<Do> {
 priv fn is_allowed(s: State, m: Msg) -> bool {
     if m is .InWindow { .. } || m is .CloseDiff { .. } { return true }
     if m is .Resized { .. } || m is .Quit || m is .Wake || m is .Typed { t: .Focus { .. } } { return true }
-    if s.confirm is .Some(_) { return m is .Confirm || m is .Cancel }
+    if s.confirm is .Some(_) { return m is .Confirm || m is .Choose { .. } || m is .Cancel }
     if s.form is .Some(_) { return m is .FormText { .. } || m is .FormTick || m is .FormSend || m is .Cancel }
     s.menu is .None || m is .Run { .. } || m is .CloseMenu
 }
@@ -325,7 +329,14 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             work.append_move(status_done(mut s))
             return work
         }
-        .Refs { seq, refs, stashes, head, amend_block } => {
+        .Synced { seq } => {
+            let .Some(n) = take_net(mut s, seq) else { return [] }
+            worked(mut s, .Network)
+            let work = ask_refs(mut s)
+            work.append_move(go_on_pulling(mut s, n))
+            return work
+        }
+        .Refs { seq, refs, stashes, head, amend_block, remotes } => {
             if seq != s.refs_seq { return [] }
             worked(mut s, .Refs)
             let moved = s.refs_ready && tips(refs, head) != tips(s.refs, s.head)
@@ -339,6 +350,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             }
             s.refs = refs
             s.stashes = stashes
+            s.remotes = remotes
             // Another commit is the last one now, or it is pushed.
             if s.head != head || amend_block is .Some(_) { stop_amending(mut s) }
             s.head = head
@@ -396,6 +408,12 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 // Git still works, perhaps with other settings. Any other trouble matters more.
                 .Shell => if s.failure is .Some(_) { return [] }
                 .Edit => {}
+                // Some branches may have been fetched or pushed all the same.
+                .Network => {
+                    let .Some(n) = take_net(mut s, seq) else { return [] }
+                    work = ask_refs(mut s)
+                    if fault is .Cancelled || (fault is .Rejected { .. } && offer_pull(mut s, n.branch)) { return work }
+                }
             }
             // Of those that aren't about files, only the ones for stashes can come too late.
             s.failure = .Some(if fault is .Stale && kind == .Change && seq == s.moving_seq { Notice { output: "The stashes changed. Check them and try again." } } else { explain(fault) })
@@ -411,7 +429,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
 priv fn start_over(mut s: State, screen: Screen) {
     s = State {
         screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, diff: DiffPane { mode: s.diff.mode }
-        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq, window_seq: s.window_seq, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1, change_seq: s.change_seq
+        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq, window_seq: s.window_seq, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1, change_seq: s.change_seq, net_seq: s.net_seq
     }
     s.fit()
 }
@@ -565,7 +583,7 @@ pub fn explain(fault: bloodline.repo.Fault) -> Notice {
         .Blocked { reason } => reason.clone()
         .Rejected { output } => output.clone()
         .Unmerged { branch } => "$branch has commits that aren't merged"
-        .Diverged => "The branches have diverged"
+        .Diverged => "Your branch and the one it follows both have new commits. Pull again to choose what to do about it."
         .Stale => "The file changed. Check it and try again."
         .Cancelled => "Stopped"
     }

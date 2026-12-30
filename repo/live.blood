@@ -89,6 +89,10 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn stash_save(place: Place, message: str, untracked: bool) fails { Fault } { save_stash(git_now(settings, stopping), place, message, untracked)? }
     fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault } { apply_stash(git_now(settings, stopping), place, s, drop)? }
     fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault } { drop_stash(git_now(settings, stopping), place, s)? }
+    fn remotes(place: Place) -> Vec<str> fails { Fault } { list_remotes(git_now(settings, stopping), place)? }
+    fn fetch(place: Place, remote: Option<str>, halt: Halt) fails { Fault } { fetch_from(git_now(settings, stopping), place, remote, halt)? }
+    fn pull_in(place: Place, how: PullHow) fails { Fault } { pull_upstream(git_now(settings, stopping), place, how)? }
+    fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault } { push_branch(git_now(settings, stopping), place, set_upstream, branch, halt)? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { make_commit(git_now(settings, stopping), place, message, amend)? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { why_no_amend(git_now(settings, stopping), place)? }
     fn stop() { stopping.store(true, .Release) }

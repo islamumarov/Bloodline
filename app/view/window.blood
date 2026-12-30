@@ -16,6 +16,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv const HEADER: [Act; 5] = [.Fetch, .Pull, .Push, .NewBranch, .StashSave]
+
 priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
     let branch = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
     v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
@@ -28,10 +30,12 @@ priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
             }
             // Why one of the buttons is off has the place of the count while the pointer is there.
             let why = ""
-            for act in [Act.NewBranch, Act.StashSave] { if v.is_hovered(v.scope_id().child("$act")) { why = why_not(s, act) } }
-            v.text("count", if why.is_empty() { count_text(s) } else { why }, k.quiet)
-            for act in [Act.NewBranch, Act.StashSave] { let _ = act_button(s, k, mut v, act, .Plain) }
-            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
+            for act in HEADER { if v.is_hovered(v.scope_id().child("$act")) { why = why_not(s, act) } }
+            v.text("count", if !why.is_empty() { why } else if s.net is .Some(n) { doing(n) } else { count_text(s) }, k.quiet)
+            // Left of the others, so none of them moves when it comes.
+            if s.net is .Some(_) { let _ = act_button(s, k, mut v, .Cancel, .Plain) }
+            for act in HEADER { let _ = act_button(s, k, mut v, act, .Plain) }
+            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: std.num.max(std.num.min(s.size.w - 780.0, 240.0), 120.0) }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
         }
     }
 }

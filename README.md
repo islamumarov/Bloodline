@@ -17,7 +17,7 @@
 Bloodline starts from the everyday parts of a Git client. The goal is what comes after them: our own diff view, with AI features.
 
 > [!NOTE]
-> Bloodline is at an early stage. Browsing, committing, branches, merges and stashes work, but few people have used them yet, so try it on a repository you can afford to lose.
+> Bloodline is at an early stage. Browsing, committing, branches, merges, stashes, fetch, pull and push work, but few people have used them yet, so try it on a repository you can afford to lose.
 
 ## What works today
 
@@ -53,6 +53,16 @@ The first row above the history, "Working tree: 3 changed", opens it.
 - **Stashes.** Save your changes with a message, new files too if you like. Apply, pop or drop them later.
 - **Menus.** Right-click a commit, branch, stash or changed file. What can't be done right now is grey, and says why under the pointer.
 
+## Fetch, pull and push
+
+The buttons are at the top, next to how far your branch is ahead and behind.
+
+- **Fetch.** Gets what is new. With several remotes, it asks which one.
+- **Pull.** Fetches, then merges or rebases, whichever your Git settings say. Without a setting, it asks when both sides have new commits. It never overwrites a file that Git ignores.
+- **Push.** Sends the current branch. The first push asks where to if there are several remotes, and the branch follows that one from then on. If the other side has commits you don't have, it offers to pull first. It never forces a push.
+- **Cancel.** Ends a fetch or push that hangs. You can keep browsing and committing while one runs.
+- **Signing in.** Uses the SSH keys and saved passwords that Git already uses. Bloodline has no password window: if Git needs one it doesn't have, you see Git's message.
+
 ## Built to stay smooth
 
 The window never waits for Git. All Git work runs in the background, and history appears while the rest is still loading.
@@ -84,7 +94,7 @@ Without a path, it opens the repository you are in.
 - [x] Diff view
 - [x] Working tree: status, staging by file and hunk, committing
 - [x] Creating, switching, merging and deleting branches, and stashing
-- [ ] Fetch, pull and push
+- [x] Fetch, pull and push
 - [ ] A proper `Bloodline.app` with settings and shortcuts
 - [ ] Custom diffs with AI
 

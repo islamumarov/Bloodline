@@ -1,0 +1,121 @@
+/// Fetch, pull and push: when they are off, what they ask first, and what follows each of them.
+namespace bloodline
+
+/// Why one of them is off, or nothing if it is on.
+fn why_not_network(s: State, act: Act) -> str {
+    if act == .Cancel {
+        let .Some(n) = s.net else { return "Nothing is running." }
+        return if n.stopping { "It is about to end." } else { "" }
+    }
+    if s.net is .Some(n) { return "${doing(n)}. Only one can run at a time." }
+    if !s.refs_ready { return "The branches are still being read." }
+    let nowhere = if s.remotes.len() == 0 { "This repository has no remote." } else { "" }
+    if act == .Fetch { return nowhere }
+    if s.head is .None { return "There is no commit yet." }
+    let .Some(at) = current_branch(s) else { return "No branch is checked out." }
+    // What it would send, or pull into, depends on how that ends.
+    if s.is_busy() { return "Git is still at work." }
+    if act == .Push { return nowhere }
+    let r = s.refs[at]
+    let .Some(upstream) = r.upstream else { return "This branch follows no remote branch yet. Push does that." }
+    if r.gone { return "${visible(upstream)}, which this branch follows, doesn't exist any more." }
+    if s.unfinished is .Some(kind) { return "Finish the ${noun(kind)} first." }
+    if s.conflicts > 0 { "There are conflicts" } else { "" }
+}
+
+/// What the header says meanwhile.
+pub fn doing(n: Net) -> str {
+    if n.stopping { return "Stopping" }
+    match n.act { .Pull => "Pulling", .Push => "Pushing", _ => "Fetching" }
+}
+
+fn State.is_pulling(s: State) -> bool { s.net is .Some(n) && n.act == .Pull }
+fn State.is_pushing(s: State) -> bool { s.net is .Some(n) && n.act == .Push }
+
+fn State.is_on(s: State, branch: str) -> bool { current_branch(s) is .Some(at) && s.refs[at].name == branch }
+
+fn perform_network(mut s: State, act: Act) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    if act == .Cancel {
+        if std.mem.replace(mut s.net, .None) is .Some(n) { n.stopping = true; s.net = .Some(n) }
+        return [.Net(.Stop)]
+    }
+    let branch = if current_branch(s) is .Some(at) { s.refs[at].name.clone() } else { "" }
+    if act == .Pull { return go(mut s, fetch_for(place.clone(), branch)) }
+    let follows = current_branch(s) is .Some(at) && s.refs[at].upstream is .Some(_)
+    if act == .Push && follows { return go(mut s, .Net(.Push { seq: 0, place: place.clone(), remote: .None, branch })) }
+    let ways: Vec<Choice> = []
+    // The usual name comes first.
+    let names: Vec<str> = []
+    for usual in [true, false] { for name in s.remotes { if (name == "origin") == usual { names.push(name.clone()) } } }
+    for name in names {
+        let remote: Option<str> = .Some(name.clone())
+        let ask: Ask = if act == .Push { .Push { seq: 0, place: place.clone(), remote, branch: branch.clone() } } else { .Fetch { seq: 0, place: place.clone(), remote, into: .None } }
+        ways.push(Choice { verb: visible(name), then: .Net(move ask) })
+    }
+    let first = ways.remove(0) catch { _ => return [] }
+    if ways.len() == 0 { return go(mut s, move first.then) }
+    let Choice { verb, then } = move first
+    s.confirm = .Some(if act == .Push {
+        Confirm { title: "Push ${visible(branch)} to which remote?", body: "The branch follows that one from then on.", verb, then, more: ways, branch }
+    } else {
+        Confirm { title: "Fetch from which remote?", body: "This gets what is new there. Your branches and files stay as they are.", verb, then, more: ways }
+    })
+    []
+}
+
+/// The first half of a pull. Git knows which remote the branch follows.
+priv fn fetch_for(move place: bloodline.repo.Place, branch: str) -> Do { .Net(.Fetch { seq: 0, place, remote: .None, into: .Some(branch.clone()) }) }
+
+/// A yes to a question, in whichever way.
+fn answer_question(mut s: State, branch: str, move then: Do) -> Vec<Do> {
+    if !branch.is_empty() && !s.is_on(branch) { left_behind(mut s, branch); return [] }
+    go(mut s, move then)
+}
+
+/// Somebody has switched in a terminal meanwhile, and Git goes by what is checked out.
+priv fn left_behind(mut s: State, branch: str) {
+    s.failure = .Some(Notice { output: "${visible(branch)} isn't checked out any more, so nothing was done." })
+    s.failed = .Some(.Network)
+    s.fit()
+}
+
+/// The fetch or push with this number is over. None if it is about something else by now.
+fn take_net(mut s: State, seq: u64) -> Option<Net> {
+    if s.net is .Some(n) && n.seq == seq { std.mem.replace(mut s.net, .None) } else { .None }
+}
+
+/// What a pull does after the fetch.
+fn go_on_pulling(mut s: State, n: Net) -> Vec<Do> {
+    if n.act != .Pull || n.stopping { return [] }
+    if !s.is_on(n.branch) { left_behind(mut s, n.branch); return [] }
+    change(mut s, .PullIn { how: .Configured })
+}
+
+/// Whether a question is open, or anything else somebody may be about to click on.
+fn State.is_asking(s: State) -> bool { s.confirm is .Some(_) || s.form is .Some(_) || s.menu is .Some(_) }
+
+/// Says whether it could offer that.
+fn offer_pull(mut s: State, branch: str) -> bool {
+    if s.is_asking() || !s.is_on(branch) || !why_not_network(s, .Pull).is_empty() { return false }
+    let .Some(place) = s.place else { return false }
+    s.confirm = .Some(Confirm {
+        title: "Pull first?", verb: "Pull", then: fetch_for(place.clone(), branch), branch: branch.clone()
+        body: "The push was refused, because the other side has commits that ${visible(branch)} doesn't have yet. Pull them, then push again."
+    })
+    true
+}
+
+/// Both sides have commits, and the user's settings don't say what to do about it.
+fn ask_how(mut s: State) -> bool {
+    let .Some(place) = s.place else { return false }
+    let .Some(at) = current_branch(s) else { return false }
+    let branch = s.refs[at].name.clone()
+    s.confirm = .Some(Confirm {
+        title: "Merge or rebase?", verb: "Merge", then: pull_as(place, .Merge), more: [Choice { verb: "Rebase", then: pull_as(place, .Rebase) }], branch: branch.clone()
+        body: "${visible(branch)} and ${visible(s.refs[at].upstream.clone() ?? "")} both have new commits. Merge joins them with a commit of its own. Rebase makes your commits again on top of the others."
+    })
+    true
+}
+
+priv fn pull_as(place: bloodline.repo.Place, how: bloodline.repo.PullHow) -> Do { .Write(.Change { seq: 0, place: place.clone(), change: .PullIn { how } }) }

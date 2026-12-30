@@ -20,6 +20,12 @@ pub enum Ask {
     Change { seq: u64, place: bloodline.repo.Place, change: Change }
     /// Opens a file in the user's editor.
     Edit { path: str }
+    /// Gets what is new in `remote`. For a pull, `into` is the branch that waits for it.
+    Fetch { seq: u64, place: bloodline.repo.Place, remote: Option<str>, into: Option<str> }
+    /// Sends `branch`. With a `remote` it follows that one from then on.
+    Push { seq: u64, place: bloodline.repo.Place, remote: Option<str>, branch: str }
+    /// Ends the fetch or push that is running.
+    Stop
 }
 
 /// Something the user does to the repository. The hunks are those of `d`, as it is on screen.
@@ -40,6 +46,8 @@ pub enum Change {
     StashSave { message: str, untracked: bool }
     StashApply { s: bloodline.core.Stash, drop: bool }
     StashDrop { s: bloodline.core.Stash }
+    /// The second half of a pull, after the fetch.
+    PullIn { how: bloodline.repo.PullHow }
 }
 
 /// Whether it can change branches, HEAD or stashes, and not just files.
@@ -48,14 +56,14 @@ fn Change.moves(c: Change) -> bool {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell, Edit }
+pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell, Edit, Network }
 
 pub enum Answer {
     Opened { place: bloodline.repo.Place }
     History { seq: u64, part: Vec<bloodline.core.Commit> }
     HistoryDone { seq: u64 }
     /// `amend_block` says why the last commit can't be amended, if it can't.
-    Refs { seq: u64, refs: Vec<bloodline.core.Ref>, stashes: Vec<bloodline.core.Stash>, head: Option<str>, amend_block: Option<str> = .None }
+    Refs { seq: u64, refs: Vec<bloodline.core.Ref>, stashes: Vec<bloodline.core.Stash>, head: Option<str>, amend_block: Option<str> = .None, remotes: Vec<str> = [] }
     Files { seq: u64, files: Vec<bloodline.core.FileChange> }
     Diff { seq: u64, painted: Painted }
     Status { seq: u64, status: bloodline.core.Status, unfinished: Option<bloodline.repo.UnfinishedKind> = .None }
@@ -65,6 +73,8 @@ pub enum Answer {
     ShellReady
     /// The change with this number is made. With `refs` it may have moved branches as well.
     Changed { seq: u64, refs: bool = false }
+    /// The fetch or push with this number is done.
+    Synced { seq: u64 }
     /// `seq` is 0 for work that isn't numbered.
     Failed { seq: u64, kind: Kind, fault: bloodline.repo.Fault }
 }
@@ -81,6 +91,7 @@ pub fn Ask.kind(a: Ask) -> Kind {
         .Watch { .. } => .Watch
         .Change { .. } => .Change
         .Edit { .. } => .Edit
+        .Fetch { .. } | .Push { .. } | .Stop => .Network
     }
 }
 
@@ -156,8 +167,33 @@ priv fn make(place: bloodline.repo.Place, change: Change) needs { bloodline.repo
         .StashSave { message, untracked } => bloodline.repo.Repo.stash_save(place, message, untracked)?
         .StashApply { s, drop } => bloodline.repo.Repo.stash_apply(place, s, drop)?
         .StashDrop { s } => bloodline.repo.Repo.stash_drop(place, s)?
+        .PullIn { how } => bloodline.repo.Repo.pull_in(place, how)?
     }
 }
+
+/// Fetches and pushes, one after the other, until `asks` is closed. Whatever is running ends once
+/// `latest` holds another number. Before `env_ready`, ssh and Git might not find what they need.
+pub fn network_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, latest: std.sync.Atomic<u64>, env_ready: std.sync.WaitFlag) needs { bloodline.repo.Repo, Pipe } {
+    loop {
+        let ask = asks.recv() catch { _ => break }
+        let seq = match ask { .Fetch { seq, .. } | .Push { seq, .. } => seq, _ => continue }
+        let halt = bloodline.repo.Halt { latest, mine: seq }
+        while !halt.stopped() && !env_ready.wait_timeout(ENV_POLL_NS) {}
+        let got = match ask {
+            .Fetch { place, remote, .. } => try bloodline.repo.Repo.fetch(place, remote, halt)
+            .Push { place, remote, branch, .. } => try bloodline.repo.Repo.push(place, remote, branch, halt)
+            _ => continue
+        }
+        match got {
+            .Ok(_) => post(out, wake, .Synced { seq })
+            // The window has to know this too, or it would wait for ever.
+            .Err(fault) => post(out, wake, .Failed { seq, kind: .Network, fault })
+        }
+    }
+}
+
+/// How soon Cancel counts while the shell is still starting.
+priv const ENV_POLL_NS: u64 = 50_000_000
 
 /// Does the short reads until `asks` is closed. The status, files and diffs stop early, without an
 /// answer, once `wanted` holds another number: somebody clicked on, and the next one shouldn't have
@@ -217,7 +253,7 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
         }
         .Edit { path } => if (try open_in_editor("", path)) is .Err(fault) { post(out, wake, .Failed { seq: 0, kind: .Edit, fault: move fault }) }
         // Other lanes' work.
-        .History { .. } | .Watch { .. } | .Change { .. } => {}
+        .History { .. } | .Watch { .. } | .Change { .. } | .Fetch { .. } | .Push { .. } | .Stop => {}
         // It has replaced what was waiting, and that is all.
         .Forget { .. } => {}
     }
@@ -232,7 +268,7 @@ priv fn read_files(place: bloodline.repo.Place, id: str, parent: Option<str>, un
 priv fn read_refs(seq: u64, place: bloodline.repo.Place) -> Answer needs { bloodline.repo.Repo } fails { bloodline.repo.Fault } {
     let refs = bloodline.repo.Repo.refs(place)?
     let stashes = bloodline.repo.Repo.stashes(place)?
-    .Refs { seq, refs, stashes, head: bloodline.repo.Repo.head(place)?, amend_block: bloodline.repo.Repo.amend_block(place)? }
+    .Refs { seq, refs, stashes, head: bloodline.repo.Repo.head(place)?, amend_block: bloodline.repo.Repo.amend_block(place)?, remotes: bloodline.repo.Repo.remotes(place)? }
 }
 
 /// The numbers of what the window waits for now, and of the watch that is on.
@@ -277,6 +313,9 @@ pub struct Queues {
     statuses: std.sync.Channel<Ask>
     watches: std.sync.Channel<Ask>
     changes: std.sync.Channel<Ask>
+    network: std.sync.Channel<Ask>
+    /// The number of the fetch or push that may run now, or 0 for none.
+    online: std.sync.Atomic<u64>
     /// No change is started any more.
     quitting: std.sync.Atomic<bool>
     /// Set once Git runs with the environment of the user's shell, or with none if that failed.
@@ -287,7 +326,7 @@ pub struct Queues {
 }
 
 pub fn Queues.new() -> Queues {
-    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), windows: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
+    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), windows: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), network: std.sync.Channel.unbounded<Ask>(), online: std.sync.Atomic.new<u64>(0), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
 }
 
 /// Lets each lane end once its queue is empty.
@@ -299,6 +338,7 @@ pub fn Queues.close(q: Queues) {
     q.wanted.window.store(std.u64.MAX, .Release)
     q.wanted.status.store(std.u64.MAX, .Release)
     q.wanted.watch.store(std.u64.MAX, .Release)
+    q.online.store(std.u64.MAX, .Release)
     q.reads.close()
     q.files.close()
     q.windows.close()
@@ -307,10 +347,11 @@ pub fn Queues.close(q: Queues) {
     q.watches.close()
     q.quitting.store(true, .Release)
     q.changes.close()
+    q.network.close()
 }
 
 pub fn Queues.release(move q: Queues) {
-    let Queues { reads, files, windows, histories, statuses, watches, changes, env_ready, .. } = move q
+    let Queues { reads, files, windows, histories, statuses, watches, changes, network, env_ready, .. } = move q
     std.sync.Channel.release(move reads)
     std.sync.Channel.release(move files)
     std.sync.Channel.release(move windows)
@@ -318,6 +359,7 @@ pub fn Queues.release(move q: Queues) {
     std.sync.Channel.release(move statuses)
     std.sync.Channel.release(move watches)
     std.sync.Channel.release(move changes)
+    std.sync.Channel.release(move network)
     std.sync.WaitFlag.close(move env_ready)
 }
 
@@ -332,6 +374,11 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
                 let _ = if ask.win() != .Main { q.windows.send(move ask) } else { match ask.kind() { .Files | .Diff | .Edit => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) } }
             }
             .Write(ask) => { let _ = q.changes.send(move ask) }
+            .Net(ask) => {
+                // Set before sending, so whatever is running stops and makes way.
+                q.online.store(match ask { .Fetch { seq, .. } | .Push { seq, .. } => seq, _ => 0 }, .Release)
+                if !(ask is .Stop) { let _ = q.network.send(move ask) }
+            }
             .Watch(ask) => { q.wanted.note(ask); let _ = q.watches.send(move ask) }
             .History(ask) => {
                 // Set before sending, so a history still running stops and makes way.

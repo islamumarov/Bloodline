@@ -38,8 +38,14 @@ pub struct Notice { command: str = "", output: str }
 
 pub fn Notice.text(n: Notice) -> str { if n.command.is_empty() { n.output.clone() } else { "${n.command}\n${n.output}" } }
 
-/// A question before something that can't be undone, and what to do on a yes.
-pub struct Confirm { title: str, body: str, verb: str, then: Do }
+/// A question, most often before something that can't be undone, and what to do on a yes. `more` are
+/// other ways to say yes. If it is about the branch that is checked out, `branch` is its name.
+pub struct Confirm { title: str, body: str, verb: str, then: Do, more: Vec<Choice> = [], branch: str = "" }
+pub struct Choice { verb: str, then: Do }
+
+/// The fetch, pull or push that waits for the network, and the branch it is for. `stopping` means that
+/// Cancel was clicked.
+pub struct Net { seq: u64, act: Act, branch: str = "", stopping: bool = false }
 
 /// The commit that is being made. By the time it is, the box may hold something else.
 pub struct Committing { seq: u64, message: str }
@@ -74,6 +80,8 @@ pub struct State {
 
     refs: Vec<bloodline.core.Ref> = []
     stashes: Vec<bloodline.core.Stash> = []
+    /// The names of the other repositories this one knows.
+    remotes: Vec<str> = []
     head: Option<str> = .None
     refs_ready: bool = false
     /// Which refs are on a commit, by its id.
@@ -144,6 +152,8 @@ pub struct State {
     answered: u64 = 0
     /// The changes up to this number were asked for before the message about a failed one was shown.
     unseen: u64 = 0
+    net: Option<Net> = .None
+    net_seq: u64 = 0
     refs_run: Refresh = Refresh {}
     status_run: Refresh = Refresh {}
     loading: bool = false
@@ -210,8 +220,9 @@ pub enum Msg {
     FormText { text: str }
     FormTick
     FormSend
-    /// The answers to a question. `Cancel` closes a form, too.
+    /// The answers to a question. `Cancel` closes a form, too. `Choose` is for those in `more`.
     Confirm
+    Choose { at: u64 }
     Cancel
     CopyNotice
     CloseNotice
@@ -223,4 +234,4 @@ pub enum Msg {
 }
 
 /// Work `update` and `apply` hand to `main`, which owns the lanes.
-pub enum Do { Read(Ask), History(Ask), Watch(Ask), Write(Ask), Quit }
+pub enum Do { Read(Ask), History(Ask), Watch(Ask), Write(Ask), Net(Ask), Quit }

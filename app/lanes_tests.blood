@@ -71,8 +71,9 @@ test "read_lane skips a request replaced by a newer one of the same kind" { prov
 
 test "refs come with stashes and the commit that is checked out" { provide { Pipe } {
     let stash = bloodline.core.Stash { name: "stash@{0}", commit: "s", time: 1, message: "On main: try", base: "b" }
-    let script = bloodline.repo.Script { refs: [some_branch("main", "a")], stashes: [move stash], head: .Some("a") }
+    let script = bloodline.repo.Script { refs: [some_branch("main", "a")], stashes: [move stash], head: .Some("a"), remotes: ["origin"] }
     let got = read(move script, [.Refs { seq: 4, place: some_place("/r") }])
+    assert got[0] is .Refs { remotes, .. } && remotes == ["origin"]
     assert got.len() == 1 && got[0] is .Refs { seq: 4, refs, stashes, head } && refs[0].name == "main" && stashes[0].commit == "s" && head == .Some("a")
 } }
 
@@ -340,7 +341,7 @@ test "each change is what was asked for" { provide { Pipe } {
     let changes: Vec<Change> = [
         .Stage { paths: ["p"] }, .Unstage { paths: ["p"] }, .Discard { paths: ["p"] }, .StageHunks { d: d.clone(), chosen: [0] }, .UnstageHunks { d, chosen: [0, 1] },
         .Switch { r: some_branch("x", "1") }, .CreateBranch { name: "n", at: "1", switch: true }, .DeleteBranch { name: "n", force: false }, .Merge { from: "refs/heads/x" },
-        .Resume { kind: .Rebase }, .Abort { kind: .Merge }, .StashSave { message: "m", untracked: true }, .StashApply { s: stash.clone(), drop: false }, .StashApply { s: stash.clone(), drop: true }, .StashDrop { s: stash },
+        .Resume { kind: .Rebase }, .Abort { kind: .Merge }, .StashSave { message: "m", untracked: true }, .StashApply { s: stash.clone(), drop: false }, .StashApply { s: stash.clone(), drop: true }, .StashDrop { s: stash }, .PullIn { how: .Rebase },
     ]
     for i in 0..changes.len() { assert changes[i].moves() == (i >= 5) }
     for c in move changes { asks.push(.Change { seq: 1, place: some_place("/r"), change: move c }) }
@@ -348,7 +349,7 @@ test "each change is what was asked for" { provide { Pipe } {
     let want: Vec<str> = [
         "shell /bin/x", "stage /r p", "unstage /r p", "discard /r p", "stage_hunks /r f 1", "unstage_hunks /r f 2",
         "switch /r refs/heads/x", "create /r n 1 true", "delete /r n false", "merge /r refs/heads/x",
-        "resume /r UnfinishedKind.Rebase", "abort /r UnfinishedKind.Merge", "stash /r m true", "apply /r stash@{1} false", "apply /r stash@{1} true", "drop /r stash@{1}",
+        "resume /r UnfinishedKind.Rebase", "abort /r UnfinishedKind.Merge", "stash /r m true", "apply /r stash@{1} false", "apply /r stash@{1} true", "drop /r stash@{1}", "pull_in /r PullHow.Rebase",
     ]
     assert got.len() == want.len()
     for i in 0..want.len() { assert got[i] is .Failed { fault: .Io { message }, .. } && message == want[i] }
@@ -429,4 +430,123 @@ test "a commit is passed on whole, and says that branches moved" { provide { Pip
 test "every file that is to be edited gets opened" { provide { Pipe } {
     let got = read(bloodline.repo.Script {}, [.Edit { path: "/r/a" }, .Edit { path: "/r/b" }])
     assert got.len() == 2 && got[0] is .Failed { kind: .Edit, .. } && got[1] is .Failed { kind: .Edit, .. }
+} }
+
+priv fn fetching(seq: u64) -> Do { .Net(.Fetch { seq, place: some_place("/r"), remote: .Some("origin"), into: .None }) }
+
+/// Runs the network lane and the write lane beside `body`, which gets the queues and the answers. A
+/// fetch takes 5 seconds unless it is ended. Gives what `body` found out: nothing in it can assert.
+priv fn online(shell_ns: u64, body: (Queues, std.sync.Channel<Answer>) -> Vec<bool>) -> Vec<bool> needs { std.sys.Clock, std.tasks.Tasks, Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    let found: Vec<bool> = []
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script { network_ns: 5_000_000_000, slow_ns: shell_ns }) } {
+        scope {
+            let courier = fork { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
+            let writer = fork { write_lane("/bin/x", q.changes, out, wake.write, q.quitting, q.env_ready) }
+            found = body(q, out)
+            q.close()
+            let _ = std.tasks.Task.join(move courier)
+            let _ = std.tasks.Task.join(move writer)
+        }
+    }
+    q.release()
+    std.sync.Channel.release(move out)
+    found
+}
+
+test "the network lane does what was asked, where it was asked" { provide { Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    q.env_ready.notify_all()
+    let asks: Vec<Do> = [
+        .Net(.Fetch { seq: 7, place: some_place("/one"), remote: .None, into: .Some("main") }), .Net(.Fetch { seq: 7, place: some_place("/two"), remote: .Some("origin"), into: .None })
+        .Net(.Push { seq: 7, place: some_place("/r"), remote: .None, branch: "main" }), .Net(.Push { seq: 7, place: some_place("/r"), remote: .Some("fork"), branch: "x" })
+    ]
+    assert !hand_out(move asks, q)
+    q.network.close()
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script { refuse: true }) } { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
+    for want in ["fetch /one -", "fetch /two origin", "push /r - main", "push /r fork x"] {
+        assert out.try_recv() is .Ok(.Failed { seq: 7, kind: .Network, fault: .Io { message } }) && message == want
+    }
+    q.release()
+    let q = Queues.new()
+    q.env_ready.notify_all()
+    let _ = hand_out([fetching(8)], q)
+    q.network.close()
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script {}) } { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
+    assert out.try_recv() is .Ok(.Synced { seq: 8 }) && out.try_recv() is .Err(_)
+    q.release()
+    std.sync.Channel.release(move out)
+} }
+
+@timeout(ms: 4000)
+test "a commit runs while a fetch is waiting" { provide { std.sys.Host, std.tasks.PoolTasks, Pipe } {
+    let found = online(0, { q, out =>
+        let _ = hand_out([fetching(1), .Write(.Change { seq: 1, place: some_place("/r"), change: .Commit { message: "m", amend: false } })], q)
+        [out.recv_timeout(2_000_000_000) is .Ok(.ShellReady), out.recv_timeout(2_000_000_000) is .Ok(.Changed { seq: 1, refs: true })]
+    })
+    assert found == [true, true]
+} }
+
+@timeout(ms: 4000)
+test "quitting cancels a running fetch" { provide { std.sys.Host, std.tasks.PoolTasks, Pipe } {
+    let before = std.sys.Clock.now()
+    // `online` quits and waits for the lanes.
+    let found = online(0, { q, out =>
+        let _ = hand_out([fetching(1)], q)
+        let ready = out.recv_timeout(2_000_000_000) is .Ok(.ShellReady)
+        std.sys.Clock.sleep(std.time.millis(100))
+        // It is still at it.
+        [ready, out.try_recv() is .Err(_)]
+    })
+    assert found == [true, true]
+    assert std.sys.Clock.now() - before < 2_000_000_000
+} }
+
+@timeout(ms: 4000)
+test "Cancel ends a fetch, and the next one runs" { provide { std.sys.Host, std.tasks.PoolTasks, Pipe } {
+    let found = online(0, { q, out =>
+        let _ = hand_out([fetching(1)], q)
+        let ready = out.recv_timeout(2_000_000_000) is .Ok(.ShellReady)
+        std.sys.Clock.sleep(std.time.millis(50))
+        let _ = hand_out([.Net(.Stop)], q)
+        let first = out.recv_timeout(1_000_000_000) is .Ok(.Failed { seq: 1, kind: .Network, fault: .Cancelled })
+        let _ = hand_out([fetching(2)], q)
+        let second_runs = out.recv_timeout(100_000_000) is .Err(_)
+        // A newer request takes its place, as when another repository is opened.
+        let _ = hand_out([fetching(3)], q)
+        [ready, first, second_runs, out.recv_timeout(1_000_000_000) is .Ok(.Failed { seq: 2, kind: .Network, fault: .Cancelled })]
+    })
+    assert found == [true, true, true, true]
+} }
+
+@timeout(ms: 4000)
+test "a fetch waits for the shell's settings, but not after Cancel" { provide { std.sys.Host, std.tasks.PoolTasks, Pipe } {
+    let found = online(700_000_000, { q, out =>
+        let before = std.sys.Clock.now()
+        let _ = hand_out([fetching(1)], q)
+        std.sys.Clock.sleep(std.time.millis(100))
+        let _ = hand_out([.Net(.Stop)], q)
+        [out.recv_timeout(2_000_000_000) is .Ok(.Failed { seq: 1, fault: .Cancelled, .. }), std.sys.Clock.now() - before < 600_000_000 && !q.env_ready.is_set()]
+    })
+    assert found == [true, true]
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    let _ = hand_out([fetching(1)], q)
+    q.network.close()
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script {}) } {
+        scope {
+            let courier = fork { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
+            let early = out.recv_timeout(200_000_000) is .Err(_)
+            q.env_ready.notify_all()
+            let _ = std.tasks.Task.join(move courier)
+            assert early && out.try_recv() is .Ok(.Synced { seq: 1 })
+        }
+    }
+    q.release()
+    std.sync.Channel.release(move out)
 } }

@@ -31,7 +31,7 @@ pub enum Tone { Main, Plain, Quiet }
 
 /// A button with words. One that is off still sends its message, which `update` ignores: without
 /// one it couldn't be hovered, and nobody could find out why it is off.
-pub fn Look.button(k: Look, mut v: ui.View<Msg>, key: str, label: str, tone: Tone, on: bool, move msg: Msg) {
+pub fn Look.button(k: Look, mut v: ui.View<Msg>, key: str, label: str, tone: Tone, on: bool, move msg: Msg, w: ui.Sizing = .Hug) {
     let small = tone == .Quiet
     let (ground, under, ink) = match tone {
         .Main => (k.theme.accent, k.theme.accent.with_alpha(0.85), k.theme.text)
@@ -45,7 +45,7 @@ pub fn Look.button(k: Look, mut v: ui.View<Msg>, key: str, label: str, tone: Ton
     }
     let size: f32 = if small { 11.0 } else { 12.0 }
     let style = v.style(ui.Style { radius: 6.0, font: ui.Font.aligned(size, 0, .Center), pad: ui.Insets.xy(if small { 6.0 } else { 12.0 }, 0.0), ..face })
-    v.button_box(key, label, .Hug, .Fixed { pt: if small { 18.0 } else { 26.0 } }, style, move msg)
+    v.button_box(key, label, w, .Fixed { pt: if small { 18.0 } else { 26.0 } }, style, move msg)
 }
 
 /// The button of an action. While the pointer is on one that is off, it gives the reason.

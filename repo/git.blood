@@ -42,6 +42,8 @@ priv fn newest(latest: std.sync.Atomic<u64>) -> u64 { latest.load(.Acquire) }
 
 priv const MOST_OUTPUT: u64 = 256 * 1024 * 1024
 priv const POLL_NS: u64 = 50_000_000
+/// How long Git may take to end when it is asked to.
+priv const LAST_WORDS_NS: u64 = 1_000_000_000
 
 /// Runs Git in `root` and gives what it wrote to stdout.
 pub fn Git.run(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
@@ -96,7 +98,8 @@ pub fn Git.run_paths(g: Git, root: str, args: [str], paths: [str]) -> Vec<u8> ne
     feed(g, command(g, root, all, ["GIT_LITERAL_PATHSPECS=1"]), all, input)?
 }
 
-/// Hands over stdout as it arrives. Stops Git and fails `Cancelled` when `halt` says so.
+/// Hands over stdout as it arrives. Stops Git and fails `Cancelled` when `halt` says so. Git gets up
+/// to a second to tidy up first.
 pub fn Git.stream(g: Git, root: str, args: [str], halt: Halt, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
     g.follow(root, args, [], { => halt.stopped() || g.stopped() }, std.u64.MAX, on_bytes)?
 }
@@ -108,7 +111,7 @@ priv fn Git.follow(g: Git, root: str, args: [str], extra: [str], stopped: () -> 
     if input is .Some(text) {
         if (try hand_in(mut child, std.bytes.of_str(text))) is .Err(e) { std.sys.IoChild.abort(move child); fail e }
     }
-    let (status, words) = pump(move child, stopped, most, on_bytes)?
+    let (status, words) = pump(move child, stopped, most, on_bytes, true)?
     check(g, args, status, words, [])?
 }
 
@@ -134,14 +137,19 @@ priv fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild
 }
 
 /// Reads until Git closes its output or exits. A program Git left running can hold the pipes
-/// open, so the exit counts too. Gives the exit and what Git wrote to stderr.
-priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, most: u64, on_bytes: ([u8]) -> ()) -> (std.sys.Exit, str) needs { std.sys.Process } fails { Fault } {
+/// open, so the exit counts too. Gives the exit and what Git wrote to stderr. Once `stopped`, it is
+/// ended at once, or asked to end first if `gently`.
+priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, most: u64, on_bytes: ([u8]) -> (), gently: bool = false) -> (std.sys.Exit, str) needs { std.sys.Process } fails { Fault } {
     let buf = std.bytes.Bytes.new()
     let exited = false
     let reading = true
     let total: u64 = 0
     while reading {
-        if stopped() { std.sys.IoChild.abort(move child); fail .Cancelled }
+        if stopped() {
+            if gently { ask_to_end(mut child) }
+            std.sys.IoChild.abort(move child)
+            fail .Cancelled
+        }
         match try std.sys.IoChild.read_stdout_within(mut child, mut buf, if exited { 0 } else { POLL_NS }) {
             .Ok(n) => reading = n > 0
             .Err(e) => {
@@ -156,6 +164,29 @@ priv fn pump(move child: std.sys.IoChild, stopped: () -> bool, most: u64, on_byt
     }
     let end = std.sys.IoChild.close(move child) catch { e => fail .Io { message: "$e" } }
     (end.status, end.stderr.clone())
+}
+
+/// Git removes its lock files when it is asked to end, but not when it is killed, and the next fetch
+/// would fail because of them. Waits for the whole group, so for its helpers too, a second at most.
+priv fn ask_to_end(mut child: std.sys.IoChild) needs { std.sys.Process } {
+    let group = "-${std.sys.IoChild.pid(child)}"
+    let _ = signal(group, "-TERM")
+    let pause = std.sync.WaitFlag.new()
+    for _ in 0..LAST_WORDS_NS / POLL_NS {
+        // Returns as soon as Git has ended. Its helpers can take longer.
+        if (std.sys.IoChild.wait_within(mut child, POLL_NS) ?? .None) is .None { continue }
+        if !signal(group, "-0") { break }
+        let _ = pause.wait_timeout(POLL_NS)
+    }
+    std.sync.WaitFlag.close(move pause)
+}
+
+/// Sends a signal to a group, and says whether anybody was there to get it. The standard library only
+/// reaches single processes.
+priv fn signal(group: str, which: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/kill")
+    for a in [which.clone(), "--", group.clone()] { std.sys.arg(mut cmd, a) }
+    (try std.sys.run_bytes(cmd, 0)) is .Ok(out) && out.status is .Code { code: 0 }
 }
 
 priv fn check(g: Git, args: [str], status: std.sys.Exit, stderr: str, stdout: [u8]) fails { Fault } {

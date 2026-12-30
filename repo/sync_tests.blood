@@ -1,0 +1,405 @@
+/// Fetching, pulling and pushing, with bare repositories in the same folder as remotes.
+namespace bloodline.repo
+
+/// A repository whose `main` has one commit and follows `origin`, and a second clone in `other`.
+priv fn with_remote() -> TestRepo needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let t = TestRepo.new()?
+    let _ = t.commit("a", "one\n", "one")?
+    let _ = t.git(["init", "-q", "--bare", "-b", "main", "../up.git"])?
+    let _ = t.git(["remote", "add", "origin", "../up.git"])?
+    let _ = t.git(["push", "-q", "-u", "origin", "main"])?
+    let _ = t.git(["clone", "-q", "../up.git", "../other"])?
+    t
+}
+
+/// Somebody else commits the file `path` and pushes it.
+priv fn theirs(mut t: TestRepo, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    t.write("../other/$path", text)?
+    let _ = t.git(there_too(["add", "-A", "-f"]))?
+    let _ = t.git(there_too(["commit", "-q", "-m", "their $path"]))?
+    let _ = t.git(there_too(["push", "-q", "origin", "HEAD"]))?
+    t.git(there_too(["rev-parse", "HEAD"]))?
+}
+priv fn there_too(args: [str]) -> Vec<str> { let all: Vec<str> = ["-C", "../other"]; for a in args { all.push(a.clone()) }; all }
+
+/// Runs something that can be cancelled, but isn't.
+priv fn calmly(f: (Halt) -> Result<(), Fault>) -> Result<(), Fault> {
+    let latest = std.sync.Atomic.new<u64>(1)
+    f(Halt { latest, mine: 1 })
+}
+priv fn fetched(t: TestRepo) -> Result<(), Fault> needs { Repo } { calmly({ halt => try Repo.fetch(t.place(), .None, halt) }) }
+priv fn pushed(t: TestRepo, to: Option<str>, branch: str) -> Result<(), Fault> needs { Repo } { calmly({ halt => try Repo.push(t.place(), to, branch, halt) }) }
+
+/// Subjects of the last commits, newest first.
+priv fn log(mut t: TestRepo, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let all: Vec<str> = ["log", "--format=%s"]
+    for a in args { all.push(a.clone()) }
+    std.text.join(std.text.split(t.git(all)?, "\n"), ", ")
+}
+
+test "the remotes are known by name" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let _ = t.git(["remote", "add", "team/fork", "../fork.git"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.remotes(t.place())? == ["origin", "team/fork"]
+        let _ = t.git(["remote", "remove", "origin"])?
+        let _ = t.git(["remote", "remove", "team/fork"])?
+        assert Repo.remotes(t.place())?.len() == 0
+    }
+} }
+
+test "a fetch gets what is new and leaves the branch alone" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let new = theirs(mut t, "b", "two\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert fetched(t) is .Ok(_)
+        assert t.git(["rev-parse", "origin/main"])? == new && log(mut t, [])? == "one"
+        // By name, it can be another one than Git's own choice.
+        let _ = t.git(["clone", "-q", "--bare", "../up.git", "../fork.git"])?
+        let _ = t.git(["remote", "add", "fork", "../fork.git"])?
+        assert calmly({ halt => try Repo.fetch(t.place(), .Some("fork"), halt) }) is .Ok(_)
+        assert t.git(["rev-parse", "fork/main"])? == new
+        assert calmly({ halt => try Repo.fetch(t.place(), .Some("nobody"), halt) }) is .Err(.Git { command, output, .. }) && command.contains("fetch") && output.contains("nobody")
+    }
+} }
+
+test "a remote's name is never taken for an option" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let _ = t.git(["clone", "-q", "--bare", "../up.git", "../quiet.git"])?
+    let _ = t.git(["remote", "add", "--", "-q", "../quiet.git"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert calmly({ halt => try Repo.fetch(t.place(), .Some("-q"), halt) }) is .Ok(_)
+        assert t.git(["rev-parse", "refs/remotes/-q/main"])? == t.git(["rev-parse", "HEAD"])?
+        let new = t.commit("b", "two\n", "two")?
+        assert pushed(t, .Some("-q"), "main") is .Ok(_)
+        assert t.git(["--git-dir=../quiet.git", "rev-parse", "main"])? == new
+    }
+} }
+
+test "a pull without commits of one's own moves the branch forward" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let new = theirs(mut t, "b", "two\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        // Nothing has been fetched yet, and this doesn't do it.
+        Repo.pull_in(t.place(), .Configured)?
+        assert log(mut t, [])? == "one"
+        // For Git, a tag with the short name comes first.
+        let _ = t.git(["tag", "origin/main"])?
+        assert fetched(t) is .Ok(_)
+        Repo.pull_in(t.place(), .Configured)?
+        assert t.git(["rev-parse", "HEAD"])? == new && t.read("b")? == "two\n"
+        // Commits of one's own alone are no reason to ask.
+        let _ = t.commit("c", "mine\n", "mine")?
+        Repo.pull_in(t.place(), .Configured)?
+        assert log(mut t, [])? == "mine, their b, one"
+    }
+} }
+
+/// Commits on both sides, in different files, and theirs is fetched.
+priv fn diverged() -> TestRepo needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let t = with_remote()?
+    let _ = theirs(mut t, "b", "two\n")?
+    let _ = t.commit("c", "mine\n", "mine")?
+    let _ = t.git(["fetch", "-q"])?
+    t
+}
+
+test "a diverged pull rebases when pull.rebase is true" { provide { std.sys.Host } {
+    let t = diverged()?
+    defer t.close()
+    let _ = t.git(["config", "pull.rebase", "true"])?
+    provide { Repo.Live("git", t.live_env()) } { Repo.pull_in(t.place(), .Configured)? }
+    assert log(mut t, [])? == "mine, their b, one"
+} }
+
+test "a diverged pull merges when pull.rebase is false" { provide { std.sys.Host } {
+    let t = diverged()?
+    defer t.close()
+    let _ = t.git(["config", "pull.rebase", "false"])?
+    provide { Repo.Live("git", t.live_env()) } { Repo.pull_in(t.place(), .Configured)? }
+    assert log(mut t, ["-1"])? == "Merge remote-tracking branch 'origin/main'" && log(mut t, ["--no-merges", "--topo-order"])?.contains("their b")
+} }
+
+test "diverged with no setting gives Diverged and changes nothing" { provide { std.sys.Host } {
+    for how in [PullHow.Merge, PullHow.Rebase] {
+        let t = diverged()?
+        defer t.close()
+        let before = t.git(["rev-parse", "HEAD"])?
+        t.write("a", "edited\n")?
+        provide { Repo.Live("git", t.live_env()) } {
+            assert (try Repo.pull_in(t.place(), .Configured)) is .Err(.Diverged)
+            assert t.git(["rev-parse", "HEAD"])? == before && t.read("a")? == "edited\n" && Repo.unfinished(t.place()) is .None
+            t.write("a", "one\n")?
+            Repo.pull_in(t.place(), how)?
+            assert log(mut t, ["-1"])? == (if how == .Merge { "Merge remote-tracking branch 'origin/main'" } else { "mine" })
+            assert t.read("b")? == "two\n" && t.read("c")? == "mine\n"
+        }
+    }
+} }
+
+test "a setting that only allows moving forward asks too, and the answer counts" { provide { std.sys.Host } {
+    for how in [PullHow.Merge, PullHow.Rebase] {
+        let t = diverged()?
+        defer t.close()
+        let _ = t.git(["config", "pull.ff", "only"])?
+        let _ = t.git(["config", "pull.rebase", if how == .Merge { "true" } else { "false" }])?
+        provide { Repo.Live("git", t.live_env()) } {
+            assert (try Repo.pull_in(t.place(), .Configured)) is .Err(.Diverged)
+            Repo.pull_in(t.place(), how)?
+            assert log(mut t, ["-1"])? == (if how == .Merge { "Merge remote-tracking branch 'origin/main'" } else { "mine" })
+        }
+    }
+} }
+
+test "a setting for another branch doesn't count, one for this branch does" { provide { std.sys.Host } {
+    let t = diverged()?
+    defer t.close()
+    let _ = t.git(["branch", "-m", "ma.n"])?
+    let _ = t.git(["config", "branch.main.rebase", "true"])?
+    let _ = t.git(["config", "branch.old.ma.n.rebase", "true"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.pull_in(t.place(), .Configured)) is .Err(.Diverged)
+        let _ = t.git(["config", "branch.ma.n.rebase", "true"])?
+        Repo.pull_in(t.place(), .Configured)?
+        assert log(mut t, [])? == "mine, their b, one"
+    }
+} }
+
+test "a pull can follow a branch of the same repository" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "one\n", "one")?
+    let _ = t.git(["checkout", "-q", "--track", "-b", "side", "main"])?
+    // The short name could be either.
+    let _ = t.git(["tag", "main", "HEAD"])?
+    let _ = t.git(["checkout", "-q", "refs/heads/main", "-B", "main", "--no-track"])?
+    let _ = t.commit("a", "two\n", "two")?
+    let _ = t.git(["checkout", "-q", "side"])?
+    provide { Repo.Live("git", t.live_env()) } { Repo.pull_in(t.place(), .Configured)? }
+    assert log(mut t, [])? == "two, one"
+} }
+
+test "a pull that ends in a conflict is an unfinished merge" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let _ = theirs(mut t, "a", "theirs\n")?
+    let _ = t.commit("a", "ours\n", "ours")?
+    let _ = t.git(["fetch", "-q"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.pull_in(t.place(), .Merge)) is .Err(.Git { command, output, .. }) && command.contains("pull") && output.contains("CONFLICT")
+        assert Repo.unfinished(t.place()) == .Some(.Merge)
+    }
+} }
+
+test "a pull never replaces a file that Git ignores" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    t.write(".git/info/exclude", "secret\n")?
+    t.write("secret", "mine\n")?
+    let _ = theirs(mut t, "secret", "theirs\n")?
+    let _ = t.git(["fetch", "-q"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        for how in [PullHow.Configured, PullHow.Merge, PullHow.Rebase] {
+            assert (try Repo.pull_in(t.place(), how)) is .Err(.Blocked { reason }) && reason.contains("secret")
+            assert t.read("secret")? == "mine\n" && log(mut t, [])? == "one"
+        }
+        std.sys.Fs.rename("${t.root}/secret", "${t.root}/a.secret")?
+        Repo.pull_in(t.place(), .Configured)?
+        assert t.read("secret")? == "theirs\n"
+        // Now it is in the repository, so changes to it are nothing special.
+        let _ = theirs(mut t, "secret", "more\n")?
+        let _ = t.git(["fetch", "-q"])?
+        Repo.pull_in(t.place(), .Configured)?
+        assert t.read("secret")? == "more\n"
+    }
+} }
+
+test "a branch that follows none can't be pulled, in Git's words" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let _ = t.git(["checkout", "-q", "-b", "alone"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.pull_in(t.place(), .Configured)) is .Err(.Git { output, .. }) && output.contains("no upstream")
+    }
+} }
+
+test "a push sends the current branch" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let new = t.commit("b", "two\n", "two")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert pushed(t, .None, "main") is .Ok(_)
+        assert t.git(["--git-dir=../up.git", "rev-parse", "main"])? == new
+        // Somebody switched in a terminal a moment ago.
+        let _ = t.git(["checkout", "-q", "-b", "wip"])?
+        let _ = t.commit("c", "x\n", "not ready")?
+        assert pushed(t, .None, "main") is .Err(.Blocked { reason }) && reason.contains("wip")
+        assert pushed(t, .Some("origin"), "main") is .Err(.Blocked { .. })
+        let _ = t.git(["checkout", "-q", "--detach"])?
+        assert pushed(t, .None, "wip") is .Err(.Blocked { .. })
+        assert t.git(["--git-dir=../up.git", "for-each-ref", "--format=%(refname)"])? == "refs/heads/main"
+    }
+} }
+
+test "the first push sets the upstream" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let _ = t.git(["checkout", "-q", "-b", "new/one"])?
+    // With a tag of the same name, the short one isn't enough.
+    let _ = t.git(["tag", "new/one"])?
+    let _ = t.commit("b", "two\n", "two")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert pushed(t, .None, "new/one") is .Err(.Git { output, .. }) && output.contains("no upstream")
+        assert pushed(t, .Some("origin"), "new/one") is .Ok(_)
+        assert t.git(["rev-parse", "--symbolic-full-name", "@{upstream}"])? == "refs/remotes/origin/new/one"
+        assert t.git(["--git-dir=../up.git", "log", "-1", "--format=%s", "refs/heads/new/one"])? == "two"
+        let _ = t.commit("b", "three\n", "three")?
+        assert pushed(t, .None, "new/one") is .Ok(_)
+    }
+} }
+
+test "a rejected push gives Rejected" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    let new = theirs(mut t, "b", "two\n")?
+    let _ = t.commit("c", "mine\n", "mine")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert pushed(t, .None, "main") is .Err(.Rejected { output }) && output.contains("[rejected]") && output.contains("failed to push")
+        assert t.git(["--git-dir=../up.git", "rev-parse", "main"])? == new
+        // The same once Git knows about the other commits.
+        assert fetched(t) is .Ok(_) && pushed(t, .None, "main") is .Err(.Rejected { .. })
+    }
+} }
+
+test "a push the other side refuses isn't Rejected, and says why" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    t.write("../up.git/hooks/pre-receive", "#!/bin/sh\necho no entry >&2\nexit 1\n")?
+    let _ = t.run("chmod", ["+x", "../up.git/hooks/pre-receive"])?
+    let _ = t.commit("c", "mine\n", "mine")?
+    provide { Repo.Live("git", t.live_env()) } {
+        // Git writes one half of it to each stream.
+        assert pushed(t, .None, "main") is .Err(.Git { command, output, .. }) && command.contains("push") && output.contains("no entry") && output.contains("pre-receive hook declined")
+    }
+} }
+
+/// Sets up a remote that is reached by the program `script`, as with ssh.
+priv fn behind(mut t: TestRepo, script: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    t.write("../ssh", "#!/bin/sh\n$script\n")?
+    let _ = t.run("chmod", ["+x", "${t.base}/ssh"])?
+    let _ = t.git(["remote", "add", "far", "ssh://nowhere.invalid/x"])?
+    let env = t.live_env()
+    env.push("GIT_SSH_COMMAND=${t.base}/ssh")
+    env.push("GIT_SSH_VARIANT=ssh")
+    env
+}
+
+/// Waits until the file `path` is there, for 5 seconds at most.
+priv fn await_file(t: TestRepo, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..500u64 {
+        if (try std.sys.Fs.lstat("${t.base}/$path")) is .Ok(_) { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// Whether one of the processes in the file `pids` is still there.
+priv fn is_alive(t: TestRepo) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for line in std.text.split(std.sys.decode_utf8_lossy(std.sys.Fs.read("${t.base}/pids")?).trim(), "\n") {
+        if (try std.sys.Process.kill(std.num.parse_u64(line) ?? 0, 0)) is .Ok(_) { return true }
+    }
+    false
+}
+
+/// Fetches from `far`, cancels once `pids` is there, and gives how long that took in ms.
+priv fn cancelled(t: TestRepo, move env: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let took: u64 = 0
+    provide { Repo.Live("git", move env) } {
+        scope {
+            let fetching = fork { (try Repo.fetch(t.place(), .Some("far"), Halt { latest, mine: 1 })) is .Err(.Cancelled) }
+            assert await_file(t, "pids")
+            let before = std.sys.Clock.now()
+            latest.store(2, .Release)
+            assert std.tasks.Task.join(move fetching) is .Ok(true)
+            took = (std.sys.Clock.now() - before) / 1_000_000
+        }
+    }
+    took
+}
+
+@timeout(ms: 9000)
+test "cancel ends the whole process group within 1 s" { provide { std.sys.Host, std.tasks.PoolTasks } {
+    let t = with_remote()?
+    defer t.close()
+    let env = behind(mut t, "sleep 7.0417 &\necho $$$$ > ${t.base}/p; echo $$! >> ${t.base}/p; mv ${t.base}/p ${t.base}/pids\nwait")?
+    let took = cancelled(t, move env)
+    assert took < 700
+    assert !is_alive(t)?
+} }
+
+@timeout(ms: 9000)
+test "a program that won't end by itself is ended after 1 s" { provide { std.sys.Host, std.tasks.PoolTasks } {
+    let t = with_remote()?
+    defer t.close()
+    let env = behind(mut t, "trap '' TERM\necho $$$$ > ${t.base}/p; mv ${t.base}/p ${t.base}/pids\nwhile :; do sleep 0.1; done")?
+    let took = cancelled(t, move env)
+    assert took >= 900 && took < 2000
+    std.sys.Clock.sleep(std.time.millis(50))
+    assert !is_alive(t)?
+} }
+
+@timeout(ms: 9000)
+test "a helper that outlives Git still gets to tidy up" { provide { std.sys.Host, std.tasks.PoolTasks } {
+    let t = with_remote()?
+    defer t.close()
+    let env = behind(mut t, "trap 'sleep 0.3; echo x > ${t.base}/tidy; exit' TERM\necho $$$$ > ${t.base}/p; mv ${t.base}/p ${t.base}/pids\nwhile :; do sleep 0.05; done")?
+    let took = cancelled(t, move env)
+    assert took < 900 && (try std.sys.Fs.lstat("${t.base}/tidy")) is .Ok(_)
+} }
+
+@timeout(ms: 9000)
+test "a fetch works after a cancelled one" { provide { std.sys.Host, std.tasks.PoolTasks } {
+    let t = with_remote()?
+    defer t.close()
+    for i in 0..20u64 { let _ = t.git(["-C", "../other", "branch", "b$i"])? }
+    let _ = t.git(["-C", "../other", "push", "-q", "--all"])?
+    let _ = t.git(["remote", "add", "far", "../up.git"])?
+    // At this moment every new branch has a lock file.
+    t.write(".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$$1\" = prepared ] || exit 0\necho 0 > ${t.base}/pids\nsleep 7.0417\n")?
+    let _ = t.run("chmod", ["+x", ".git/hooks/reference-transaction"])?
+    let _ = cancelled(t, t.live_env())
+    assert t.run("find", [".git", "-name", "*.lock"])? == ""
+    std.sys.Fs.remove("${t.root}/.git/hooks/reference-transaction")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert calmly({ halt => try Repo.fetch(t.place(), .Some("far"), halt) }) is .Ok(_)
+    }
+    assert std.text.split(t.git(["for-each-ref", "refs/remotes/far"])?, "\n").len() >= 21
+} }
+
+@timeout(ms: 5000)
+test "a missing password fails at once with Git's message" { provide { std.sys.Host } {
+    let t = with_remote()?
+    defer t.close()
+    // Asks for a password the way Git does for https.
+    std.sys.Fs.make_dir_all("${t.base}/bin")?
+    t.write("../bin/git-remote-locked", "#!/bin/sh\nread first\nprintf 'protocol=https\\nhost=nowhere.invalid\\n\\n' | git credential fill >/dev/null || exit 1\n")?
+    let _ = t.run("chmod", ["+x", "${t.base}/bin/git-remote-locked"])?
+    let _ = t.git(["remote", "add", "locked", "locked::x"])?
+    let env = t.live_env()
+    env[0] = "PATH=${t.base}/bin:${t.path}"
+    provide { Repo.Live("git", env) } {
+        assert calmly({ halt => try Repo.fetch(t.place(), .Some("locked"), halt) }) is .Err(.Git { output, .. }) && output.contains("could not read Username for 'https://nowhere.invalid'")
+        let _ = t.git(["checkout", "-q", "-b", "new"])?
+        assert pushed(t, .Some("locked"), "new") is .Err(.Git { output, .. }) && output.contains("could not read Username")
+    }
+    // And ssh, which asks through a program.
+    let env = behind(mut t, "\"$$SSH_ASKPASS\" || { echo 'Permission denied (publickey).' >&2; exit 255; }")?
+    provide { Repo.Live("git", env) } {
+        assert calmly({ halt => try Repo.fetch(t.place(), .Some("far"), halt) }) is .Err(.Git { output, .. }) && output.contains("Permission denied (publickey).")
+    }
+} }

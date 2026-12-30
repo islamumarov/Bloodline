@@ -59,6 +59,7 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
         let checker = fork { read_lane(q.statuses, out, wake.write, q.wanted) }
         let watcher = fork { watch_lane(q.watches, out, wake.write, q.wanted.watch, { place, halt, report => try bloodline.repo.watch_place(place, halt, report) }) }
         let writer = fork { write_lane(shell, q.changes, out, wake.write, q.quitting, q.env_ready) }
+        let courier = fork { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
         // Opening the window blocks this thread for about 200 ms. With the repository known first,
         // Git reads the history meanwhile and the rows are there almost at once.
         if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), q) }
@@ -120,6 +121,8 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
         let _ = std.tasks.Task.join(move historian)
         let _ = std.tasks.Task.join(move checker)
         let _ = std.tasks.Task.join(move watcher)
+        // Git gets a second to remove its lock files.
+        let _ = std.tasks.Task.join(move courier)
         // The window is closed by now, but a change isn't left half done.
         let _ = std.tasks.Task.join(move writer)
     }

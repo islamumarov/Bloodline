@@ -17,6 +17,9 @@ pub struct Script {
     /// Makes changes and the shell fail, saying what was asked and where. Each takes `slow_ns`.
     refuse: bool = false
     slow_ns: u64 = 0
+    remotes: Vec<str> = []
+    /// How long the network takes.
+    network_ns: u64 = 0
 }
 
 priv fn side(path: str, id: str, mode: u32, text: str) -> bloodline.core.Side {
@@ -26,6 +29,16 @@ priv fn side(path: str, id: str, mode: u32, text: str) -> bloodline.core.Side {
 priv fn act(script: Script, what: str) fails { Fault } {
     if script.slow_ns > 0 { let flag = std.sync.WaitFlag.new(); let _ = flag.wait_timeout(script.slow_ns); std.sync.WaitFlag.close(move flag) }
     if script.refuse { fail .Io { message: what.clone() } }
+}
+
+/// The same for what waits for the network, and can be cancelled.
+priv fn reach(script: Script, what: str, halt: Halt) fails { Fault } {
+    let flag = std.sync.WaitFlag.new()
+    let left = script.network_ns
+    while left > 0 && !halt.stopped() { let step = std.num.min(left, 10_000_000); let _ = flag.wait_timeout(step); left -= step }
+    std.sync.WaitFlag.close(move flag)
+    if halt.stopped() { fail .Cancelled }
+    act(script, what)?
 }
 
 pub layer Repo.Memory(move script: Script): Repo {
@@ -78,6 +91,10 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn stash_save(place: Place, message: str, untracked: bool) fails { Fault } { act(script, "stash ${place.root} $message $untracked")? }
     fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault } { act(script, "apply ${place.root} ${s.name} $drop")? }
     fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault } { act(script, "drop ${place.root} ${s.name}")? }
+    fn remotes(place: Place) -> Vec<str> fails { Fault } { script.remotes.clone() }
+    fn fetch(place: Place, remote: Option<str>, halt: Halt) fails { Fault } { reach(script, "fetch ${place.root} ${remote ?? "-"}", halt)? }
+    fn pull_in(place: Place, how: PullHow) fails { Fault } { act(script, "pull_in ${place.root} $how")? }
+    fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault } { reach(script, "push ${place.root} ${set_upstream ?? "-"} $branch", halt)? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { act(script, "commit ${place.root} $message $amend")? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { script.amend_block.clone() }
     fn stop() {}

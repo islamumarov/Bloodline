@@ -4,6 +4,11 @@ namespace bloodline.repo
 @derive(Copy, Eq, Show)
 pub enum UnfinishedKind { Merge, Rebase, CherryPick, Revert }
 
+/// How a pull brings two branches together when both have commits of their own. `Configured` goes by
+/// the user's settings.
+@derive(Copy, Eq, Show)
+pub enum PullHow { Configured, Merge, Rebase }
+
 /// Everything the window asks of a repository. Every operation takes its `Place`, so queued work
 /// can never run in the wrong one.
 pub shareable service Repo {
@@ -64,6 +69,17 @@ pub shareable service Repo {
     /// `stash_drop` fail with `Stale` when its number belongs to another stash by now.
     fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault }
     fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault }
+    /// The names of the other repositories this one knows.
+    fn remotes(place: Place) -> Vec<str> fails { Fault }
+    /// Gets what is new in `remote`, or in the one Git would take by itself. Changes no branch and no
+    /// file. This and `push` wait for the network, and end with `Cancelled` when `halt` says so.
+    fn fetch(place: Place, remote: Option<str>, halt: Halt) fails { Fault }
+    /// Brings the current branch up to its upstream, as far as that has been fetched. Fails with
+    /// `Diverged`, and changes nothing, when both have commits and the settings don't say what to do.
+    fn pull_in(place: Place, how: PullHow) fails { Fault }
+    /// Sends the current branch, which has to be `branch`. With `set_upstream` it goes to that remote
+    /// and follows it from then on. Fails with `Rejected` when the other side has commits this one lacks.
+    fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault }
     /// Commits what is staged, or replaces the last commit with it. Lines starting with # stay.
     fn commit(place: Place, message: str, amend: bool) fails { Fault }
     /// Why the last commit can't be replaced, or none if it can. `commit` fails with `Blocked` for the same.
