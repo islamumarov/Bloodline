@@ -17,7 +17,7 @@
 Bloodline starts from the everyday parts of a Git client. The goal is what comes after them: our own diff view, with AI features.
 
 > [!NOTE]
-> Bloodline is at an early stage. Browsing works. The working tree screen, which stages, discards and commits, is being finished now, so try it on a repository you can afford to lose.
+> Bloodline is at an early stage. Browsing, committing, branches, merges and stashes work, but few people have used them yet, so try it on a repository you can afford to lose.
 
 ## What works today
 
@@ -33,7 +33,7 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 <img src="assets/search.png" width="900" alt="Searching for the word map leaves 4 of 23 commits">
 </div>
 
-## Being finished now: the working tree
+## The working tree
 
 The first row above the history, "Working tree: 3 changed", opens it.
 
@@ -44,6 +44,13 @@ The first row above the history, "Working tree: 3 changed", opens it.
 - **Amend.** Fills in the last message. It is off, with the reason shown, when the commit is already on the upstream branch.
 - **Open in your editor.** Edit opens the file on screen in the Mac's default text editor.
 - **Clear failures.** When Git or a hook refuses, you see the command and what it said, with a button to copy it.
+
+## Branches, merges and stashes
+
+- **Branches.** Create one at any commit, switch, merge and delete. Deleting a branch with unmerged commits asks first.
+- **Conflicts.** A bar at the top says what is unfinished and how many conflicts are left. Edit the file, mark it resolved, then continue, or abort. It also finishes a rebase you started in a terminal.
+- **Stashes.** Save your changes with a message, new files too if you like. Apply, pop or drop them later.
+- **Menus.** Right-click a commit, branch, stash or changed file. What can't be done right now is grey, and says why under the pointer.
 
 ## Built to stay smooth
 
@@ -74,8 +81,9 @@ Without a path, it opens the repository you are in.
 
 - [x] Commit graph, search, branches, tags and stashes
 - [x] Diff view
-- [ ] Working tree: status, staging by file and hunk, committing (in progress)
-- [ ] Branches, merging, stashing, fetch, pull and push
+- [x] Working tree: status, staging by file and hunk, committing
+- [x] Creating, switching, merging and deleting branches, and stashing
+- [ ] Fetch, pull and push
 - [ ] A proper `Bloodline.app` with settings and shortcuts
 - [ ] Custom diffs with AI
 
