@@ -51,10 +51,12 @@ pub fn State.work_at(s: State, row: u64) -> Option<(bloodline.core.Entry, bool)>
 }
 
 /// The working file that is open.
-pub fn State.open_entry(s: State) -> Option<bloodline.core.Entry> {
-    let .Some(w) = s.work else { return .None }
+pub fn State.open_entry(s: State) -> Option<bloodline.core.Entry> { if s.work is .Some(w) { s.entry_of(w.path, w.staged) } else { .None } }
+
+/// The file `path` in one of the lists.
+pub fn State.entry_of(s: State, path: str, staged: bool) -> Option<bloodline.core.Entry> {
     let .Some(status) = s.status else { return .None }
-    for e in status.entries { if e.path == w.path && is_in(e, w.staged) { return .Some(e.clone()) } }
+    for e in status.entries { if e.path == path && is_in(e, staged) { return .Some(e.clone()) } }
     .None
 }
 
@@ -79,9 +81,9 @@ fn show_conflict(mut s: State) -> Vec<Do> {
 fn open_work(mut s: State, row: u64) -> Vec<Do> {
     let .Some((e, staged)) = s.work_at(row) else { return [] }
     // After a failure, a second click tries again.
-    if s.work is .Some(w) && w.path == e.path && w.staged == staged && !s.diff_failed { return [] }
-    s.left = 0.0
-    if s.diff_failed { s.failure = .None; s.fit() }
+    if s.work is .Some(w) && w.path == e.path && w.staged == staged && s.diff.failed is .None { return [] }
+    s.diff.left = 0.0
+    if s.diff.failed is .Some(_) { s.failure = .None; s.fit() }
     drop_diff(mut s)
     s.work = .Some(WorkPick { path: e.path.clone(), staged })
     compare_again(mut s)
@@ -178,14 +180,14 @@ priv fn listed(paths: [str]) -> str {
 /// Whether the diff on screen has hunks that can be staged or unstaged one by one.
 pub fn State.has_hunk_buttons(s: State) -> bool {
     if s.pick != .WorkingTree || s.hunks_sent { return false }
-    if s.painted is .Some(p) && p.diff.whole_only { return false }
+    if s.diff.painted is .Some(p) && p.diff.whole_only { return false }
     s.open_entry() is .Some(e) && e.readable && !e.conflict
 }
 
 fn move_hunk(mut s: State, hunk: u64, of: u64) -> Vec<Do> {
-    if of != s.painted_seq || !s.has_hunk_buttons() { return [] }
+    if of != s.diff.painted_seq || !s.has_hunk_buttons() { return [] }
     let .Some(w) = s.work else { return [] }
-    let .Some(p) = s.painted else { return [] }
+    let .Some(p) = s.diff.painted else { return [] }
     let d = p.diff.clone()
     let c: Change = if w.staged { .UnstageHunks { d, chosen: [hunk] } } else { .StageHunks { d, chosen: [hunk] } }
     if s.open_entry() is .Some(e) && is_last_copy(e) {

@@ -47,7 +47,7 @@ priv fn with_hunks(n: u64) -> State {
     let old = ""
     let new = ""
     for i in 0..n * 20 { old.push("$i\n"); new.push(if i % 20 == 10 { "new\n" } else { "$i\n" }) }
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", old, new) })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a", old, new) })
     s
 }
 
@@ -297,7 +297,7 @@ test "a failure shows command and output with Copy" {
 
 test "Stale refreshes and says: The file changed. Check it and try again." {
     let s = with_hunks(1)
-    let _ = update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq })
+    let _ = update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq })
     let work = apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault: .Stale })
     assert work.len() == 1 && work[0] is .Read(.Status { .. })
     assert says(scene(s), "The file changed. Check it and try again.")
@@ -307,26 +307,26 @@ test "a hunk is staged once, however often it is clicked" {
     let s = with_hunks(2)
     let w = scene(s)
     assert seen(w).any({ t => t.text == "Stage hunk" })
-    let work = update(mut s, .MoveHunk { hunk: 1, of: s.painted_seq })
+    let work = update(mut s, .MoveHunk { hunk: 1, of: s.diff.painted_seq })
     assert the_change(work) is .Some(.StageHunks { d, chosen }) && d.new.path == "a" && chosen == [1]
     // The lines on screen are from before that.
-    assert update(mut s, .MoveHunk { hunk: 1, of: s.painted_seq }).len() == 0
+    assert update(mut s, .MoveHunk { hunk: 1, of: s.diff.painted_seq }).len() == 0
     let _ = apply(mut s, .Changed { seq: s.change_seq })
     let _ = answer_status(mut s, ["a"])
-    let old = s.painted_seq
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "2\n") })
+    let old = s.diff.painted_seq
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a", "1\n", "2\n") })
     // A click meant for what was there a moment ago.
     assert update(mut s, .MoveHunk { hunk: 0, of: old }).len() == 0
-    assert update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 1
+    assert update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq }).len() == 1
     // After a failure it can be tried again.
     let _ = apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault: .Io { message: "no" } })
-    assert update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 1
+    assert update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq }).len() == 1
 }
 
 test "the hunks of a staged file are unstaged" {
     let s = working([file_entry("a", .Modified, .Same)])
     let _ = update(mut s, .Row { part: .Files, row: 1 })
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "2\n") })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a", "1\n", "2\n") })
     let w = scene(s)
     assert says(w, "Unstage hunk")
     // Side by side as well.
@@ -359,11 +359,11 @@ test "whole_only diffs have no hunk buttons" {
     let _ = update(mut s, .Row { part: .Files, row: 2 })
     let d = bloodline.core.build(.Untracked, some_side("a", "", ""), some_side("a", "2", "1\n2\n"), false)
     assert d.whole_only
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: paint(move d) })
-    assert says(scene(s), "2") && !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: paint(move d) })
+    assert says(scene(s), "2") && !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq }).len() == 0
     // Neither has the file of a commit.
     let s = with_text("1\n", "2\n")
-    assert !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0
+    assert !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq }).len() == 0
 }
 
 test "unreadable names have no action buttons" {
@@ -376,8 +376,8 @@ test "unreadable names have no action buttons" {
     let w = scene(s)
     assert !says(w, "Stage all") && !says(w, "Unstage all")
     let _ = update(mut s, .Row { part: .Files, row: 1 })
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("caf", "1\n", "2\n") })
-    assert !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("caf", "1\n", "2\n") })
+    assert !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq }).len() == 0
 }
 
 /// Where the text of the message begins, for the mouse.
@@ -456,12 +456,12 @@ test "what is staged of a file that is gone from the folder never goes without a
         for row in [1u64, 3] {
             let s = working(entries.clone())
             let _ = update(mut s, .Row { part: .Files, row })
-            let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "2\n") })
-            assert update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0 && s.confirm is .Some(_)
+            let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a", "1\n", "2\n") })
+            assert update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq }).len() == 0 && s.confirm is .Some(_)
             // After a no, the button is still there. After a yes, it can't be clicked twice.
             let _ = update(mut s, .Cancel)
             assert s.has_hunk_buttons()
-            let _ = update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq })
+            let _ = update(mut s, .MoveHunk { hunk: 0, of: s.diff.painted_seq })
             assert the_change(update(mut s, .Confirm)) is .Some(_) && !s.has_hunk_buttons()
         }
     }

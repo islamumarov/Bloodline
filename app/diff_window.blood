@@ -1,0 +1,216 @@
+/// Diffs on screen. The main window has one, and a double click on a file opens another in a window
+/// of its own.
+namespace bloodline
+
+/// Which window something is about.
+@derive(Copy, Eq)
+pub enum Win { Main, Diff { id: u64 } }
+
+/// Where a file and its changes come from: a commit, or one of the lists of the working tree.
+@derive(Eq)
+pub enum DiffSource { Commit { id: str, change: bloodline.core.FileChange }, Work { path: str, staged: bool } }
+
+pub struct DiffWindow {
+    id: u64
+    source: DiffSource
+    pane: DiffPane = DiffPane {}
+    /// As in `State`.
+    focused: bool = true
+}
+
+/// A diff and how it is looked at.
+pub struct DiffPane {
+    /// What changed, once that is ready, and the number of the answer it came with.
+    painted: Option<Painted> = .None
+    painted_seq: u64 = 0
+    /// The number of the newest request, or 0 while nothing is waited for.
+    seq: u64 = 0
+    /// Why it couldn't be read, if so.
+    failed: Option<Notice> = .None
+    /// As in `Ask`.
+    force: bool = false
+    mode: DiffMode = .Unified
+    rows: RowList = RowList { height: LINE_HEIGHT }
+    /// How far the lines are scrolled sideways, in columns.
+    left: f32 = 0.0
+    width: f32 = 0.0
+    selection: Option<LineSelection> = .None
+    /// Comparing a working file again.
+    run: Refresh = Refresh {}
+}
+
+pub fn DiffPane.resize(mut p: DiffPane, w: f32, h: f32) {
+    p.width = std.num.max(w, 0.0)
+    p.rows.resize(std.num.max(h, 0.0))
+    p.hold_left()
+}
+
+/// Forgets the diff, and any still on its way. The selection stays until it is known whether the
+/// next one has the same lines.
+pub fn DiffPane.drop(mut p: DiffPane) {
+    p.seq = 0
+    p.painted = .None
+    p.failed = .None
+    p.force = false
+    p.run = Refresh {}
+    p.rows.restart(0)
+}
+
+/// Shows the answer to the newest request.
+pub fn DiffPane.show(mut p: DiffPane, move painted: Painted) {
+    if p.selection is .Some(sel) && !(painted.shows(sel.from) && painted.shows(sel.to)) { p.selection = .None }
+    // The same file, compared again, stays where it is.
+    if p.painted is .None { p.rows.restart(0) }
+    p.rows.count = painted.rows(p.mode)
+    p.painted = .Some(painted)
+    p.painted_seq = p.seq
+    p.failed = .None
+    p.resize(p.width, p.rows.view)
+}
+
+pub fn DiffPane.wheel(mut p: DiffPane, dx: f32, dy: f32) {
+    // A finger never moves exactly straight. Only the larger part counts.
+    if dx.abs() > dy.abs() { p.left += dx / COLUMN; p.hold_left() } else { p.rows.scroll_by(dy) }
+}
+
+pub fn DiffPane.select(mut p: DiffPane, row: u64, right: bool, extend: bool) {
+    let .Some(d) = p.painted else { return }
+    let .Some(to) = d.address(p.mode, row, right) else { p.selection = .None; return }
+    let from = if extend && p.selection is .Some(sel) { sel.from.clone() } else { to.clone() }
+    p.selection = .Some(LineSelection { from, to })
+}
+
+/// Shows the same lines the other way, with the first one on screen still first.
+pub fn DiffPane.switch_to(mut p: DiffPane, mode: DiffMode) {
+    if p.mode == mode { return }
+    p.mode = mode
+    if p.painted is .Some(d) { p.rows.replace(d.rows(mode), d.same_row(p.rows.shown().anchor, mode)) }
+    p.hold_left()
+}
+
+/// The selected lines, or nothing.
+pub fn DiffPane.copied(p: DiffPane) -> str {
+    if p.painted is .Some(d) && p.selection is .Some(sel) { copied_text(d.diff, sel) } else { "" }
+}
+
+/// Whether to compare the file now, with this number. If that is being done, another one follows.
+fn DiffPane.begin(mut p: DiffPane, seq: u64) -> bool {
+    // A file that is written to all the time would never be shown if each change started over.
+    if p.run.busy { p.run.again = true; return false }
+    p.run.busy = true
+    // The one on screen stays until the new one is there.
+    p.seq = seq
+    true
+}
+
+/// Whether the file changed while it was being compared.
+fn DiffPane.is_stale_after(mut p: DiffPane) -> bool {
+    let again = p.run.again
+    p.run = Refresh {}
+    again
+}
+
+/// Opens a window for a file, or the one it has already in front of the others. The toolkit can't
+/// raise a window, but one with another number is a new one, and those come up in front.
+fn open_diff(mut s: State, move source: DiffSource) -> Vec<Do> {
+    s.window_seq += 1
+    let id = s.window_seq
+    for at in 0..s.windows.len() {
+        if s.windows[at].source != source { continue }
+        s.windows[at].id = id
+        s.windows[at].focused = true
+        // After a failure, this tries again.
+        return if s.windows[at].pane.failed is .Some(_) { read_window(mut s, at) } else { [] }
+    }
+    s.windows.push(DiffWindow { id, source, pane: DiffPane { mode: s.diff.mode } })
+    read_window(mut s, s.windows.len() - 1)
+}
+
+fn close_diff(mut s: State, id: u64) -> Vec<Do> {
+    let .Some(at) = s.window_at(id) else { return [] }
+    let seq = s.windows[at].pane.seq
+    let _ = try s.windows.remove(at)
+    [.Read(.Forget { seq, win: .Diff { id } })]
+}
+
+fn State.window_at(s: State, id: u64) -> Option<u64> {
+    for at in 0..s.windows.len() { if s.windows[at].id == id { return .Some(at) } }
+    .None
+}
+
+/// The window that waits for the answer with this number.
+fn State.window_for(s: State, seq: u64) -> Option<u64> {
+    for at in 0..s.windows.len() { if s.windows[at].pane.seq == seq { return .Some(at) } }
+    .None
+}
+
+/// Reads the diff of a window from the start.
+priv fn read_window(mut s: State, at: u64, force: bool = false) -> Vec<Do> {
+    s.windows[at].pane.drop()
+    s.windows[at].pane.force = force
+    if s.windows[at].source is .Work { .. } { return compare_window(mut s, at) }
+    let .Some(place) = s.place else { return [] }
+    let seq = next_diff(mut s)
+    s.windows[at].pane.seq = seq
+    let w = s.windows[at]
+    if w.source is .Commit { change, .. } { [.Read(.Diff { seq, win: .Diff { id: w.id }, place: place.clone(), change: change.clone(), force })] } else { [] }
+}
+
+/// Compares the working file of a window again. When nothing of it is changed any more, the window
+/// stays, because it may be again.
+priv fn compare_window(mut s: State, at: u64) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    let .Work { path, staged } = s.windows[at].source.clone() else { return [] }
+    let .Some(entry) = s.entry_of(path, staged) else { s.windows[at].pane.drop(); return [] }
+    let seq = next_diff(mut s)
+    if !s.windows[at].pane.begin(seq) { return [] }
+    let w = s.windows[at]
+    [.Read(.WorkDiff { seq, win: .Diff { id: w.id }, place: place.clone(), entry, staged, force: w.pane.force })]
+}
+
+/// After a new status.
+fn compare_windows(mut s: State) -> Vec<Do> {
+    let work: Vec<Do> = []
+    for at in 0..s.windows.len() { work.append_move(compare_window(mut s, at)) }
+    work
+}
+
+/// The diff of a window has arrived, or won't.
+fn window_answered(mut s: State, at: u64, move got: Result<Painted, Notice>) -> Vec<Do> {
+    let again = s.windows[at].pane.is_stale_after()
+    match move got {
+        .Ok(painted) => s.windows[at].pane.show(move painted)
+        // Nobody would notice that a diff still on screen is an old one.
+        .Err(why) => { s.windows[at].pane.drop(); s.windows[at].pane.failed = .Some(why) }
+    }
+    if again { compare_window(mut s, at) } else { [] }
+}
+
+/// Something the user did in a window with a diff.
+fn in_window(mut s: State, id: u64, move m: Msg) -> Vec<Do> {
+    let .Some(at) = s.window_at(id) else { return [] }
+    match move m {
+        .DiffWheel { dx, dy } => s.windows[at].pane.wheel(dx, dy)
+        .Line { row, right, extend } => s.windows[at].pane.select(row, right, extend)
+        .Mode { mode } => s.windows[at].pane.switch_to(mode)
+        .LoadAnyway => return read_window(mut s, at, true)
+        .Run { act: .Copy } => { let text = s.windows[at].pane.copied(); copy(mut s, text) }
+        .Resized { w, h, focused } => {
+            s.windows[at].pane.resize(w - 2.0 * CARD_PAD, h - 2.0 * CARD_PAD - TITLE_HEIGHT)
+            let back = focused && !s.windows[at].focused
+            s.windows[at].focused = focused
+            if back { return come_back(mut s) }
+        }
+        _ => {}
+    }
+    []
+}
+
+/// What the bar at its top says.
+pub fn DiffWindow.title(w: DiffWindow) -> str {
+    let (path, place) = match w.source {
+        .Commit { id, change } => (change.path.clone(), short(id))
+        .Work { path, staged } => (path.clone(), if staged { "staged" } else { "changes" })
+    }
+    "${visible(last_part(path))} — $place"
+}

@@ -1,0 +1,33 @@
+/// A window with nothing but a diff. Staging and the rest stay in the main one.
+namespace bloodline
+
+pub fn draw_diff_window(s: State, id: u64, mut v: ui.View<Msg>) {
+    // It is drawn once more after it was closed.
+    let .Some(at) = s.window_at(id) else { return }
+    let w = s.windows[at]
+    let k = Look.new(mut v)
+    let win = Win.Diff { id }
+    let p = w.pane
+    let name = match w.source {
+        .Commit { change, .. } => file_text(change)
+        .Work { path, staged } => if s.entry_of(path, staged) is .Some(e) { entry_text(e, staged) } else { path.clone() }
+    }
+    let modes = if p.painted is .Some(d) { new_mode(d.diff) } else { "" }
+    let room = p.width - 24.0 - 2.0 * MODE_BUTTON - (if modes.is_empty() { 0.0 } else { MODES })
+    v.col("window", ui.Box { h: .Fill, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: v.style(ui.Style { bg: .Some(k.theme.surface) }) }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+            k.name(mut v, "file", name, room, k.plain)
+            if !modes.is_empty() { v.text_box("modes", modes, .Fixed { pt: MODES }, .Hug, k.quiet) }
+            if p.painted is .Some(d) && d.unified.len() > 0 { mode_buttons(p, win, k, mut v) }
+        }
+        if p.painted is .Some(d) { draw_changes(p, d, win, "", k, mut v) } else { note(k, mut v, what_is_wrong(s, w)) }
+    }
+    wheel(win, mut v)
+}
+
+/// Why there is no diff.
+priv fn what_is_wrong(s: State, w: DiffWindow) -> str {
+    if w.pane.failed is .Some(n) { return "Couldn't read the file. Open it again to retry\n\n${n.text()}" }
+    if w.source is .Work { path, staged } && s.entry_of(path, staged) is .None { return if staged { "Nothing of this file is staged any more" } else { "This file has no more changes" } }
+    "Reading the file"
+}

@@ -174,6 +174,47 @@ test "diffs don't wait for branches either" {
     q.release()
 }
 
+/// The same for the window `id`.
+priv fn window_diff(seq: u64, id: u64) -> Ask { .Diff { seq, win: .Diff { id }, place: some_place("/r"), change: some_file("w$id.rs"), force: false } }
+
+test "a window's diff doesn't cancel the main window's, or the other way round" { provide { Pipe } {
+    let script = bloodline.repo.Script { old_text: "a\n", new_text: "b\n" }
+    let got = read(move script, [diff_of(1, false), window_diff(2, 1), window_diff(3, 2), window_diff(4, 1)])
+    // Of the two for window 1, only the newer one counts.
+    let seqs: Vec<u64> = []
+    for a in got { if a is .Diff { seq, .. } { seqs.push(seq) } }
+    assert seqs == [1, 3, 4]
+    let q = Queues.new()
+    let _ = hand_out([.Read(diff_of(5, false)), .Read(window_diff(6, 1))], q)
+    // Each has a lane of its own, so a click never waits for a window.
+    assert q.files.try_recv() is .Ok(.Diff { seq: 5, .. }) && q.files.try_recv() is .Err(_)
+    assert q.windows.try_recv() is .Ok(.Diff { seq: 6, .. }) && still_wanted(q.wanted.diff, 5)
+    assert q.wanted.begin(6)
+    let _ = hand_out([.Read(diff_of(7, false)), .Read(files_of(8)), .Read(window_diff(9, 2))], q)
+    assert still_wanted(q.wanted.window, 6) && !still_wanted(q.wanted.diff, 5)
+    q.close()
+    q.release()
+} }
+
+test "closing a window ends the reading for it, and no other" { provide { Pipe } {
+    let q = Queues.new()
+    assert q.wanted.begin(6)
+    let _ = hand_out([.Read(.Forget { seq: 5, win: .Diff { id: 1 } })], q)
+    assert still_wanted(q.wanted.window, 6)
+    let _ = hand_out([.Read(.Forget { seq: 6, win: .Diff { id: 2 } })], q)
+    assert !still_wanted(q.wanted.window, 6)
+    q.wanted.end(6)
+    assert q.wanted.begin(7)
+    q.wanted.end(7)
+    // Nothing is started any more once the app quits.
+    q.close()
+    assert !q.wanted.begin(8)
+    q.release()
+    // One that still waits isn't read at all.
+    let got = read(bloodline.repo.Script { new_text: "b\n" }, [window_diff(1, 1), window_diff(2, 2), .Forget { seq: 1, win: .Diff { id: 1 } }])
+    assert got.len() == 1 && got[0] is .Diff { seq: 2, .. }
+} }
+
 priv fn still_wanted(latest: std.sync.Atomic<u64>, seq: u64) -> bool { !bloodline.repo.Halt { latest, mine: seq }.stopped() }
 
 test "a click ends the reading that nobody waits for any more" {

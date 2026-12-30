@@ -9,11 +9,13 @@ pub enum Ask {
     /// `parent` is what the commit is compared with, or none for the first one. The files that a
     /// stash took in as new are in a commit of their own, `untracked`.
     Files { seq: u64, place: bloodline.repo.Place, id: str, parent: Option<str>, untracked: Option<str> }
-    /// `force` shows the file even when it is large.
-    Diff { seq: u64, place: bloodline.repo.Place, change: bloodline.core.FileChange, force: bool }
+    /// For the diff in `win`. `force` shows the file even when it is large.
+    Diff { seq: u64, win: Win = .Main, place: bloodline.repo.Place, change: bloodline.core.FileChange, force: bool }
     Status { seq: u64, place: bloodline.repo.Place }
     /// The same as `Diff`, for a file that isn't committed yet.
-    WorkDiff { seq: u64, place: bloodline.repo.Place, entry: bloodline.core.Entry, staged: bool, force: bool }
+    WorkDiff { seq: u64, win: Win = .Main, place: bloodline.repo.Place, entry: bloodline.core.Entry, staged: bool, force: bool }
+    /// The window `win` is closed. Its diff, asked for with `seq`, isn't needed any more.
+    Forget { seq: u64, win: Win }
     Watch { seq: u64, place: bloodline.repo.Place }
     Change { seq: u64, place: bloodline.repo.Place, change: Change }
     /// Opens a file in the user's editor.
@@ -74,7 +76,7 @@ pub fn Ask.kind(a: Ask) -> Kind {
         .Refs { .. } => .Refs
         .Files { .. } => .Files
         // Both end up in the same place on screen.
-        .Diff { .. } | .WorkDiff { .. } => .Diff
+        .Diff { .. } | .WorkDiff { .. } | .Forget { .. } => .Diff
         .Status { .. } => .Status
         .Watch { .. } => .Watch
         .Change { .. } => .Change
@@ -157,20 +159,34 @@ priv fn make(place: bloodline.repo.Place, change: Change) needs { bloodline.repo
     }
 }
 
-/// Does the short reads until `asks` is closed. The status, files and diffs stop early, without an answer, once
-/// `wanted` holds another number: somebody clicked on, and the next one shouldn't have to wait.
+/// Does the short reads until `asks` is closed. The status, files and diffs stop early, without an
+/// answer, once `wanted` holds another number: somebody clicked on, and the next one shouldn't have
+/// to wait.
 pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe, std.sys.Process } {
+    let waiting: Vec<Ask> = []
     loop {
-        let waiting: Vec<Ask> = []
-        waiting.push(asks.recv() catch { _ => break })
+        if waiting.len() == 0 { waiting.push(asks.recv() catch { _ => break }) }
         while asks.try_recv() is .Ok(more) { waiting.push(move more) }
+        let next = waiting.remove(0) catch { _ => break }
         // Clicking through commits asks for files faster than Git reads them. Only the last counts.
-        for i in 0..waiting.len() {
-            let replaced = false
-            for j in i + 1..waiting.len() { if waiting[j].kind() == waiting[i].kind() && waiting[i].kind() != .Edit { replaced = true } }
-            if !replaced { answer(waiting[i], out, wake, wanted) }
-        }
+        if !waiting.any({ later => later.replaces(next) }) { answer(next, out, wake, wanted) }
     }
+}
+
+/// Whether nobody needs `other` once this is asked for.
+priv fn Ask.replaces(a: Ask, other: Ask) -> bool { a.kind() == other.kind() && a.kind() != .Edit && a.win() == other.win() }
+
+/// The window it is for.
+priv fn Ask.win(a: Ask) -> Win { match a { .Diff { win, .. } | .WorkDiff { win, .. } | .Forget { win, .. } => win, _ => .Main } }
+
+/// Compares two versions of a file and sends the result, unless nobody needs it any more.
+priv fn answer_diff(seq: u64, win: Win, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted, read: (bloodline.repo.Halt) -> Result<bloodline.core.FileDiff, bloodline.repo.Fault>) needs { Pipe } {
+    if win != .Main && !wanted.begin(seq) { return }
+    match read(bloodline.repo.Halt { latest: if win == .Main { wanted.diff } else { wanted.window }, mine: seq }) {
+        .Ok(d) => post(out, wake, .Diff { seq, painted: paint(move d) })
+        .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Diff, fault }) }
+    }
+    if win != .Main { wanted.end(seq) }
 }
 
 priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe, std.sys.Process } {
@@ -190,20 +206,8 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
                 .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Files, fault }) }
             }
         }
-        .Diff { seq, place, change, force } => {
-            let halt = bloodline.repo.Halt { latest: wanted.diff, mine: seq }
-            match try bloodline.repo.Repo.commit_diff(place, change, force, halt) {
-                .Ok(d) => post(out, wake, .Diff { seq, painted: paint(move d) })
-                .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Diff, fault }) }
-            }
-        }
-        .WorkDiff { seq, place, entry, staged, force } => {
-            let halt = bloodline.repo.Halt { latest: wanted.diff, mine: seq }
-            match try bloodline.repo.Repo.work_diff(place, entry, staged, force, halt) {
-                .Ok(d) => post(out, wake, .Diff { seq, painted: paint(move d) })
-                .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Diff, fault }) }
-            }
-        }
+        .Diff { seq, win, place, change, force } => answer_diff(seq, win, out, wake, wanted, { halt => try bloodline.repo.Repo.commit_diff(place, change, force, halt) })
+        .WorkDiff { seq, win, place, entry, staged, force } => answer_diff(seq, win, out, wake, wanted, { halt => try bloodline.repo.Repo.work_diff(place, entry, staged, force, halt) })
         .Status { seq, place } => {
             let halt = bloodline.repo.Halt { latest: wanted.status, mine: seq }
             match try bloodline.repo.Repo.status(place, halt) {
@@ -214,6 +218,8 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
         .Edit { path } => if (try open_in_editor("", path)) is .Err(fault) { post(out, wake, .Failed { seq: 0, kind: .Edit, fault: move fault }) }
         // Other lanes' work.
         .History { .. } | .Watch { .. } | .Change { .. } => {}
+        // It has replaced what was waiting, and that is all.
+        .Forget { .. } => {}
     }
 }
 
@@ -233,6 +239,8 @@ priv fn read_refs(seq: u64, place: bloodline.repo.Place) -> Answer needs { blood
 pub struct Wanted {
     files: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     diff: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    /// The diff that is being read for a window right now.
+    window: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     status: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     watch: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 }
@@ -244,17 +252,27 @@ pub fn Wanted.note(w: Wanted, ask: Ask) {
     match ask {
         // Another commit was picked, so the file on screen goes too.
         .Files { seq, .. } => { w.files.store(seq, .Release); w.diff.store(0, .Release) }
-        .Diff { seq, .. } | .WorkDiff { seq, .. } => w.diff.store(seq, .Release)
+        // Those for other windows are all wanted, until one of them is closed.
+        .Diff { seq, win, .. } | .WorkDiff { seq, win, .. } => if win == .Main { w.diff.store(seq, .Release) }
+        .Forget { seq, .. } => w.end(seq)
         .Status { seq, .. } => w.status.store(seq, .Release)
         .Watch { seq, .. } => w.watch.store(seq, .Release)
         _ => {}
     }
 }
 
+/// A diff for a window is being read from now on. False if none should be any more.
+pub fn Wanted.begin(w: Wanted, seq: u64) -> bool { let (_, done) = w.window.compare_exchange(0, seq, .AcqRel, .Acquire); done }
+
+/// It has been read, or isn't needed any more.
+pub fn Wanted.end(w: Wanted, seq: u64) { let _ = w.window.compare_exchange(seq, 0, .AcqRel, .Acquire) }
+
 /// Where work waits, one queue for each lane.
 pub struct Queues {
     reads: std.sync.Channel<Ask>
     files: std.sync.Channel<Ask>
+    /// The diffs for windows of their own.
+    windows: std.sync.Channel<Ask>
     histories: std.sync.Channel<Ask>
     statuses: std.sync.Channel<Ask>
     watches: std.sync.Channel<Ask>
@@ -269,7 +287,7 @@ pub struct Queues {
 }
 
 pub fn Queues.new() -> Queues {
-    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
+    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), windows: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
 }
 
 /// Lets each lane end once its queue is empty.
@@ -278,10 +296,12 @@ pub fn Queues.close(q: Queues) {
     q.latest.store(std.u64.MAX, .Release)
     q.wanted.files.store(std.u64.MAX, .Release)
     q.wanted.diff.store(std.u64.MAX, .Release)
+    q.wanted.window.store(std.u64.MAX, .Release)
     q.wanted.status.store(std.u64.MAX, .Release)
     q.wanted.watch.store(std.u64.MAX, .Release)
     q.reads.close()
     q.files.close()
+    q.windows.close()
     q.histories.close()
     q.statuses.close()
     q.watches.close()
@@ -290,9 +310,10 @@ pub fn Queues.close(q: Queues) {
 }
 
 pub fn Queues.release(move q: Queues) {
-    let Queues { reads, files, histories, statuses, watches, changes, env_ready, .. } = move q
+    let Queues { reads, files, windows, histories, statuses, watches, changes, env_ready, .. } = move q
     std.sync.Channel.release(move reads)
     std.sync.Channel.release(move files)
+    std.sync.Channel.release(move windows)
     std.sync.Channel.release(move histories)
     std.sync.Channel.release(move statuses)
     std.sync.Channel.release(move watches)
@@ -308,7 +329,7 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
             // Counting how far branches are ahead can take seconds. Nothing else waits for that.
             .Read(ask) => {
                 q.wanted.note(ask)
-                let _ = match ask.kind() { .Files | .Diff | .Edit => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) }
+                let _ = if ask.win() != .Main { q.windows.send(move ask) } else { match ask.kind() { .Files | .Diff | .Edit => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) } }
             }
             .Write(ask) => { let _ = q.changes.send(move ask) }
             .Watch(ask) => { q.wanted.note(ask); let _ = q.watches.send(move ask) }

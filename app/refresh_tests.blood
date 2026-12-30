@@ -180,22 +180,23 @@ test "an open working file is compared again after each status" {
     s.work = .Some(WorkPick { path: "b", staged: false })
     let _ = touch(mut s, true, false)
     let work = answer_status(mut s, ["a", "b"])
-    assert work.len() == 1 && work[0] is .Read(.WorkDiff { seq, entry, staged: false, force: false, .. }) && entry.path == "b" && seq == s.diff_seq
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { seq, entry, staged: false, force: false, .. }) && entry.path == "b" && seq == s.diff.seq
     let painted = paint(bloodline.core.build(.Modified, some_side("b", "1", "1\n2\n"), some_side("b", "2", "1\n3\n"), false))
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted })
     let _ = touch(mut s, true, false)
     let _ = answer_status(mut s, ["b"])
     // The old one stays on screen until the new one is there.
-    assert s.painted is .Some(_)
+    assert s.diff.painted is .Some(_)
     // Its last change was undone, so there is nothing left to compare.
     let _ = touch(mut s, true, false)
     assert answer_status(mut s, ["a"]).len() == 0
-    assert s.work is .None && s.painted is .None
+    assert s.work is .None && s.diff.painted is .None
 }
 
 test "a staged file stays open only while something of it is staged" {
     let s = filled()
-    s.work = .Some(WorkPick { path: "a", staged: true, force: true })
+    s.work = .Some(WorkPick { path: "a", staged: true })
+    s.diff.force = true
     let _ = touch(mut s, true, false)
     let seq = s.status_seq
     let both = some_entry("a")
@@ -215,21 +216,21 @@ test "a compared file that changes keeps its place on screen" {
     let first = paint(bloodline.core.build(.Added, some_side("a", "1", ""), some_side("a", "2", old), false))
     let _ = touch(mut s, true, false)
     let _ = answer_status(mut s, ["a"])
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: first })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: first })
     let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 200.0 * LINE_HEIGHT })
-    let at = s.diff_rows.shown().anchor
+    let at = s.diff.rows.shown().anchor
     assert at == 200
     let _ = touch(mut s, true, false)
     let _ = answer_status(mut s, ["a"])
     let again = paint(bloodline.core.build(.Added, some_side("a", "1", ""), some_side("a", "3", "$old!\n"), false))
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: again })
-    assert s.diff_rows.shown().anchor == at && s.diff_rows.count == 502
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: again })
+    assert s.diff.rows.shown().anchor == at && s.diff.rows.count == 502
     // Much shorter now: it ends at the last line and not in the void.
     let _ = touch(mut s, true, false)
     let _ = answer_status(mut s, ["a"])
     let short = paint(bloodline.core.build(.Added, some_side("a", "1", ""), some_side("a", "4", "1\n"), false))
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: short })
-    assert s.diff_rows.shown().anchor == 0
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: short })
+    assert s.diff.rows.shown().anchor == 0
 }
 
 test "folder gone returns to Screen.Start with one message, and doesn't retry" {
@@ -336,22 +337,22 @@ test "a file that keeps changing is still compared, one run at a time" {
     s.work = .Some(WorkPick { path: "a", staged: false })
     let _ = touch(mut s, true, false)
     assert answer_status(mut s, ["a"]).len() == 1
-    let seq = s.diff_seq
+    let seq = s.diff.seq
     // Three more changes while the first comparison runs. Starting over each time would never end.
     for _ in 0..3 {
         let _ = touch(mut s, true, false)
-        assert answer_status(mut s, ["a"]).len() == 0 && s.diff_seq == seq
+        assert answer_status(mut s, ["a"]).len() == 0 && s.diff.seq == seq
     }
     let work = apply(mut s, .Diff { seq, painted: painted("a", "1\n", "2\n") })
-    assert s.painted is .Some(_)
+    assert s.diff.painted is .Some(_)
     assert work.len() == 1 && work[0] is .Read(.WorkDiff { seq: newer, .. }) && newer > seq
     // Nothing happened during the second one, so there is no third. A failure ends a run as well.
-    assert apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "3\n") }).len() == 0
+    assert apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a", "1\n", "3\n") }).len() == 0
     let _ = touch(mut s, true, false)
     assert answer_status(mut s, ["a"]).len() == 1
     let _ = touch(mut s, true, false)
     let _ = answer_status(mut s, ["a"])
-    let work = apply(mut s, .Failed { seq: s.diff_seq, kind: .Diff, fault: .Stale })
+    let work = apply(mut s, .Failed { seq: s.diff.seq, kind: .Diff, fault: .Stale })
     assert work.len() == 1 && work[0] is .Read(.WorkDiff { .. })
     // Picking a commit ends this one without an answer. The next has to start by itself again.
     let _ = update(mut s, .Row { part: .History, row: 1 })

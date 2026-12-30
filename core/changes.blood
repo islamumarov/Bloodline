@@ -5,6 +5,7 @@ namespace bloodline.core
 pub enum Change { Same, Added, Modified, Deleted, Renamed, Copied, TypeChanged, Unmerged, Untracked }
 
 /// One file, before and after. An id of zeros means the file isn't there on that side.
+@derive(Eq)
 pub struct FileChange {
     path: str
     old_path: Option<str> = .None

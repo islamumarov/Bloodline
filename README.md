@@ -26,6 +26,7 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Search.** Filter by message, author or the start of a commit id as you type.
 - **Commit details.** The changed files, renames included, and the full message.
 - **Diffs.** One column or side by side, with coloured code and changed words marked. Click and Shift-click select lines, Cmd-C copies them.
+- **Diffs side by side.** Double-click a file to open its diff in a window of its own, as many as you like. The window of a file you are working on follows your edits.
 - **Live refresh.** Commits and branches made in a terminal or an editor show up by themselves.
 - **Resizable layout.** Drag the gaps between the panels.
 

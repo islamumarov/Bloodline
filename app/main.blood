@@ -1,8 +1,5 @@
 namespace bloodline
 
-@derive(Copy, Eq)
-priv enum Win { Main }
-
 priv const SCROLL_STEP: f32 = 60.0
 /// How long one turn may take answers in. A frame lasts about 8 ms.
 priv const TURN_NS: u64 = 4_000_000
@@ -57,6 +54,7 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
     scope {
         let reader = fork { read_lane(q.reads, out, wake.write, q.wanted) }
         let lister = fork { read_lane(q.files, out, wake.write, q.wanted) }
+        let shower = fork { read_lane(q.windows, out, wake.write, q.wanted) }
         let historian = fork { history_lane(q.histories, out, wake.write, q.latest) }
         let checker = fork { read_lane(q.statuses, out, wake.write, q.wanted) }
         let watcher = fork { watch_lane(q.watches, out, wake.write, q.wanted.watch, { place, halt, report => try bloodline.repo.watch_place(place, halt, report) }) }
@@ -68,13 +66,11 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
         s.now = seconds()
         while r.next(mut s,
             { s, mut sh =>
-                sh.window(.Main, "Bloodline", 1200.0, 800.0)
-                sh.on_change({ info => .Resized { w: info.w, h: info.h, focused: info.focused } })
-                sh.on_close(.Quit)
+                declare(s, mut sh)
                 sh.fd(wake.read, .Wake)
                 if testing { sh.frame() }
             },
-            { _, s, mut v => draw(s, mut v) },
+            { win, s, mut v => draw_in(win, s, mut v) },
             { mut s, move m, mut cmds =>
                 let quit = if m is .Wake { take_answers(mut s, wake, out, q, TURN_NS) } else { hand_out(update(mut s, move m), q) }
                 if quit { cmds.quit() }
@@ -116,6 +112,7 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
         r.close()
         let _ = std.tasks.Task.join(move reader)
         let _ = std.tasks.Task.join(move lister)
+        let _ = std.tasks.Task.join(move shower)
         let _ = std.tasks.Task.join(move historian)
         let _ = std.tasks.Task.join(move checker)
         let _ = std.tasks.Task.join(move watcher)
@@ -130,6 +127,22 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
     }
     0
 }
+
+/// The windows there should be now. The toolkit opens and closes them to match.
+fn declare(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window(.Main, "Bloodline", 1200.0, 800.0)
+    sh.on_change({ info => .Resized { w: info.w, h: info.h, focused: info.focused } })
+    // It would stay open, along with the app, as long as another one is.
+    sh.on_close(.Quit)
+    for w in s.windows {
+        let id = w.id
+        sh.window(.Diff { id }, w.title(), 900.0, 700.0)
+        sh.on_change({ info => .InWindow { id, msg: Box.new(Msg.Resized { w: info.w, h: info.h, focused: info.focused }) } })
+        sh.on_close(.CloseDiff { id })
+    }
+}
+
+fn draw_in(win: Win, s: State, mut v: ui.View<Msg>) { match win { .Main => draw(s, mut v), .Diff { id } => draw_diff_window(s, id, mut v) } }
 
 /// A form that has just opened gets the keyboard.
 fn give_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {

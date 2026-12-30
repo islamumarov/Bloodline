@@ -6,7 +6,7 @@ priv fn with_diff(move p: Painted) -> State {
     let s = filled()
     let _ = update(mut s, .Row { part: .History, row: 0 })
     let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("a.rs"), some_file("b.rs")] })
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: move p })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: move p })
     s
 }
 
@@ -46,10 +46,10 @@ test "the first file of a commit is shown by itself, others with a click" {
     let s = filled()
     let _ = update(mut s, .Row { part: .History, row: 0 })
     let first = apply(mut s, .Files { seq: s.files_seq, files: [some_file("a"), some_file("b")] })
-    assert first.len() == 1 && first[0] is .Read(.Diff { seq, change, force: false, .. }) && change.path == "a" && seq == s.diff_seq && s.file == .Some(0)
-    let old = s.diff_seq
+    assert first.len() == 1 && first[0] is .Read(.Diff { seq, change, force: false, .. }) && change.path == "a" && seq == s.diff.seq && s.file == .Some(0)
+    let old = s.diff.seq
     let second = update(mut s, .Row { part: .Files, row: 1 })
-    assert second[0] is .Read(.Diff { change, .. }) && change.path == "b" && s.diff_seq > old && s.file == .Some(1)
+    assert second[0] is .Read(.Diff { change, .. }) && change.path == "b" && s.diff.seq > old && s.file == .Some(1)
     // It is being read already.
     assert update(mut s, .Row { part: .Files, row: 1 }).len() == 0
     assert update(mut s, .Row { part: .Files, row: 9 }).len() == 0
@@ -60,28 +60,29 @@ test "the first file of a commit is shown by itself, others with a click" {
 
 test "a diff for an earlier pick is ignored" {
     let s = with_text("a\n", "b\n")
-    let before = s.diff_seq
+    let before = s.diff.seq
     let _ = update(mut s, .Row { part: .Files, row: 1 })
-    assert s.painted is .None
+    assert s.diff.painted is .None
     let _ = apply(mut s, .Diff { seq: before, painted: painted("a.rs", "a\n", "b\n") })
-    assert s.painted is .None
+    assert s.diff.painted is .None
     let _ = apply(mut s, .Failed { seq: before, kind: .Diff, fault: .Io { message: "old trouble" } })
-    assert s.failure is .None && !s.diff_failed
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("b.rs", "a\n", "b\n") })
-    assert s.painted is .Some(_)
+    assert s.failure is .None && s.diff.failed is .None
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("b.rs", "a\n", "b\n") })
+    assert s.diff.painted is .Some(_)
     let _ = update(mut s, .Row { part: .History, row: 1 })
-    assert s.painted is .None && s.file is .None
+    assert s.diff.painted is .None && s.file is .None
     let _ = apply(mut s, .Opened { place: some_place("/other") })
-    assert s.diff_seq > before + 1
+    let _ = apply(mut s, .Diff { seq: before + 1, painted: painted("b.rs", "a\n", "b\n") })
+    assert s.diff.painted is .None
 }
 
 test "a failed diff says so and can be asked for again" {
     let s = with_text("a\n", "b\n")
     let _ = update(mut s, .Row { part: .Files, row: 1 })
     assert says(scene(s), "Reading the file")
-    let _ = apply(mut s, .Failed { seq: s.diff_seq, kind: .Diff, fault: .Io { message: "trouble" } })
+    let _ = apply(mut s, .Failed { seq: s.diff.seq, kind: .Diff, fault: .Io { message: "trouble" } })
     assert says(scene(s), "trouble") && says(scene(s), "Couldn't read the file")
-    assert update(mut s, .Row { part: .Files, row: 1 }).len() == 1 && s.failure is .None && !s.diff_failed
+    assert update(mut s, .Row { part: .Files, row: 1 }).len() == 1 && s.failure is .None && s.diff.failed is .None
 }
 
 test "the diff shows signs, line numbers and the lines" {
@@ -165,16 +166,16 @@ test "what is left out is counted above each hunk" {
 test "a selection from another version is cleared" {
     let s = with_text("a\nb\n", "a\nc\n")
     let _ = update(mut s, .Line { row: 1, right: false, extend: false })
-    assert s.selection is .Some(_)
+    assert s.diff.selection is .Some(_)
     // The same versions again, as after "Load anyway" or a refresh.
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a.rs", "a\nb\n", "a\nc\n") })
-    assert s.selection is .Some(_)
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a.rs", "a\nb\n", "a\nd\n") })
-    assert s.selection is .None
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a.rs", "a\nb\n", "a\nc\n") })
+    assert s.diff.selection is .Some(_)
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a.rs", "a\nb\n", "a\nd\n") })
+    assert s.diff.selection is .None
     let _ = update(mut s, .Line { row: 1, right: false, extend: false })
     let _ = update(mut s, .Row { part: .Files, row: 1 })
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("b.rs", "a\nb\n", "a\nd\n") })
-    assert s.selection is .None
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("b.rs", "a\nb\n", "a\nd\n") })
+    assert s.diff.selection is .None
 }
 
 test "a selection that is no longer on screen is cleared, and copying nothing leaves the clipboard alone" {
@@ -183,14 +184,14 @@ test "a selection that is no longer on screen is cleared, and copying nothing le
     let s = with_text(old, middle)
     let _ = update(mut s, .Line { row: 1, right: false, extend: false })
     let _ = update(mut s, .Line { row: 3, right: false, extend: true })
-    assert s.selection is .Some(_)
+    assert s.diff.selection is .Some(_)
     // The next commit starts from the version selected in, but shows other lines of it.
     let next = bloodline.core.build(.Modified, some_side("a.rs", "new $middle", middle), some_side("a.rs", "later", middle.replace("line 90\n", "x\n")), false)
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: paint(move next) })
-    assert s.selection is .None
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: paint(move next) })
+    assert s.diff.selection is .None
     // Even with a selection that shows nowhere, an empty text never goes to the clipboard.
     let hidden = bloodline.core.LineAddr { path: "a.rs", content: "later", line: 10 }
-    s.selection = .Some(LineSelection { from: hidden.clone(), to: hidden })
+    s.diff.selection = .Some(LineSelection { from: hidden.clone(), to: hidden })
     let _ = update(mut s, .Run { act: .Copy })
     assert s.clip is .None
 }
@@ -200,10 +201,10 @@ test "a selection stays only while both its ends are there" {
         let s = with_text("a\nb\n", "a\nc\n")
         let _ = update(mut s, .Line { row: 2, right: false, extend: false })
         let _ = update(mut s, .Line { row: 3, right: false, extend: true })
-        assert s.selection is .Some(sel) && sel.from.content != sel.to.content
+        assert s.diff.selection is .Some(sel) && sel.from.content != sel.to.content
         let (old, new) = other
-        let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a.rs", old, new) })
-        assert s.selection is .None
+        let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("a.rs", old, new) })
+        assert s.diff.selection is .None
     }
 }
 
@@ -223,9 +224,9 @@ test "clicking selects a line, shift-clicking more of them, copying takes them" 
     assert s.clip == .Some("a\n")
     // Nothing to select there.
     let _ = update(mut s, .Line { row: 0, right: false, extend: false })
-    assert s.selection is .None
+    assert s.diff.selection is .None
     let _ = update(mut s, .Line { row: 3, right: false, extend: true })
-    assert s.selection is .Some(sel) && sel.from == sel.to
+    assert s.diff.selection is .Some(sel) && sel.from == sel.to
 }
 
 test "side by side, each half selects its own version" {
@@ -244,7 +245,7 @@ test "side by side, each half selects its own version" {
     assert s.clip == .Some("a\nb\nc\n")
     // The left half has no fourth line.
     click(mut w, mut s, diff_x(s, 0.25), diff_y(s, 4))
-    assert s.selection is .None
+    assert s.diff.selection is .None
 }
 
 test "side by side, only the half that is copied looks selected" {
@@ -265,11 +266,11 @@ test "a click selects the line under the pointer, and cmd-C copies it" {
     let w = scene(s)
     click(mut w, mut s, diff_x(s, 0.6), diff_y(s, 3))
     // Row 0 is the gap, so row 13 is the thirteenth line.
-    assert s.selection is .Some(sel) && sel.from.line == 13
+    assert s.diff.selection is .Some(sel) && sel.from.line == 13
     mouse(mut w, mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
     assert s.clip == .Some("line 13\n")
     shift_press(mut w, mut s, diff_x(s, 0.6), diff_y(s, 5))
-    assert s.selection is .Some(sel) && sel.from.line == 13 && sel.to.line == 15
+    assert s.diff.selection is .Some(sel) && sel.from.line == 13 && sel.to.line == 15
 }
 
 test "switching mode keeps the top line in view" {
@@ -281,11 +282,11 @@ test "switching mode keeps the top line in view" {
         let _ = update(mut s, .Mode { mode: .Unified })
         let _ = update(mut s, .DiffWheel { dx: 0.0, dy: -100_000.0 })
         let _ = update(mut s, .DiffWheel { dx: 0.0, dy: step.to_f32() * LINE_HEIGHT + 5.0 })
-        let unified = if s.painted is .Some(p) { p.unified.clone() } else { [] }
-        let split = if s.painted is .Some(p) { p.split.clone() } else { [] }
-        let top = unified[s.diff_rows.shown().anchor]
+        let unified = if s.diff.painted is .Some(p) { p.unified.clone() } else { [] }
+        let split = if s.diff.painted is .Some(p) { p.split.clone() } else { [] }
+        let top = unified[s.diff.rows.shown().anchor]
         let _ = update(mut s, .Mode { mode: .Split })
-        let at = s.diff_rows.shown()
+        let at = s.diff.rows.shown()
         assert at.count == split.len()
         let found = false
         for row in at.anchor..at.end {
@@ -298,7 +299,7 @@ test "switching mode keeps the top line in view" {
         }
         assert found
         let _ = update(mut s, .Mode { mode: .Unified })
-        assert s.diff_rows.count == unified.len()
+        assert s.diff.rows.count == unified.len()
     }
 }
 
@@ -311,9 +312,9 @@ test "the same row stays first when both modes have it" {
     let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 11.0 * LINE_HEIGHT + 5.0 })
     let _ = update(mut s, .Mode { mode: .Split })
     // Also half a row stays where it was.
-    assert s.diff_rows.shown().anchor == 10 && s.diff_rows.shown().top == -5.0
+    assert s.diff.rows.shown().anchor == 10 && s.diff.rows.shown().top == -5.0
     let _ = update(mut s, .Mode { mode: .Unified })
-    assert s.diff_rows.shown().anchor == 11
+    assert s.diff.rows.shown().anchor == 11
 }
 
 test "TooLarge shows Load anyway, which asks again with force" {
@@ -321,9 +322,9 @@ test "TooLarge shows Load anyway, which asks again with force" {
     let s = with_diff(paint(bloodline.core.build(.Modified, some_side("a.rs", "1", text), some_side("a.rs", "2", "x\n"), false)))
     let w = scene(s)
     assert says(w, "Load anyway") && says(w, "large")
-    let before = s.diff_seq
+    let before = s.diff.seq
     let work = update(mut s, .LoadAnyway)
-    assert work.len() == 1 && work[0] is .Read(.Diff { force: true, change, seq, .. }) && change.path == "a.rs" && seq > before && s.painted is .None
+    assert work.len() == 1 && work[0] is .Read(.Diff { force: true, change, seq, .. }) && change.path == "a.rs" && seq > before && s.diff.painted is .None
 }
 
 test "Binary shows both sizes" {
@@ -374,14 +375,14 @@ test "sideways, both halves move together and stop at the longest line" {
     for t in seen(end) { if t.text.contains("word59") { last += 1 } }
     assert last == 2 && !says(end, "word0 ")
     // A finger never moves exactly down. Only the larger part counts.
-    let at = s.left
+    let at = s.diff.left
     let _ = update(mut s, .DiffWheel { dx: -5.0, dy: 20.0 })
-    assert s.left == at
+    assert s.diff.left == at
     let _ = update(mut s, .DiffWheel { dx: -100_000.0, dy: 0.0 })
-    assert s.left == 0.0
+    assert s.diff.left == 0.0
     let _ = update(mut s, .DiffWheel { dx: 300.0, dy: 0.0 })
     let _ = update(mut s, .Row { part: .Files, row: 1 })
-    assert s.left == 0.0
+    assert s.diff.left == 0.0
 }
 
 test "a file opened while side by side can be scrolled to its end" {
@@ -389,12 +390,12 @@ test "a file opened while side by side can be scrolled to its end" {
     let _ = update(mut s, .Mode { mode: .Split })
     let _ = update(mut s, .Row { part: .Files, row: 1 })
     // Here the unified view has twice as many rows.
-    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("b.txt", lines(200), lines(200).replace("line ", "other")) })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("b.txt", lines(200), lines(200).replace("line ", "other")) })
     let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 100_000.0 })
-    assert s.diff_rows.count == 201 && says(scene(s), "other200")
+    assert s.diff.rows.count == 201 && says(scene(s), "other200")
     // The way of showing diffs is the user's choice, not the repository's.
     let _ = apply(mut s, .Opened { place: some_place("/other") })
-    assert s.mode == .Split
+    assert s.diff.mode == .Split
 }
 
 test "the sideways limit follows the mode and the window" {
@@ -403,12 +404,12 @@ test "the sideways limit follows the mode and the window" {
     let s = with_text("a $long\n", "A $long\n")
     let _ = update(mut s, .Mode { mode: .Split })
     let _ = update(mut s, .DiffWheel { dx: 100_000.0, dy: 0.0 })
-    let split = s.left
+    let split = s.diff.left
     let _ = update(mut s, .Mode { mode: .Unified })
-    let unified = s.left
+    let unified = s.diff.left
     assert split > unified && unified > 0.0
     let _ = update(mut s, .Resized { w: 3000.0, h: 800.0 })
-    assert s.left == 0.0
+    assert s.diff.left == 0.0
 }
 
 test "line numbers of either file fit" {
@@ -424,9 +425,9 @@ test "a click between two hunks clears the selection" {
     let s = with_text(lines(100), lines(100).replace("line 50\n", "changed\n"))
     let w = scene(s)
     click(mut w, mut s, diff_x(s, 0.5), diff_y(s, 2))
-    assert s.selection is .Some(_)
+    assert s.diff.selection is .Some(_)
     click(mut w, mut s, diff_x(s, 0.5), diff_y(s, 0))
-    assert s.selection is .None
+    assert s.diff.selection is .None
 }
 
 test "a new file mode is shown beside changed text" {
@@ -443,7 +444,7 @@ test "the wheel over the diff scrolls the diff" {
     let s = with_text(lines(200), lines(200).replace("line ", "row "))
     let w = scene(s)
     mouse(mut w, mut s, .Wheel { x: diff_x(s, 0.5), y: diff_y(s, 2), dy: 5.0 * LINE_HEIGHT })
-    assert s.diff_rows.shown().anchor == 5 && s.rows.shown().anchor == 0 && s.file_rows.shown().anchor == 0
+    assert s.diff.rows.shown().anchor == 5 && s.rows.shown().anchor == 0 && s.file_rows.shown().anchor == 0
 }
 
 test "the message stands below the files" {

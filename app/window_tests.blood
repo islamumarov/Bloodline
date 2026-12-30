@@ -284,7 +284,7 @@ test "draws at 900×600 and 1600×1000" {
         let l = s.layout()
         assert HEADER_HEIGHT + l.history + GAP + l.details + GAP == size.h
         assert s.rows.view == l.history - 2.0 * CARD_PAD - ROW_HEIGHT && s.side_rows.view == l.body - 2.0 * CARD_PAD
-        assert s.file_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT + GAP + l.message == l.details && s.diff_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT == l.details
+        assert s.file_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT + GAP + l.message == l.details && s.diff.rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT == l.details
     }
 }
 

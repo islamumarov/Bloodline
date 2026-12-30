@@ -6,7 +6,7 @@ namespace bloodline
 pub enum Act {
     OpenRepo, Refresh, Search, WorkingTree, ToggleDiffMode, Copy, StageToggle, Discard, Commit,
     NewBranch, Switch, Merge, DeleteBranch, StashSave, StashApply, StashPop, StashDrop, Continue, Abort,
-    EditFile, MarkResolved, Fetch, Pull, Push, Cancel, Settings, Shortcuts
+    EditFile, OpenDiff, MarkResolved, Fetch, Pull, Push, Cancel, Settings, Shortcuts
 }
 
 /// What a menu was opened on.
@@ -16,7 +16,7 @@ pub enum Menu { Commit, Branch, File, Stash }
 pub struct Action { act: Act, label: str, menu: Option<Menu> = .None, button: bool = false, key: Option<(ui.KeyIn, ui.Mods)> = .None }
 
 /// In the order the menus show them.
-pub const ACTIONS: [Action; 27] = [
+pub const ACTIONS: [Action; 28] = [
     Action { act: .OpenRepo, label: "Open repository" },
     Action { act: .Refresh, label: "Refresh" },
     Action { act: .Search, label: "Search" },
@@ -30,6 +30,7 @@ pub const ACTIONS: [Action; 27] = [
     Action { act: .StageToggle, label: "Stage or unstage", menu: .Some(.File), button: true },
     Action { act: .MarkResolved, label: "Mark resolved", menu: .Some(.File), button: true },
     Action { act: .EditFile, label: "Edit", menu: .Some(.File), button: true },
+    Action { act: .OpenDiff, label: "Open diff in new window", menu: .Some(.File) },
     Action { act: .Discard, label: "Discard changes", menu: .Some(.File), button: true },
     Action { act: .Commit, label: "Commit", button: true },
     Action { act: .StashSave, label: "Stash", button: true },
@@ -92,8 +93,9 @@ fn why_not(s: State, act: Act) -> str {
     if s.place is .None { return "No repository is open." }
     match act {
         .Refresh | .WorkingTree | .ToggleDiffMode => ""
-        .Copy => if (s.menu is .Some(m) && m.menu == .Commit) || s.selection is .Some(_) { "" } else { "Nothing is selected." }
+        .Copy => if (s.menu is .Some(m) && m.menu == .Commit) || s.diff.selection is .Some(_) { "" } else { "Nothing is selected." }
         .StageToggle | .Discard | .EditFile | .MarkResolved => why_not_file(s, act)
+        .OpenDiff => if s.picked_file() is .Some(_) { "" } else { "Pick a file first." }
         .Commit => why_no_commit(s) ?? ""
         .NewBranch | .Switch | .Merge | .DeleteBranch | .StashSave | .StashApply | .StashPop | .StashDrop | .Continue | .Abort => if s.is_busy() { "Git is still at work." } else { why_not_branch(s, act) }
         .OpenRepo | .Search | .Fetch | .Pull | .Push | .Cancel | .Settings | .Shortcuts => "Bloodline can't do this yet."
@@ -138,6 +140,14 @@ priv fn why_not_branch(s: State, act: Act) -> str {
             if act == .Switch && r.kind == .Tag { return "A tag isn't a branch. Start a new branch there instead." }
             undone
         }
+    }
+}
+
+/// The file whose changes the main window shows, wherever it is from.
+priv fn State.picked_file(s: State) -> Option<DiffSource> {
+    match s.pick {
+        .WorkingTree => if s.work is .Some(w) { .Some(.Work { path: w.path.clone(), staged: w.staged }) } else { .None }
+        .Commit { id } => if s.file is .Some(at) { .Some(.Commit { id: id.clone(), change: s.files[at].clone() }) } else { .None }
     }
 }
 
@@ -187,9 +197,9 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
     match act {
         .Refresh => { let work = ask_status(mut s); work.append_move(ask_refs(mut s)); work }
         .WorkingTree => pick_worktree(mut s)
-        .ToggleDiffMode => { switch_mode(mut s, if s.mode == .Split { .Unified } else { .Split }); [] }
+        .ToggleDiffMode => { s.diff.switch_to(if s.diff.mode == .Split { .Unified } else { .Split }); [] }
         .Copy => {
-            if on_commit { if s.pick is .Commit { id } { s.clip = .Some(id.clone()) } } else { copy_lines(mut s) }
+            if on_commit { if s.pick is .Commit { id } { s.clip = .Some(id.clone()) } } else { let text = s.diff.copied(); copy(mut s, text) }
             []
         }
         .StageToggle | .MarkResolved => {
@@ -199,6 +209,7 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
         }
         .Discard => { let path = if s.work is .Some(w) { w.path.clone() } else { "" }; discard(mut s, path) }
         .EditFile => edit_file(s)
+        .OpenDiff => if s.picked_file() is .Some(source) { open_diff(mut s, source.clone()) } else { [] }
         .Commit => commit(mut s)
         .NewBranch => { new_branch(mut s); [] }
         .StashSave => { new_stash(mut s); [] }

@@ -28,9 +28,9 @@ priv fn right_click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
 }
 
 test "every Act appears once in ACTIONS" {
-    let acts: [Act; 27] = [
+    let acts: [Act; 28] = [
         .OpenRepo, .Refresh, .Search, .WorkingTree, .ToggleDiffMode, .Copy, .StageToggle, .Discard, .Commit, .NewBranch, .Switch, .Merge, .DeleteBranch,
-        .StashSave, .StashApply, .StashPop, .StashDrop, .Continue, .Abort, .EditFile, .MarkResolved, .Fetch, .Pull, .Push, .Cancel, .Settings, .Shortcuts,
+        .StashSave, .StashApply, .StashPop, .StashDrop, .Continue, .Abort, .EditFile, .OpenDiff, .MarkResolved, .Fetch, .Pull, .Push, .Cancel, .Settings, .Shortcuts,
     ]
     for act in acts {
         let n: u64 = 0

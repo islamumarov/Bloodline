@@ -54,7 +54,7 @@ priv fn work_file(s: State, k: Look, mut v: ui.View<Msg>, row: u64, e: bloodline
             }
         }
     }
-    v.on_click(.Row { part: .Files, row })
+    file_clicks(mut v, row, || { DiffSource.Work { path: e.path.clone(), staged } })
 }
 
 /// `words` are for screen readers.

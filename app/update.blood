@@ -10,14 +10,11 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             .History => s.rows.scroll_by(dy)
             .Files => s.file_rows.scroll_by(dy)
         }
-        .DiffWheel { dx, dy } => {
-            // A finger never moves exactly straight. Only the larger part counts.
-            if dx.abs() > dy.abs() { s.left += dx / COLUMN; s.hold_left() } else { s.diff_rows.scroll_by(dy) }
-        }
-        .Line { row, right, extend } => select_line(mut s, row, right, extend)
-        .Mode { mode } => switch_mode(mut s, mode)
+        .DiffWheel { dx, dy } => s.diff.wheel(dx, dy)
+        .Line { row, right, extend } => s.diff.select(row, right, extend)
+        .Mode { mode } => s.diff.switch_to(mode)
         .LoadAnyway => {
-            if s.work is .Some(w) { s.work = .Some(WorkPick { path: w.path.clone(), staged: w.staged, force: true }); drop_diff(mut s); return compare_again(mut s) }
+            if s.work is .Some(_) { drop_diff(mut s); s.diff.force = true; return compare_again(mut s) }
             return if s.file is .Some(at) { ask_diff(mut s, at, true) } else { [] }
         }
         .Worktree => return pick_worktree(mut s)
@@ -27,6 +24,9 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         .MoveAll { staged } => return if staged { unstage(mut s, .None) } else { stage(mut s, .None) }
         .MoveHunk { hunk, of } => return move_hunk(mut s, hunk, of)
         .Run { act } => return perform(mut s, act)
+        .OpenDiff { source } => return open_diff(mut s, move source)
+        .InWindow { id, msg } => return in_window(mut s, id, std.Box.take(mut msg))
+        .CloseDiff { id } => return close_diff(mut s, id)
         .Menu { part, row, x, y } => return open_menu(mut s, part, row, x, y)
         .CloseMenu => s.menu = .None
         .FormText { text } => { if std.mem.replace(mut s.form, .None) is .Some(f) { s.form = .Some(Form { act: f.act, text, tick: f.tick, at: f.at.clone(), about: f.about.clone(), reason: f.reason.clone() }) } }
@@ -45,13 +45,7 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             // It could end up outside.
             s.menu = .None
             s.fit()
-            // Something may have been missed. What is being read right now is new enough.
-            if back {
-                let work: Vec<Do> = []
-                if !s.status_run.busy { work.append_move(ask_status(mut s)) }
-                if !s.refs_run.busy { work.append_move(ask_refs(mut s)) }
-                return work
-            }
+            if back { return come_back(mut s) }
         }
         .Row { part, row } => return click_row(mut s, part, row)
         .Search { text } => search(mut s, text)
@@ -62,9 +56,19 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
     []
 }
 
+/// The user was somewhere else, and something may have been missed. What is being read right now is
+/// new enough.
+fn come_back(mut s: State) -> Vec<Do> {
+    let work: Vec<Do> = []
+    if !s.status_run.busy { work.append_move(ask_status(mut s)) }
+    if !s.refs_run.busy { work.append_move(ask_refs(mut s)) }
+    work
+}
+
 /// A question or a form has to be answered before anything else, and an open menu closed. The caret
-/// is told that it is gone.
+/// is told that it is gone. Other windows go on.
 priv fn is_allowed(s: State, m: Msg) -> bool {
+    if m is .InWindow { .. } || m is .CloseDiff { .. } { return true }
     if m is .Resized { .. } || m is .Quit || m is .Wake || m is .Typed { t: .Focus { .. } } { return true }
     if s.confirm is .Some(_) { return m is .Confirm || m is .Cancel }
     if s.form is .Some(_) { return m is .FormText { .. } || m is .FormTick || m is .FormSend || m is .Cancel }
@@ -83,12 +87,9 @@ fn click_row(mut s: State, part: Part, row: u64) -> Vec<Do> {
     }
 }
 
-fn copy_lines(mut s: State) {
-    let .Some(p) = s.painted else { return }
-    let .Some(sel) = s.selection else { return }
-    let text = copied_text(p.diff, sel)
+fn copy(mut s: State, text: str) {
     // Writing nothing would empty the clipboard.
-    if !text.is_empty() { s.clip = .Some(text) }
+    if !text.is_empty() { s.clip = .Some(text.clone()) }
 }
 
 /// Shows a commit in the lower half. Its files have to be read first.
@@ -126,9 +127,9 @@ fn leave(mut s: State, move to: Pick) {
 
 priv fn pick_file(mut s: State, row: u64) -> Vec<Do> {
     // After a failure, a second click tries again.
-    if row >= s.files.len() || (s.file == .Some(row) && !s.diff_failed) { return [] }
-    s.left = 0.0
-    if s.diff_failed { s.failure = .None; s.fit() }
+    if row >= s.files.len() || (s.file == .Some(row) && s.diff.failed is .None) { return [] }
+    s.diff.left = 0.0
+    if s.diff.failed is .Some(_) { s.failure = .None; s.fit() }
     ask_diff(mut s, row, false)
 }
 
@@ -136,33 +137,17 @@ priv fn ask_diff(mut s: State, at: u64, force: bool) -> Vec<Do> {
     let .Some(place) = s.place else { return [] }
     s.file = .Some(at)
     drop_diff(mut s)
-    [.Read(.Diff { seq: s.diff_seq, place: place.clone(), change: s.files[at].clone(), force })]
+    s.diff.force = force
+    s.diff.seq = next_diff(mut s)
+    [.Read(.Diff { seq: s.diff.seq, place: place.clone(), change: s.files[at].clone(), force })]
 }
 
-/// Forgets the diff on screen, and any still on its way. The selection stays until it is known
-/// whether the next one has the same lines.
+/// A number for a request that reads a diff.
+fn next_diff(mut s: State) -> u64 { s.diff_seq += 1; s.diff_seq }
+
 fn drop_diff(mut s: State) {
-    s.diff_seq += 1
-    s.painted = .None
+    s.diff.drop()
     s.hunks_sent = false
-    s.diff_failed = false
-    s.work_run = Refresh {}
-    s.diff_rows.restart(0)
-}
-
-priv fn select_line(mut s: State, row: u64, right: bool, extend: bool) {
-    let .Some(p) = s.painted else { return }
-    let .Some(to) = p.address(s.mode, row, right) else { s.selection = .None; return }
-    let from = if extend && s.selection is .Some(sel) { sel.from.clone() } else { to.clone() }
-    s.selection = .Some(LineSelection { from, to })
-}
-
-/// Shows the same lines the other way, with the first one on screen still first.
-fn switch_mode(mut s: State, mode: DiffMode) {
-    if s.mode == mode { return }
-    s.mode = mode
-    if s.painted is .Some(p) { s.diff_rows.replace(p.rows(mode), p.same_row(s.diff_rows.shown().anchor, mode)) }
-    s.hold_left()
 }
 
 priv fn side_click(mut s: State, row: u64) -> Vec<Do> {
@@ -324,6 +309,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.fit()
             if why_no_amend_now(s) is .Some(_) { stop_amending(mut s) }
             let work = compare_again(mut s)
+            work.append_move(compare_windows(mut s))
             if s.look_for_conflicts {
                 // One that was asked for before the failure may know nothing of them yet.
                 if s.conflicts > 0 || !s.status_run.again { s.look_for_conflicts = false }
@@ -367,20 +353,15 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             return pick_file(mut s, 0)
         }
         .Diff { seq, painted } => {
-            if seq != s.diff_seq { return [] }
-            if s.selection is .Some(sel) && !(painted.shows(sel.from) && painted.shows(sel.to)) { s.selection = .None }
+            if s.window_for(seq) is .Some(at) { return window_answered(mut s, at, .Ok(move painted)) }
+            if seq != s.diff.seq { return [] }
             worked(mut s, .Diff)
-            // The same file, compared again, stays where it is.
-            if s.painted is .None { s.diff_rows.restart(0) }
-            s.diff_rows.count = painted.rows(s.mode)
-            s.painted = .Some(painted)
-            s.painted_seq = seq
+            s.diff.show(move painted)
             s.hunks_sent = false
-            s.fit()
-            s.hold_left()
             return work_done(mut s)
         }
         .Failed { seq, kind, fault } => {
+            if kind == .Diff && s.window_for(seq) is .Some(at) { return window_answered(mut s, at, .Err(explain(fault))) }
             let work: Vec<Do> = []
             // Opening isn't numbered, so its failure always counts.
             match kind {
@@ -388,7 +369,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .History => { if seq != s.seq { return [] }; s.loading = false; s.fresh = .None }
                 .Refs => { if seq != s.refs_seq { return [] }; work = refs_done(mut s) }
                 .Files => { if seq != s.files_seq { return [] }; s.files_ready = true; s.files_failed = true }
-                .Diff => { if seq != s.diff_seq { return [] }; s.diff_failed = true; work = work_done(mut s) }
+                .Diff => { if seq != s.diff.seq { return [] }; s.diff.failed = .Some(explain(fault)); work = work_done(mut s) }
                 .Status => { if seq != s.status_seq { return [] }; work = status_done(mut s) }
                 .Watch => {
                     if seq != s.watch_seq { return [] }
@@ -423,8 +404,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
 /// Forgets the repository. Only the window and the numbers live on, so late answers are recognised.
 priv fn start_over(mut s: State, screen: Screen) {
     s = State {
-        screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, mode: s.mode
-        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq + 1, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1, change_seq: s.change_seq
+        screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, diff: DiffPane { mode: s.diff.mode }
+        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq, window_seq: s.window_seq, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1, change_seq: s.change_seq
     }
     s.fit()
 }
@@ -511,27 +492,13 @@ priv fn pick_late(mut s: State, from: u64) -> Vec<Do> {
 fn compare_again(mut s: State) -> Vec<Do> {
     let .Some(w) = s.work else { return [] }
     let .Some(place) = s.place else { return [] }
-    if s.status is .Some(status) {
-        for e in status.entries {
-            if e.path != w.path || !is_in(e, w.staged) { continue }
-            // A file that is written to all the time would never be shown if each change started over.
-            if s.work_run.busy { s.work_run.again = true; return [] }
-            s.work_run.busy = true
-            // The one on screen stays until the new one is there.
-            s.diff_seq += 1
-            return [.Read(.WorkDiff { seq: s.diff_seq, place: place.clone(), entry: e.clone(), staged: w.staged, force: w.force })]
-        }
-    }
-    s.work = .None
-    drop_diff(mut s)
-    []
+    let .Some(entry) = s.open_entry() else { s.work = .None; drop_diff(mut s); return [] }
+    let seq = next_diff(mut s)
+    if !s.diff.begin(seq) { return [] }
+    [.Read(.WorkDiff { seq, place: place.clone(), entry, staged: w.staged, force: s.diff.force })]
 }
 
-priv fn work_done(mut s: State) -> Vec<Do> {
-    let again = s.work_run.again
-    s.work_run = Refresh {}
-    if again { compare_again(mut s) } else { [] }
-}
+priv fn work_done(mut s: State) -> Vec<Do> { if s.diff.is_stale_after() { compare_again(mut s) } else { [] } }
 
 /// Works out the lines of the sidebar. Groups with nothing in them are left out.
 priv fn list_side(mut s: State) {

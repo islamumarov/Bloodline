@@ -1,0 +1,417 @@
+/// Diffs in windows of their own: opening them, using several at once, and what ends them.
+namespace bloodline
+
+/// The middle of a row in the lists of files.
+priv fn file_y(s: State, row: u64) -> f32 { HEADER_HEIGHT + s.layout().history + GAP + CARD_PAD + TITLE_HEIGHT + ROW_HEIGHT * (row.to_f32() + 0.5) }
+priv fn file_x(s: State) -> f32 { s.layout().sidebar + 60.0 }
+
+/// The middle of a line in a window with a diff.
+priv fn line_y(row: u64) -> f32 { CARD_PAD + TITLE_HEIGHT + LINE_HEIGHT * (row.to_f32() + 0.5) }
+
+/// The window `id` as it would be on screen, ready for clicks.
+priv fn open_scene(s: State, id: u64) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(8192, 900.0, 700.0)
+    repaint(mut w, s, id)
+    w
+}
+
+priv fn repaint(mut w: ui.Scene<Msg>, s: State, id: u64) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw_diff_window(s, id, mut v) })
+}
+
+/// Feeds that window an event and draws it again.
+priv fn use_window(mut w: ui.Scene<Msg>, mut s: State, id: u64, ev: ui.Input) {
+    w.input_with(mut s, ev, { s, mut v => draw_diff_window(s, id, mut v) }, { mut s, move m, move cmds => let _ = update(mut s, move m); cmds })
+    repaint(mut w, s, id)
+}
+
+/// Tells the window `id` how big it is, as the system does when it opens.
+priv fn sized(mut s: State, id: u64) { let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.Resized { w: 900.0, h: 700.0 }) }) }
+
+/// Opens a window for the file `path` of the picked commit, with its diff there already.
+priv fn show_file(mut s: State, path: str, old: str, new: str) -> u64 {
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file(path) } })
+    let id = newest(s)
+    sized(mut s, id)
+    let _ = apply(mut s, .Diff { seq: pane_of(s, id).seq, painted: painted(path, old, new) })
+    id
+}
+
+/// The same for a working file.
+priv fn show_work(mut s: State, path: str, staged: bool, old: str, new: str) -> u64 {
+    let _ = update(mut s, .OpenDiff { source: .Work { path: path.clone(), staged } })
+    let id = newest(s)
+    sized(mut s, id)
+    let _ = apply(mut s, .Diff { seq: pane_of(s, id).seq, painted: painted(path, old, new) })
+    id
+}
+
+priv fn newest(s: State) -> u64 { if s.windows.len() == 0 { 0 } else { s.windows[s.windows.len() - 1].id } }
+
+priv fn pane_of(s: State, id: u64) -> DiffPane {
+    for w in s.windows { if w.id == id { return w.pane.clone() } }
+    DiffPane {}
+}
+
+test "a double click on a file of a commit opens its diff in a window" {
+    let s = with_text("a\n", "b\n")
+    let w = scene(s)
+    click(mut w, mut s, file_x(s), file_y(s, 1))
+    click(mut w, mut s, file_x(s), file_y(s, 1))
+    assert s.windows.len() == 1 && s.windows[0].source is .Commit { id, change } && id == "c" && change.path == "b.rs"
+    // The main window shows it as well.
+    assert s.file == .Some(1)
+    // A third click belongs to the same burst.
+    click(mut w, mut s, file_x(s), file_y(s, 1))
+    assert s.windows.len() == 1 && s.window_seq == 1
+}
+
+test "a double click on a working file opens the half it is on" {
+    let s = working([file_entry("a", .Modified, .Modified)])
+    let w = scene(s)
+    for row in [1u64, 3] { click(mut w, mut s, file_x(s), file_y(s, row)); click(mut w, mut s, file_x(s), file_y(s, row)) }
+    assert s.windows.len() == 2
+    assert s.windows[0].source is .Work { path, staged } && path == "a" && staged
+    assert s.windows[1].source is .Work { path, staged } && path == "a" && !staged
+}
+
+test "a window asks for its own diff" {
+    let s = with_text("a\n", "b\n")
+    let work = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    assert work.len() == 1 && work[0] is .Read(.Diff { seq, win, change, force: false, .. }) && change.path == "b.rs" && win == .Diff { id: 1 } && seq == pane_of(s, 1).seq && seq != s.diff.seq
+    let s = working([file_entry("a", .Modified, .Modified)])
+    let work = update(mut s, .OpenDiff { source: .Work { path: "a", staged: true } })
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { win, entry, staged: true, force: false, .. }) && entry.path == "a" && win == .Diff { id: 1 }
+}
+
+test "a single click opens no window" {
+    let s = working([file_entry("a", .Same, .Modified), file_entry("b", .Same, .Modified)])
+    let w = scene(s)
+    // Rows: title, title, a, b
+    click(mut w, mut s, file_x(s), file_y(s, 2))
+    click(mut w, mut s, file_x(s), file_y(s, 3))
+    assert s.windows.len() == 0 && s.work is .Some(open) && open.path == "b"
+    // Two quick clicks on "+" are two clicks, not a double one.
+    let plus = s.layout().sidebar + GAP * 2.0 + s.layout().files - CARD_PAD - 14.0
+    click(mut w, mut s, plus, file_y(s, 2))
+    click(mut w, mut s, plus, file_y(s, 2))
+    assert s.windows.len() == 0 && s.change_seq == 2
+}
+
+test "a list of files still scrolls and has its menu, wherever the pointer is" {
+    let files: Vec<bloodline.core.Entry> = []
+    for i in 0..50u64 { files.push(file_entry("f$i", .Same, .Modified)) }
+    let s = working(move files)
+    let w = scene(s)
+    mouse(mut w, mut s, .Wheel { x: file_x(s), y: file_y(s, 3), dy: 5.0 * ROW_HEIGHT })
+    assert s.file_rows.shown().anchor == 5
+    right_click(mut w, mut s, file_x(s), file_y(s, 3))
+    assert s.menu is .Some(m) && m.menu == .File && near(m.x, file_x(s)) && near(m.y, file_y(s, 3)) && s.work is .Some(open) && open.path == "f6"
+    let s = with_text("a\n", "b\n")
+    let many: Vec<bloodline.core.FileChange> = []
+    for i in 0..50u64 { many.push(some_file("f$i")) }
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: many })
+    let w = scene(s)
+    mouse(mut w, mut s, .Wheel { x: file_x(s), y: file_y(s, 3), dy: 5.0 * ROW_HEIGHT })
+    assert s.file_rows.shown().anchor == 5
+}
+
+test "opening the same file again replaces its window" {
+    let s = with_text("a\n", "b\n")
+    let first = show_file(mut s, "a.rs", lines(200), lines(200).replace("line ", "row "))
+    let _ = update(mut s, .InWindow { id: first, msg: Box.new(Msg.DiffWheel { dx: 0.0, dy: 30.0 * LINE_HEIGHT }) })
+    // A new window comes up in front of the others. It goes on where the old one was.
+    assert update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("a.rs") } }).len() == 0
+    let second = newest(s)
+    assert s.windows.len() == 1 && second != first && pane_of(s, second).rows.shown().anchor == 30
+    // Another file, another commit and another list are other places.
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "b", change: some_file("a.rs") } })
+    let _ = update(mut s, .OpenDiff { source: .Work { path: "a.rs", staged: true } })
+    let _ = update(mut s, .OpenDiff { source: .Work { path: "a.rs", staged: false } })
+    assert s.windows.len() == 5
+}
+
+test "two windows scroll, select and switch mode on their own" {
+    // The lines that are gone come first.
+    let s = with_text(lines(200).replace("line ", "main "), lines(200))
+    let a = show_file(mut s, "a.rs", lines(200).replace("line ", "row "), lines(200))
+    let b = show_file(mut s, "b.rs", lines(200).replace("line ", "other "), lines(200))
+    let w = open_scene(s, a)
+    assert says(w, "row") && says(w, "a.rs") && !says(w, "other") && !says(w, "main")
+    use_window(mut w, mut s, a, .Wheel { x: 400.0, y: line_y(3), dy: 5.0 * LINE_HEIGHT })
+    assert pane_of(s, a).rows.shown().anchor == 5 && pane_of(s, b).rows.shown().anchor == 0 && s.diff.rows.shown().anchor == 0
+    // Beside the lines as well, here over the title.
+    use_window(mut w, mut s, a, .Wheel { x: 400.0, y: CARD_PAD + TITLE_HEIGHT / 2.0, dy: LINE_HEIGHT })
+    assert pane_of(s, a).rows.shown().anchor == 6
+    use_window(mut w, mut s, a, .Wheel { x: 400.0, y: CARD_PAD + TITLE_HEIGHT / 2.0, dy: -LINE_HEIGHT })
+    use_window(mut w, mut s, a, .Down { x: 400.0, y: line_y(1) })
+    use_window(mut w, mut s, a, .Up { x: 400.0, y: line_y(1) })
+    assert pane_of(s, a).selection is .Some(sel) && sel.from.line == 6 && pane_of(s, b).selection is .None && s.diff.selection is .None
+    let split = only(w, "Split")?
+    use_window(mut w, mut s, a, .Down { x: split.x + 2.0, y: split.y })
+    use_window(mut w, mut s, a, .Up { x: split.x + 2.0, y: split.y })
+    assert pane_of(s, a).mode == .Split && pane_of(s, b).mode == .Unified && s.diff.mode == .Unified
+    // The other way round.
+    let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 20.0 * LINE_HEIGHT })
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    assert pane_of(s, b).rows.shown().anchor == 0 && pane_of(s, b).selection is .None
+}
+
+test "copying takes the lines of the window it is asked for in" {
+    let s = with_text("a\n", "b\n")
+    let id = show_file(mut s, "b.rs", "old\n", "new\n")
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    let w = open_scene(s, id)
+    let copy = ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }
+    use_window(mut w, mut s, id, copy)
+    // Nothing is selected in this one.
+    assert s.clip is .None
+    use_window(mut w, mut s, id, .Down { x: 400.0, y: line_y(2) })
+    use_window(mut w, mut s, id, .Up { x: 400.0, y: line_y(2) })
+    use_window(mut w, mut s, id, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    assert s.clip == .Some("new\n")
+}
+
+test "a window is as big as the user makes it" {
+    let s = with_text("a\n", "b\n")
+    let id = show_file(mut s, "b.rs", lines(200), "x\n")
+    let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.Resized { w: 500.0, h: 300.0 }) })
+    let p = pane_of(s, id)
+    assert p.width == 500.0 - 2.0 * CARD_PAD && p.rows.view == 300.0 - 2.0 * CARD_PAD - TITLE_HEIGHT
+    let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.DiffWheel { dx: 0.0, dy: 100_000.0 }) })
+    // Its last line ends where the window does.
+    let at = pane_of(s, id).rows.shown()
+    assert at.end == at.count && s.size.w == 1000.0
+}
+
+test "only the window it is clicked in loads a large file" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    sized(mut s, 1)
+    let large = paint(bloodline.core.build(.Modified, some_side("b.rs", "1", lines(50_001)), some_side("b.rs", "2", "x\n"), false))
+    let _ = apply(mut s, .Diff { seq: pane_of(s, 1).seq, painted: large })
+    assert says(open_scene(s, 1), "Load anyway")
+    let before = s.diff.seq
+    let work = update(mut s, .InWindow { id: 1, msg: Box.new(Msg.LoadAnyway) })
+    assert work.len() == 1 && work[0] is .Read(.Diff { seq, win, force: true, .. }) && win == .Diff { id: 1 } && seq == pane_of(s, 1).seq
+    assert s.diff.seq == before && !s.diff.force && says(open_scene(s, 1), "Reading the file")
+}
+
+test "picking another commit leaves the window alone" {
+    let s = with_text("a\n", "b\n")
+    let id = show_file(mut s, "a.rs", "old\n", "new\n")
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    sized(mut s, 2)
+    let late = pane_of(s, 2).seq
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("z.rs")] })
+    let _ = apply(mut s, .Diff { seq: s.diff.seq, painted: painted("z.rs", "1\n", "2\n") })
+    assert s.windows.len() == 2 && says(open_scene(s, id), "new") && !says(open_scene(s, id), "z.rs")
+    // One that was still being read arrives in its own window.
+    let _ = apply(mut s, .Diff { seq: late, painted: painted("b.rs", "x\n", "late\n") })
+    assert says(open_scene(s, 2), "late") && !says(scene(s), "late")
+    let _ = update(mut s, .Run { act: .WorkingTree })
+    assert s.windows.len() == 2 && pane_of(s, id).painted is .Some(_)
+}
+
+test "a working file's window is compared again after a status" {
+    let s = working([file_entry("a", .Same, .Modified), file_entry("b", .Modified, .Same)])
+    let id = show_work(mut s, "a", false, lines(200), lines(200).replace("line", "new"))
+    let _ = show_work(mut s, "b", true, "1\n", "2\n")
+    let _ = show_file(mut s, "c", "1\n", "2\n")
+    s.work = .None
+    let work = report(mut s, [file_entry("a", .Same, .Modified), file_entry("b", .Modified, .Same)])
+    // The commit's file can't change.
+    assert work.len() == 2
+    assert work[0] is .Read(.WorkDiff { seq, win, entry, staged: false, .. }) && entry.path == "a" && win == .Diff { id } && seq == pane_of(s, id).seq
+    assert work[1] is .Read(.WorkDiff { entry, staged: true, .. }) && entry.path == "b"
+    // The old one stays until the new one is there, in the same place.
+    let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.DiffWheel { dx: 0.0, dy: 2.0 * LINE_HEIGHT }) })
+    let at = pane_of(s, id).rows.shown().anchor
+    assert at == 2 && pane_of(s, id).painted is .Some(_)
+    // Another status while it is being compared: once more afterwards, and only once.
+    let again = report(mut s, [file_entry("a", .Same, .Modified)])
+    assert again.len() == 0
+    let work = apply(mut s, .Diff { seq: pane_of(s, id).seq, painted: painted("a", lines(200).replace("line", "newer"), lines(200)) })
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { .. }) && pane_of(s, id).rows.shown().anchor == at && says(open_scene(s, id), "newer")
+    assert apply(mut s, .Diff { seq: pane_of(s, id).seq, painted: painted("a", "1\n", "2\n") }).len() == 0
+}
+
+test "it says when nothing is changed any more" {
+    let s = working([file_entry("a", .Same, .Modified), file_entry("b", .Modified, .Same)])
+    let a = show_work(mut s, "a", false, "old\n", "new\n")
+    let b = show_work(mut s, "b", true, "old\n", "new\n")
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)])
+    assert s.windows.len() == 2
+    let w = open_scene(s, a)
+    assert says(w, "no more changes") && says(w, "a") && !says(w, "new") && !says(w, "Split")
+    assert says(open_scene(s, b), "Nothing of this file is staged")
+    // Changed again, it is back.
+    let work = report(mut s, [file_entry("a", .Modified, .Modified)])
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { staged: false, .. }) && says(open_scene(s, a), "Reading the file")
+    let _ = apply(mut s, .Diff { seq: pane_of(s, a).seq, painted: painted("a", "1\n", "back\n") })
+    assert says(open_scene(s, a), "back")
+}
+
+test "a file that can't be read is named in its own window" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    let _ = apply(mut s, .Failed { seq: pane_of(s, 1).seq, kind: .Diff, fault: .Io { message: "the disk is gone" } })
+    let w = open_scene(s, 1)
+    assert says(w, "Couldn't read the file") && says(w, "the disk is gone") && s.failure is .None && s.diff.failed is .None && s.diff.painted is .Some(_)
+    // Opening it again tries again.
+    let work = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    assert work.len() == 1 && work[0] is .Read(.Diff { .. }) && says(open_scene(s, newest(s)), "Reading the file")
+    // The other way round, the window has nothing to do with it.
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    let _ = apply(mut s, .Failed { seq: s.diff.seq, kind: .Diff, fault: .Io { message: "main trouble" } })
+    assert complaint(s) == "main trouble" && !says(open_scene(s, newest(s)), "main trouble")
+}
+
+test "a working file that can't be compared shows no old diff" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let id = show_work(mut s, "a", false, "1\n", "old news\n")
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)])
+    let _ = apply(mut s, .Failed { seq: pane_of(s, id).seq, kind: .Diff, fault: .Io { message: "no" } })
+    assert !says(open_scene(s, id), "old news") && says(open_scene(s, id), "Couldn't read the file")
+    assert report(mut s, [file_entry("a", .Same, .Modified)]).len() == 1
+    let _ = apply(mut s, .Diff { seq: pane_of(s, id).seq, painted: painted("a", "1\n", "fresh\n") })
+    assert says(open_scene(s, id), "fresh")
+}
+
+test "an answer for a closed window is ignored" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "b", change: some_file("b.rs") } })
+    let seq = pane_of(s, 1).seq
+    // What is still being read for it isn't needed any more.
+    let work = update(mut s, .CloseDiff { id: 1 })
+    assert work.len() == 1 && work[0] is .Read(.Forget { seq: old, win }) && old == seq && win == .Diff { id: 1 }
+    assert s.windows.len() == 1 && s.windows[0].id == 2
+    let _ = apply(mut s, .Diff { seq, painted: painted("b.rs", "1\n", "2\n") })
+    let _ = apply(mut s, .Failed { seq, kind: .Diff, fault: .Io { message: "late" } })
+    assert pane_of(s, 2).painted is .None && pane_of(s, 2).failed is .None && s.failure is .None && s.diff.painted is .Some(p) && p.diff.new.path == "a.rs"
+    // Nor does anything else reach it.
+    assert update(mut s, .CloseDiff { id: 1 }).len() == 0 && update(mut s, .InWindow { id: 1, msg: Box.new(Msg.LoadAnyway) }).len() == 0
+    let _ = open_scene(s, 1)
+}
+
+test "a diff window has no hunk buttons" {
+    let s = with_hunks(2)
+    assert says(scene(s), "Stage hunk")
+    let id = show_work(mut s, "a", false, lines(50), lines(50).replace("line 25", "new"))
+    let w = open_scene(s, id)
+    assert says(w, "new") && says(w, "21 unchanged lines") && !says(w, "hunk") && !says(w, "Edit") && !says(w, "Mark resolved")
+    // Nor can one be moved from there.
+    let of = pane_of(s, id).painted_seq
+    assert update(mut s, .InWindow { id, msg: Box.new(Msg.MoveHunk { hunk: 0, of }) }).len() == 0 && s.change_seq == 0
+}
+
+test "a question in the main window doesn't hold up the others" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let id = show_work(mut s, "a", false, lines(200), "x\n")
+    let _ = update(mut s, .Discard { path: "a" })
+    assert s.confirm is .Some(_)
+    let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.DiffWheel { dx: 0.0, dy: 5.0 * LINE_HEIGHT }) })
+    assert pane_of(s, id).rows.shown().anchor == 5
+    let _ = update(mut s, .CloseDiff { id })
+    assert s.windows.len() == 0 && s.confirm is .Some(_)
+}
+
+test "coming back to a window reads what may have been missed" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [], stashes: [], head: .Some("c") })
+    let id = show_work(mut s, "a", false, "1\n", "2\n")
+    // Opening it isn't coming back.
+    assert update(mut s, .InWindow { id, msg: Box.new(Msg.Resized { w: 900.0, h: 700.0, focused: true }) }).len() == 0
+    assert update(mut s, .InWindow { id, msg: Box.new(Msg.Resized { w: 900.0, h: 700.0, focused: false }) }).len() == 0
+    let work = update(mut s, .InWindow { id, msg: Box.new(Msg.Resized { w: 900.0, h: 700.0, focused: true }) })
+    assert work.len() == 2 && work[0] is .Read(.Status { .. }) && work[1] is .Read(.Refs { .. })
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)])
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [], stashes: [], head: .Some("c") })
+    let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.Resized { w: 900.0, h: 700.0, focused: false }) })
+    // Nor is opening it again.
+    let _ = update(mut s, .OpenDiff { source: .Work { path: "a", staged: false } })
+    assert update(mut s, .InWindow { id: newest(s), msg: Box.new(Msg.Resized { w: 900.0, h: 700.0, focused: true }) }).len() == 0
+}
+
+test "the title names the file and where it is from" {
+    let s = working([file_entry("src/a.rs", .Modified, .Modified)])
+    let _ = update(mut s, .OpenDiff { source: .Work { path: "src/a.rs", staged: true } })
+    let _ = update(mut s, .OpenDiff { source: .Work { path: "src/a.rs", staged: false } })
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: HEAD, change: some_file("lib/b\u{202e}.rs") } })
+    assert s.windows[0].title() == "a.rs — staged" && s.windows[1].title() == "a.rs — changes"
+    assert s.windows[2].title() == r"b\u{202e}.rs — 1234567"
+    // Inside there is room for all of it.
+    sized(mut s, 1)
+    assert says(open_scene(s, 1), "src/a.rs")
+}
+
+test "the menu of a working file opens its window too" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    assert why(s, .OpenDiff) == "Pick a file first."
+    let _ = update(mut s, .Menu { part: .Files, row: 2, x: 300.0, y: 500.0 })
+    let w = scene(s)
+    click_on(mut w, mut s, "Open diff in new window")?
+    assert s.menu is .None && s.windows.len() == 1 && s.windows[0].source is .Work { path, staged: false } && path == "a"
+    // From wherever else it is asked for, a commit's file has one as well.
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .Run { act: .OpenDiff })
+    assert s.windows.len() == 1 && s.windows[0].source is .Commit { id, change } && id == "c" && change.path == "a.rs"
+}
+
+/// Runs the app's windows for a turn, without a screen, after `m` was done in the main one.
+priv fn turn(mut r: ui.app.Runner<Win, Msg>, mut s: State, move m: Msg) -> bool needs { ui.WindowHost } {
+    let _ = r.send(mut s, .Main, move m, { mut s, move m, mut cmds => for d in update(mut s, move m) { if d is .Quit { cmds.quit() } } })
+    r.wake_now()
+    r.next(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut v => draw_in(win, s, mut v) }, { mut s, move m, mut cmds => for d in update(mut s, move m) { if d is .Quit { cmds.quit() } } })
+}
+
+test "closing the main window closes them all, and so does losing the repository" { provide { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    let s = with_text("a\n", "b\n")
+    assert turn(mut r, mut s, .Wake) && r.open_count() == 1
+    let _ = turn(mut r, mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("a.rs") } })
+    let _ = turn(mut r, mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("b.rs") } })
+    let _ = turn(mut r, mut s, .Wake)
+    assert r.open_count() == 3 && r.is_open(.Main) && r.is_open(.Diff { id: 1 }) && r.is_open(.Diff { id: 2 })
+    // It knows its size without being told by a test.
+    assert pane_of(s, 1).width > 100.0
+    let _ = turn(mut r, mut s, .CloseDiff { id: 1 })
+    let _ = turn(mut r, mut s, .Wake)
+    assert r.open_count() == 2 && !r.is_open(.Diff { id: 1 })
+    let _ = apply(mut s, .Failed { seq: s.watch_seq, kind: .Watch, fault: .Io { message: "gone" } })
+    let _ = turn(mut r, mut s, .Wake)
+    assert r.open_count() == 1 && r.is_open(.Main) && s.windows.len() == 0
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = turn(mut r, mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("a.rs") } })
+    let _ = turn(mut r, mut s, .Wake)
+    // No number is used twice, or the toolkit would take the new window for the old one.
+    assert r.open_count() == 2 && r.is_open(.Diff { id: 3 })
+    let more = turn(mut r, mut s, .Quit) && turn(mut r, mut s, .Wake)
+    assert !more
+} }
+
+test "each window says what closing it means" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("a.rs") } })
+    let sh = ui.app.Shell.new<Win, Msg>()
+    declare(s, mut sh)
+    assert sh.items.len() == 2 && sh.items[0].id == .Main && sh.items[1].id == .Diff { id: 1 }
+    assert sh.items[0].close_msg is .Some(at) && sh.msgs[at] is .Quit
+    assert sh.items[1].close_msg is .Some(at) && sh.msgs[at] is .CloseDiff { id: 1 }
+}
+
+test "a window starts the way the main one shows diffs" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let id = show_file(mut s, "a.rs", "a\n", "b\n")
+    assert pane_of(s, id).mode == .Split
+    // From then on, each has its own.
+    let _ = update(mut s, .Mode { mode: .Unified })
+    assert pane_of(s, id).mode == .Split
+}

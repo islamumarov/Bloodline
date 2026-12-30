@@ -19,7 +19,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
     let branch = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
     v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: GAP } }) { mut v =>
-        v.text("name", match s.place { .Some(p) => visible(folder(p.root)), .None => "Bloodline" }, k.strong)
+        v.text("name", match s.place { .Some(p) => visible(last_part(p.root)), .None => "Bloodline" }, k.strong)
         if s.screen == .Main {
             k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch)
             if current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {
@@ -43,7 +43,7 @@ priv fn field_style(mut v: ui.View<Msg>, k: Look, empty: bool) -> ui.StyleId {
 }
 
 /// The last part of a path.
-priv fn folder(root: str) -> str {
+pub fn last_part(root: str) -> str {
     let name = root.clone()
     for part in root.split("/") { if !part.is_empty() { name = part.clone() } }
     name
@@ -72,7 +72,7 @@ priv fn draw_body(s: State, k: Look, mut v: ui.View<Msg>) {
                 }
                 divider(s, mut v, .Files)
                 v.col("diff", ui.Box { h: .Fill, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => draw_diff(s, k, mut v) }
-                v.on_input { move e => match e.kind { .Wheel { dx, dy, .. } => .Send(.DiffWheel { dx, dy }), _ => .Pass } }
+                wheel(.Main, mut v)
             }
         }
     }

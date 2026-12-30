@@ -6,7 +6,7 @@ priv const MAX_MESSAGE: u64 = 20_000
 
 pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
-    if s.pick == .WorkingTree { draw_work_files(s, k, mut v); return }
+    let .Commit { id } = s.pick else { draw_work_files(s, k, mut v); return }
     let room = s.layout().files - 2.0 * CARD_PAD - 36.0
     let at = s.file_rows.shown()
     v.list("files", ui.Box { h: .Fill }, at) { mut v =>
@@ -18,9 +18,21 @@ pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
                 v.text_box("kind", letter, .Fixed { pt: 12.0 }, .Hug, sign)
                 k.name(mut v, "path", file_text(f), room, k.plain)
             }
-            v.on_click(.Row { part: .Files, row })
+            file_clicks(mut v, row, || { DiffSource.Commit { id: id.clone(), change: f.clone() } })
         }
     }
+}
+
+/// A click on a file shows it, a double click opens a window for it. The wheel and the other button
+/// go to the innermost handler only, so the list around it never sees them.
+fn file_clicks(mut v: ui.View<Msg>, row: u64, source: () -> DiffSource) {
+    v.on_click(.Row { part: .Files, row })
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks: 2 } => .Send(.OpenDiff { source: source() })
+        .Down { button: .Right, .. } => .Send(.Menu { part: .Files, row, x: e.rect.x + e.x, y: e.rect.y + e.y })
+        .Wheel { dy, .. } => .Send(.Wheel { part: .Files, dy })
+        _ => .Pass
+    } }
 }
 
 priv fn files_title(s: State) -> str {

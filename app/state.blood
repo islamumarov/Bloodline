@@ -14,8 +14,8 @@ pub enum Group { Branches, Remotes, Tags, Stashes }
 @derive(Copy)
 pub enum SideRow { Title { group: Group, count: u64 }, Ref { at: u64 }, Stash { at: u64 }, Detached }
 
-/// A file in the working tree whose changes are on screen, staged or not. `force` as in `Ask`.
-pub struct WorkPick { path: str, staged: bool, force: bool = false }
+/// A file in the working tree whose changes are on screen, staged or not.
+pub struct WorkPick { path: str, staged: bool }
 
 /// A line in the two lists of changed files. A file that is changed in both is in both. `movable` is
 /// whether anything in the list can be moved to the other one, `at` a place in the status.
@@ -105,19 +105,14 @@ pub struct State {
     /// Something of the user's own has just failed, perhaps with conflicts. If so, they are shown.
     look_for_conflicts: bool = false
 
-    /// The picked file, as a place in `files`, and what changed in it once that is ready.
+    /// The picked file, as a place in `files`, and what changed in it.
     file: Option<u64> = .None
-    painted: Option<Painted> = .None
-    /// The number of the answer it came with.
-    painted_seq: u64 = 0
+    diff: DiffPane = DiffPane {}
     /// Some of its hunks were just staged or unstaged, so it is about to change.
     hunks_sent: bool = false
-    diff_failed: bool = false
-    mode: DiffMode = .Unified
-    diff_rows: RowList = RowList { height: LINE_HEIGHT }
-    /// How far the lines are scrolled sideways, in columns.
-    left: f32 = 0.0
-    selection: Option<LineSelection> = .None
+    /// The windows with a diff of their own, and the number of the newest one.
+    windows: Vec<DiffWindow> = []
+    window_seq: u64 = 0
     /// Text on its way to the clipboard, which only `main` can reach.
     clip: Option<str> = .None
     /// What is on the clipboard should go into the message.
@@ -139,8 +134,6 @@ pub struct State {
     unseen: u64 = 0
     refs_run: Refresh = Refresh {}
     status_run: Refresh = Refresh {}
-    /// Comparing the open working file again.
-    work_run: Refresh = Refresh {}
     loading: bool = false
     /// What went wrong last, ready to show, and in what.
     failure: Option<Notice> = .None
@@ -192,6 +185,11 @@ pub enum Msg {
     /// Stages a hunk, or unstages it, of the diff with this number.
     MoveHunk { hunk: u64, of: u64 }
     Run { act: Act }
+    /// A double click on a file: its diff in a window of its own.
+    OpenDiff { source: DiffSource }
+    /// Something the user did in the window `id`.
+    InWindow { id: u64, msg: Box<Msg> }
+    CloseDiff { id: u64 }
     /// A right click on a row, at this point of the window.
     Menu { part: Part, row: u64, x: f32, y: f32 }
     CloseMenu
