@@ -1,0 +1,50 @@
+/// What lies over the window: messages about failures, and questions.
+namespace bloodline
+
+priv const LEAST_NOTICE: f32 = 44.0
+priv const MOST_NOTICE: f32 = 160.0
+priv const NOTICE_LINE: f32 = 17.0
+
+/// As high as the message needs, within reason. The rest can be scrolled to.
+pub fn State.notice_height(s: State) -> f32 {
+    let .Some(n) = s.failure else { return 0.0 }
+    let text = n.text()
+    let long = std.num.max(((s.size.w - 200.0) / 7.0), 20.0)
+    let lines: f32 = 0.0
+    // More than this doesn't fit anyway.
+    for line in text.lines() { lines += (line.len().to_f32() / long).floor() + 1.0; if lines > 20.0 { break } }
+    std.num.min(std.num.max(lines * NOTICE_LINE + 16.0, LEAST_NOTICE), MOST_NOTICE)
+}
+
+pub fn draw_notice(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(n) = s.failure else { return }
+    let warn = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
+    v.row("failure", ui.Box { h: .Fixed { pt: s.notice_height() }, gap: 8.0, pad: ui.Insets { left: 16.0, top: 8.0, right: GAP, bottom: 8.0 }, style: k.line }) { mut v =>
+        v.scroll("words", ui.Box { h: .Fill }) { mut v =>
+            if !n.command.is_empty() { v.text_box("command", visible(n.command), .Fill, .Hug, k.quiet) }
+            v.text_box("output", beginning_of(n.output), .Fill, .Hug, warn)
+        }
+        k.button(mut v, "copy", "Copy", .Plain, true, .CopyNotice)
+        k.button(mut v, "close", "Close", .Plain, true, .CloseNotice)
+    }
+}
+
+/// A hook can write megabytes. Copy still takes all of it.
+priv fn beginning_of(text: str) -> str {
+    let most: u64 = 20_000
+    if text.len() <= most { text.clone() } else { "${text[0..std.text.floor_char_boundary(text, most)]}…" }
+}
+
+pub fn draw_confirm(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(c) = s.confirm else { return }
+    let title = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    ui.kit.dialog(mut v, "confirm", true, "", .Dark, .Cancel) { mut v =>
+        // The toolkit's title doesn't wrap, and a name can be long.
+        v.text_box("title", c.title, .Fill, .Hug, title)
+        v.text_box("body", c.body, .Fill, .Hug, k.quiet)
+        v.row("buttons", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            k.button(mut v, "cancel", "Cancel", .Plain, true, .Cancel)
+            k.button(mut v, "yes", c.verb, .Main, true, .Confirm)
+        }
+    }
+}

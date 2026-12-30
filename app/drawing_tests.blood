@@ -31,8 +31,8 @@ priv fn says(w: ui.Scene<Msg>, text: str) -> bool {
     false
 }
 
-/// The middle of a row of the history.
-priv fn row_y(row: u64) -> f32 { HEADER_HEIGHT + CARD_PAD + ROW_HEIGHT * (row.to_f32() + 0.5) }
+/// The middle of a row of the history. The working tree has one of its own above.
+priv fn row_y(row: u64) -> f32 { HEADER_HEIGHT + CARD_PAD + ROW_HEIGHT * (row.to_f32() + 1.5) }
 
 priv fn near(a: f32, b: f32) -> bool { a - b < 2.0 && b - a < 2.0 }
 

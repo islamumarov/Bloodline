@@ -184,7 +184,7 @@ priv fn rest_of(bytes: u64) -> str { " … ${size_text(bytes)} more, not shown" 
 
 /// How many columns a character is given. The font for code borrows wide ones from other fonts,
 /// where Chinese, Japanese and Korean are 1.4 to 1.6 columns wide and emoji 2.3.
-priv fn width(c: std.text.Char) -> u64 {
+fn width(c: std.text.Char) -> u64 {
     if c < 0x7f { return 1 }
     if c >= 0xff61 && c <= 0xffdc { return 2 }
     let n = std.text.char_width(c)
@@ -252,7 +252,7 @@ priv fn add(mut out: Vec<Piece>, c: std.text.Char, tok: ui.tokens.Tok, marked: b
     out.push(Piece { text, columns: width(c), tok, marked, simple: c < 0x7f })
 }
 
-priv fn visible_char(c: std.text.Char) -> str {
+fn visible_char(c: std.text.Char) -> str {
     if c == '\t' { return "    " }
     if c < 0x20 || (c >= 0x7f && c <= 0x9f) { return "\u{FFFD}" }
     let one = ""

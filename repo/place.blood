@@ -13,3 +13,18 @@ pub fn open_place(g: Git, path: str) -> Place needs { std.sys.Process } fails { 
     if lines.len() != 3 { fail .Io { message: "Git gave no usable answer for $path" } }
     Place { root: lines[0].clone(), git_dir: lines[1].clone(), common_dir: lines[2].clone() }
 }
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+
+/// Git leaves files behind for whatever it is in the middle of. A rebase picks commits too, so it
+/// comes first.
+priv fn find_unfinished(place: Place) -> Option<UnfinishedKind> needs { std.sys.Fs } {
+    let dir = place.git_dir.clone()
+    if there("$dir/rebase-merge") || there("$dir/rebase-apply") { return .Some(.Rebase) }
+    if there("$dir/MERGE_HEAD") { return .Some(.Merge) }
+    if there("$dir/CHERRY_PICK_HEAD") { return .Some(.CherryPick) }
+    if there("$dir/REVERT_HEAD") { return .Some(.Revert) }
+    // Between two of several commits only the list of the remaining ones is there.
+    let todo = std.sys.Fs.read("$dir/sequencer/todo") catch { _ => return .None }
+    if std.sys.decode_utf8_lossy(todo).starts_with("revert ") { .Some(.Revert) } else { .Some(.CherryPick) }
+}

@@ -74,14 +74,14 @@ test "a new history replaces the one on screen" {
 test "a failure is kept for display" {
     let s = opened()
     let _ = apply(mut s, .Failed { seq: 1, kind: .History, fault: .Git { command: "git log", output: "bad object", code: 128 } })
-    assert !s.loading && s.failure is .Some(f) && f.contains("git log") && f.contains("bad object")
+    assert !s.loading && complaint(s).contains("git log") && complaint(s).contains("bad object")
 }
 
 test "a folder that can't be opened says so, whatever is open now" {
     let s = opened()
     let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no such folder" } })
     // The history of the repository that is open keeps coming.
-    assert s.loading && s.failure is .Some(f) && f.contains("no such folder")
+    assert s.loading && complaint(s).contains("no such folder")
 }
 
 test "scrolling stops at both ends" {

@@ -172,7 +172,7 @@ test "a refresh that fails keeps the old history" {
     moved(mut s, "d")
     let _ = apply(mut s, .History { seq: 2, part: [some_commit("d")] })
     let _ = apply(mut s, .Failed { seq: 2, kind: .History, fault: .Io { message: "no" } })
-    assert ids(s) == "cba" && s.failure == .Some("no") && !s.loading
+    assert ids(s) == "cba" && complaint(s) == "no" && !s.loading
 }
 
 test "an open working file is compared again after each status" {
@@ -237,12 +237,12 @@ test "folder gone returns to Screen.Start with one message, and doesn't retry" {
     let _ = touch(mut s, true, true)
     let (status_seq, refs_seq, watch_seq) = (s.status_seq, s.refs_seq, s.watch_seq)
     let gone = apply(mut s, .Failed { seq: watch_seq, kind: .Watch, fault: .Io { message: "/r isn't there any more" } })
-    assert gone.len() == 0 && s.screen == .Start && s.place is .None && s.failure == .Some("/r isn't there any more")
+    assert gone.len() == 0 && s.screen == .Start && s.place is .None && complaint(s) == "/r isn't there any more"
     assert s.commits.len() == 0 && s.size.w == 1000.0
     // What was still running fails as well. Nobody needs to hear that.
     let _ = apply(mut s, .Failed { seq: status_seq, kind: .Status, fault: .Io { message: "status" } })
     let _ = apply(mut s, .Failed { seq: refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
-    assert s.failure == .Some("/r isn't there any more")
+    assert complaint(s) == "/r isn't there any more"
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0, focused: false })
     assert update(mut s, .Resized { w: 1000.0, h: 800.0, focused: true }).len() == 0
 }
@@ -251,10 +251,10 @@ test "a folder that can't be watched stays open, and its status is read once" {
     let s = State.new()
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let work = apply(mut s, .Failed { seq: s.watch_seq, kind: .Watch, fault: .Blocked { reason: "can't" } })
-    assert s.screen == .Main && s.failure == .Some("can't") && work.len() == 1 && work[0] is .Read(.Status { .. })
+    assert s.screen == .Main && complaint(s) == "can't" && work.len() == 1 && work[0] is .Read(.Status { .. })
     // Good news about something else doesn't take this away.
     let _ = answer_status(mut s, [])
-    assert s.failure == .Some("can't")
+    assert complaint(s) == "can't"
 }
 
 test "coming back to the window looks once, in case something was missed" {
@@ -275,14 +275,14 @@ test "a failed read is forgotten once the next one works" {
     let _ = touch(mut s, true, false)
     let work = apply(mut s, .Failed { seq: s.status_seq, kind: .Status, fault: .Io { message: "locked" } })
     // Something changed meanwhile, so it is worth another try.
-    assert s.failure == .Some("locked") && work.len() == 1 && work[0] is .Read(.Status { .. })
+    assert complaint(s) == "locked" && work.len() == 1 && work[0] is .Read(.Status { .. })
     let _ = answer_status(mut s, [])
     assert s.failure is .None
     // Another failure isn't answered by a status.
     let _ = apply(mut s, .Failed { seq: s.refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
     let _ = touch(mut s, true, false)
     let _ = answer_status(mut s, [])
-    assert s.failure == .Some("refs")
+    assert complaint(s) == "refs"
 }
 
 test "reports from the repository that was open before are ignored" {
@@ -302,7 +302,7 @@ test "a change brings the status up to date, whether it worked or not" {
     let _ = answer_status(mut s, [])
     let work = apply(mut s, .Failed { seq: 2, kind: .Change, fault: .Git { command: "git add", output: "index.lock", code: 128 } })
     assert work.len() == 1 && work[0] is .Read(.Status { .. })
-    assert s.failure is .Some(words) && words.contains("index.lock")
+    assert complaint(s).contains("index.lock")
     // The next one works, so the message has done its job.
     let _ = answer_status(mut s, [])
     assert s.failure is .Some(_)
@@ -313,18 +313,18 @@ test "a change brings the status up to date, whether it worked or not" {
 test "a shell that didn't work is mentioned, unless something worse is" {
     let s = opened()
     assert apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } }).len() == 0
-    assert s.failure == .Some("The shell x") && s.screen == .Main
+    assert complaint(s) == "The shell x" && s.screen == .Main
     let s = State.new()
     let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no such folder" } })
     let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
-    assert s.failure == .Some("no such folder")
+    assert complaint(s) == "no such folder"
 }
 
 test "a shell that fails before the repository is open is mentioned all the same" {
     let s = State.new()
     let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
-    assert s.failure == .Some("The shell x")
+    assert complaint(s) == "The shell x"
     // Other messages belong to the repository that was open before.
     let _ = apply(mut s, .Failed { seq: s.refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
     let _ = apply(mut s, .Opened { place: some_place("/other") })
@@ -364,7 +364,7 @@ test "a change that was already waiting doesn't take back the message of the one
     let s = opened()
     s.change_seq = 3
     let _ = apply(mut s, .Failed { seq: 1, kind: .Change, fault: .Git { command: "git commit", output: "the hook said no", code: 1 } })
-    for seq in [2u64, 3] { let _ = apply(mut s, .Changed { seq }); assert s.failure is .Some(words) && words.contains("the hook said no") }
+    for seq in [2u64, 3] { let _ = apply(mut s, .Changed { seq }); assert complaint(s).contains("the hook said no") }
     // This one was asked for with the message in view.
     s.change_seq = 4
     let _ = apply(mut s, .Changed { seq: 4 })

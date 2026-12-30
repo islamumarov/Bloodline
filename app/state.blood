@@ -17,6 +17,22 @@ pub enum SideRow { Title { group: Group, count: u64 }, Ref { at: u64 }, Stash { 
 /// A file in the working tree whose changes are on screen, staged or not. `force` as in `Ask`.
 pub struct WorkPick { path: str, staged: bool, force: bool = false }
 
+/// A line in the two lists of changed files. A file that is changed in both is in both. `movable` is
+/// whether anything in the list can be moved to the other one, `at` a place in the status.
+@derive(Copy, Eq)
+pub enum WorkRow { Title { staged: bool, count: u64, movable: bool }, File { staged: bool, at: u64 } }
+
+/// What went wrong: the command, if there was one, and what it said.
+pub struct Notice { command: str = "", output: str }
+
+pub fn Notice.text(n: Notice) -> str { if n.command.is_empty() { n.output.clone() } else { "${n.command}\n${n.output}" } }
+
+/// A question before something that can't be undone, and what to do on a yes.
+pub struct Confirm { title: str, body: str, verb: str, then: Do }
+
+/// The commit that is being made. By the time it is, the box may hold something else.
+pub struct Committing { seq: u64, message: str }
+
 /// One kind of reading that starts again when something changes on disk. There is never more than
 /// one at a time: if something changes meanwhile, another follows.
 @derive(Copy)
@@ -66,10 +82,26 @@ pub struct State {
     /// The branch and the changed files, once they have been read.
     status: Option<bloodline.core.Status> = .None
     work: Option<WorkPick> = .None
+    work_rows: Vec<WorkRow> = []
+    staged_count: u64 = 0
+    conflicts: u64 = 0
+    unfinished: Option<bloodline.repo.UnfinishedKind> = .None
+
+    /// The commit box. It belongs to the repository and not to what is picked.
+    message: TextBox = TextBox {}
+    /// While Amend is on: what the last commit's message was.
+    amend: Option<str> = .None
+    amend_block: Option<str> = .None
+    committing: Option<Committing> = .None
+    confirm: Option<Confirm> = .None
 
     /// The picked file, as a place in `files`, and what changed in it once that is ready.
     file: Option<u64> = .None
     painted: Option<Painted> = .None
+    /// The number of the answer it came with.
+    painted_seq: u64 = 0
+    /// Some of its hunks were just staged or unstaged, so it is about to change.
+    hunks_sent: bool = false
     diff_failed: bool = false
     mode: DiffMode = .Unified
     diff_rows: RowList = RowList { height: LINE_HEIGHT }
@@ -78,6 +110,8 @@ pub struct State {
     selection: Option<LineSelection> = .None
     /// Text on its way to the clipboard, which only `main` can reach.
     clip: Option<str> = .None
+    /// What is on the clipboard should go into the message.
+    wants_paste: bool = false
 
     /// The number of the newest request of each kind. Answers with an older one are ignored.
     seq: u64 = 0
@@ -96,7 +130,7 @@ pub struct State {
     work_run: Refresh = Refresh {}
     loading: bool = false
     /// What went wrong last, ready to show, and in what.
-    failure: Option<str> = .None
+    failure: Option<Notice> = .None
     failed: Option<Kind> = .None
     /// Whether the window is in front. True from the start, so opening it isn't coming back.
     focused: bool = true
@@ -134,6 +168,26 @@ pub enum Msg {
     Mode { mode: DiffMode }
     /// Shows a diff that was held back for its size.
     LoadAnyway
+    /// The row above the history.
+    Worktree
+    /// The buttons of a changed file. A row's number could mean another file by now.
+    Stage { path: str }
+    Unstage { path: str }
+    Discard { path: str }
+    /// Stages or unstages everything in a list that can be.
+    MoveAll { staged: bool }
+    /// Stages a hunk, or unstages it, of the diff with this number.
+    MoveHunk { hunk: u64, of: u64 }
+    /// Opens the working file on screen in the user's editor.
+    Edit
+    Typed { t: Typing }
+    Amend
+    Commit
+    /// The answers to a question.
+    Confirm
+    Cancel
+    CopyNotice
+    CloseNotice
     Copy
     Search { text: str }
     Drag { part: Part, kind: ui.DragKind, by: f32 }

@@ -40,11 +40,20 @@ priv fn read_index(g: Git, place: Place, paths: [str]) -> Vec<Indexed> needs { s
 priv fn in_conflict(path: str) -> Fault { .Blocked { reason: "$path is in conflict. Resolve it first." } }
 
 priv fn stage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
-    let there: Vec<str> = []
+    let present: Vec<str> = []
+    let missing: Vec<str> = []
     let gone: Vec<str> = []
-    for p in paths { if is_replaced(g, place, p)? { gone.push(p.clone()) } else { there.push(p.clone()) } }
+    for p in paths {
+        if !there("${place.root}/$p") { missing.push(p.clone()) } else if is_replaced(g, place, p)? { gone.push(p.clone()) } else { present.push(p.clone()) }
+    }
+    if missing.len() > 0 {
+        // Because of one name it can't find, Git would leave out all the others. A file made and
+        // deleted since the last look has nothing to stage.
+        let known = read_index(g, place, missing)?
+        for p in missing { if known.any({ line => line.path == p }) { present.push(p.clone()) } }
+    }
     let _ = g.run_paths(place.root, ["rm", "--cached", "-q", "-f"], gone)?
-    let _ = g.run_paths(place.root, ["add", "-A"], there)?
+    let _ = g.run_paths(place.root, ["add", "-A"], present)?
 }
 
 /// Whether a folder stands where this file was. To Git the path would mean everything in it, too.

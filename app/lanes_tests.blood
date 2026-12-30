@@ -33,6 +33,16 @@ test "a history nobody wants any more posts nothing" { provide { Pipe } {
     assert posted(move script, latest, [.History { seq: 7, place: some_place("/r") }]).len() == 0
 } }
 
+/// No program can be started.
+layer NoPrograms: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.io(.NotFound, cmd.program) }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
 /// The same for the read lane.
 priv fn read(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Answer> needs { Pipe } {
     let queue = std.sync.Channel.unbounded<Ask>()
@@ -42,7 +52,7 @@ priv fn read(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Ans
     queue.close()
     let got: Vec<Answer> = []
     let wake = Wake.open() ?? Wake {}
-    provide { bloodline.repo.Repo.Memory(move script) } { read_lane(queue, out, wake.write, wanted) }
+    provide { bloodline.repo.Repo.Memory(move script), NoPrograms } { read_lane(queue, out, wake.write, wanted) }
     while out.try_recv() is .Ok(a) { got.push(move a) }
     if got.len() > 0 { assert wake.clear() == got.len() }
     std.sync.Channel.release(move queue)
@@ -348,4 +358,24 @@ test "closing the window while the shell starts isn't a failure" { provide { std
     assert q.env_ready.is_set() && out.try_recv() is .Err(_)
     q.release()
     std.sync.Channel.release(move out)
+} }
+
+test "why amending is off and what is unfinished come with branches and status" { provide { Pipe } {
+    let script = bloodline.repo.Script { amend_block: .Some("no"), unfinished: .Some(.Merge) }
+    let got = read(move script, [.Refs { seq: 1, place: some_place("/r") }, .Status { seq: 1, place: some_place("/r") }])
+    assert got.len() == 2
+    assert got[0] is .Refs { amend_block: .Some("no"), .. } && got[1] is .Status { unfinished: .Some(.Merge), .. }
+} }
+
+test "a commit is passed on whole, and says that branches moved" { provide { Pipe } {
+    let commit = Ask.Change { seq: 1, place: some_place("/r"), change: .Commit { message: "one\n\ntwo", amend: true } }
+    let got = written(bloodline.repo.Script { refuse: true }, [commit.clone()])
+    assert got[1] is .Failed { seq: 1, fault: .Io { message } , .. } && message == "commit /r one\n\ntwo true"
+    let got = written(bloodline.repo.Script {}, [move commit, staging(2, "/r")])
+    assert got[1] is .Changed { seq: 1, refs: true } && got[2] is .Changed { seq: 2, refs: false }
+} }
+
+test "every file that is to be edited gets opened" { provide { Pipe } {
+    let got = read(bloodline.repo.Script {}, [.Edit { path: "/r/a" }, .Edit { path: "/r/b" }])
+    assert got.len() == 2 && got[0] is .Failed { kind: .Edit, .. } && got[1] is .Failed { kind: .Edit, .. }
 } }

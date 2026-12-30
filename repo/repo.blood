@@ -1,5 +1,9 @@
 namespace bloodline.repo
 
+/// Something Git stopped in the middle of, for the user to finish or give up.
+@derive(Copy, Eq, Show)
+pub enum UnfinishedKind { Merge, Rebase, CherryPick, Revert }
+
 /// Everything the window asks of a repository. Every operation takes its `Place`, so queued work
 /// can never run in the wrong one.
 pub shareable service Repo {
@@ -17,7 +21,8 @@ pub shareable service Repo {
     fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault }
     /// One of the files a commit touched, before and after. `force` shows it even when it is large.
     fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault }
-    /// The branch and every file that differs from HEAD or the index.
+    /// The branch and every file that differs from HEAD or the index. An untracked folder that is a
+    /// repository of its own counts as a submodule: staging it would record only a link.
     fn status(place: Place, halt: Halt) -> bloodline.core.Status fails { Fault }
     /// One of those files: HEAD against the index if `staged`, else the index against the file. The
     /// new side holds what Git would store, so Windows endings don't show up as changes.
@@ -37,6 +42,7 @@ pub shareable service Repo {
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
     /// The way back, for hunks of a staged `work_diff`.
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
+    fn unfinished(place: Place) -> Option<UnfinishedKind>
     /// Commits what is staged, or replaces the last commit with it. Lines starting with # stay.
     fn commit(place: Place, message: str, amend: bool) fails { Fault }
     /// Why the last commit can't be replaced, or none if it can. `commit` fails with `Blocked` for the same.

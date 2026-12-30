@@ -16,6 +16,8 @@ pub enum Ask {
     WorkDiff { seq: u64, place: bloodline.repo.Place, entry: bloodline.core.Entry, staged: bool, force: bool }
     Watch { seq: u64, place: bloodline.repo.Place }
     Change { seq: u64, place: bloodline.repo.Place, change: Change }
+    /// Opens a file in the user's editor.
+    Edit { path: str }
 }
 
 /// Something the user does to the repository. The hunks are those of `d`, as it is on screen.
@@ -25,25 +27,30 @@ pub enum Change {
     Discard { paths: Vec<str> }
     StageHunks { d: bloodline.core.FileDiff, chosen: Vec<u64> }
     UnstageHunks { d: bloodline.core.FileDiff, chosen: Vec<u64> }
+    Commit { message: str, amend: bool }
 }
 
+/// Whether it can move branches or HEAD, and not just files.
+priv fn Change.moves(c: Change) -> bool { c is .Commit { .. } }
+
 @derive(Copy, Eq, Show)
-pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell }
+pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell, Edit }
 
 pub enum Answer {
     Opened { place: bloodline.repo.Place }
     History { seq: u64, part: Vec<bloodline.core.Commit> }
     HistoryDone { seq: u64 }
-    Refs { seq: u64, refs: Vec<bloodline.core.Ref>, stashes: Vec<bloodline.core.Stash>, head: Option<str> }
+    /// `amend_block` says why the last commit can't be amended, if it can't.
+    Refs { seq: u64, refs: Vec<bloodline.core.Ref>, stashes: Vec<bloodline.core.Stash>, head: Option<str>, amend_block: Option<str> = .None }
     Files { seq: u64, files: Vec<bloodline.core.FileChange> }
     Diff { seq: u64, painted: Painted }
-    Status { seq: u64, status: bloodline.core.Status }
+    Status { seq: u64, status: bloodline.core.Status, unfinished: Option<bloodline.repo.UnfinishedKind> = .None }
     /// Something changed on disk.
     Touched { seq: u64, touched: bloodline.repo.Touched }
     /// From now on, Git runs with the environment of the user's shell.
     ShellReady
-    /// The change with this number is made.
-    Changed { seq: u64 }
+    /// The change with this number is made. With `refs` it may have moved branches as well.
+    Changed { seq: u64, refs: bool = false }
     /// `seq` is 0 for work that isn't numbered.
     Failed { seq: u64, kind: Kind, fault: bloodline.repo.Fault }
 }
@@ -59,6 +66,7 @@ pub fn Ask.kind(a: Ask) -> Kind {
         .Status { .. } => .Status
         .Watch { .. } => .Watch
         .Change { .. } => .Change
+        .Edit { .. } => .Edit
     }
 }
 
@@ -110,7 +118,7 @@ pub fn write_lane(shell: str, asks: std.sync.Channel<Ask>, out: std.sync.Channel
         if quitting.load(.Acquire) { break }
         if move ask is .Change { seq, place, change } {
             match try make(place, change) {
-                .Ok(_) => post(out, wake, .Changed { seq })
+                .Ok(_) => post(out, wake, .Changed { seq, refs: change.moves() })
                 .Err(fault) => post(out, wake, .Failed { seq, kind: .Change, fault })
             }
         }
@@ -124,12 +132,13 @@ priv fn make(place: bloodline.repo.Place, change: Change) needs { bloodline.repo
         .Discard { paths } => bloodline.repo.Repo.discard(place, paths)?
         .StageHunks { d, chosen } => bloodline.repo.Repo.stage_hunks(place, d, chosen)?
         .UnstageHunks { d, chosen } => bloodline.repo.Repo.unstage_hunks(place, d, chosen)?
+        .Commit { message, amend } => bloodline.repo.Repo.commit(place, message, amend)?
     }
 }
 
 /// Does the short reads until `asks` is closed. The status, files and diffs stop early, without an answer, once
 /// `wanted` holds another number: somebody clicked on, and the next one shouldn't have to wait.
-pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe } {
+pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe, std.sys.Process } {
     loop {
         let waiting: Vec<Ask> = []
         waiting.push(asks.recv() catch { _ => break })
@@ -137,13 +146,13 @@ pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wak
         // Clicking through commits asks for files faster than Git reads them. Only the last counts.
         for i in 0..waiting.len() {
             let replaced = false
-            for j in i + 1..waiting.len() { if waiting[j].kind() == waiting[i].kind() { replaced = true } }
+            for j in i + 1..waiting.len() { if waiting[j].kind() == waiting[i].kind() && waiting[i].kind() != .Edit { replaced = true } }
             if !replaced { answer(waiting[i], out, wake, wanted) }
         }
     }
 }
 
-priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe } {
+priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe, std.sys.Process } {
     match ask {
         .Open { path } => match try bloodline.repo.Repo.open(path) {
             .Ok(place) => post(out, wake, .Opened { place })
@@ -177,10 +186,11 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
         .Status { seq, place } => {
             let halt = bloodline.repo.Halt { latest: wanted.status, mine: seq }
             match try bloodline.repo.Repo.status(place, halt) {
-                .Ok(status) => post(out, wake, .Status { seq, status })
+                .Ok(status) => post(out, wake, .Status { seq, status, unfinished: bloodline.repo.Repo.unfinished(place) })
                 .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Status, fault }) }
             }
         }
+        .Edit { path } => if (try open_in_editor("", path)) is .Err(fault) { post(out, wake, .Failed { seq: 0, kind: .Edit, fault: move fault }) }
         // Other lanes' work.
         .History { .. } | .Watch { .. } | .Change { .. } => {}
     }
@@ -195,7 +205,7 @@ priv fn read_files(place: bloodline.repo.Place, id: str, parent: Option<str>, un
 priv fn read_refs(seq: u64, place: bloodline.repo.Place) -> Answer needs { bloodline.repo.Repo } fails { bloodline.repo.Fault } {
     let refs = bloodline.repo.Repo.refs(place)?
     let stashes = bloodline.repo.Repo.stashes(place)?
-    .Refs { seq, refs, stashes, head: bloodline.repo.Repo.head(place)? }
+    .Refs { seq, refs, stashes, head: bloodline.repo.Repo.head(place)?, amend_block: bloodline.repo.Repo.amend_block(place)? }
 }
 
 /// The numbers of what the window waits for now, and of the watch that is on.
@@ -277,7 +287,7 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
             // Counting how far branches are ahead can take seconds. Nothing else waits for that.
             .Read(ask) => {
                 q.wanted.note(ask)
-                let _ = match ask.kind() { .Files | .Diff => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) }
+                let _ = match ask.kind() { .Files | .Diff | .Edit => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) }
             }
             .Write(ask) => { let _ = q.changes.send(move ask) }
             .Watch(ask) => { q.wanted.note(ask); let _ = q.watches.send(move ask) }

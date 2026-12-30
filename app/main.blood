@@ -39,7 +39,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
     let s = State.new()
@@ -90,6 +90,12 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
             if s.clip is .Some(text) {
                 let _ = r.with_window(.Main, { mut w => let _ = w.clipboard_write(text) })
                 s.clip = .None
+            }
+            if s.wants_paste {
+                s.wants_paste = false
+                let text: Option<str> = .None
+                let _ = r.with_window(.Main, { mut w => text = w.clipboard_read() })
+                if text is .Some(words) { let _ = update(mut s, .Typed { t: .Insert { text: words.clone() } }); r.invalidate_all() }
             }
             // A turn draws before it takes answers, so rows show up one turn after they arrive.
             if first_rows == 0 && arrived { first_rows = now - started; first_rows_frame = turns }

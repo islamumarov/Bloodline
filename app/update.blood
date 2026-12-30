@@ -2,6 +2,8 @@ namespace bloodline
 
 /// Changes the state for something the user did. Touches nothing outside it.
 pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
+    // A question has to be answered before anything else. The caret is told that it is gone.
+    if s.confirm is .Some(_) && !(m is .Resized { .. } || m is .Confirm || m is .Cancel || m is .Quit || m is .Typed { t: .Focus { .. } }) { return [] }
     match move m {
         .Wake => {}
         .Wheel { part, dy } => match part {
@@ -15,7 +17,24 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         }
         .Line { row, right, extend } => select_line(mut s, row, right, extend)
         .Mode { mode } => switch_mode(mut s, mode)
-        .LoadAnyway => return if s.file is .Some(at) { ask_diff(mut s, at, true) } else { [] }
+        .LoadAnyway => {
+            if s.work is .Some(w) { s.work = .Some(WorkPick { path: w.path.clone(), staged: w.staged, force: true }); drop_diff(mut s); return compare_again(mut s) }
+            return if s.file is .Some(at) { ask_diff(mut s, at, true) } else { [] }
+        }
+        .Worktree => return pick_worktree(mut s)
+        .Stage { path } => return stage(mut s, .Some(path))
+        .Unstage { path } => return unstage(mut s, .Some(path))
+        .Discard { path } => return discard(mut s, path)
+        .MoveAll { staged } => return if staged { unstage(mut s, .None) } else { stage(mut s, .None) }
+        .MoveHunk { hunk, of } => return move_hunk(mut s, hunk, of)
+        .Edit => return edit_file(s)
+        .Typed { t } => type_in(mut s, move t)
+        .Amend => switch_amend(mut s)
+        .Commit => return commit(mut s)
+        .Confirm => { if std.mem.replace(mut s.confirm, .None) is .Some(c) { let Confirm { then, .. } = move c; return go(mut s, move then) } }
+        .Cancel => s.confirm = .None
+        .CopyNotice => { if s.failure is .Some(n) { s.clip = .Some(n.text().trim_end().clone()) } }
+        .CloseNotice => { s.failure = .None; s.failed = .None; s.fit() }
         .Copy => { if s.painted is .Some(p) && s.selection is .Some(sel) {
             let text = copied_text(p.diff, sel)
             // Writing nothing would empty the clipboard.
@@ -37,7 +56,7 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         .Row { part, row } => return match part {
             .Sidebar => side_click(mut s, row)
             .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone(), .None) } else { [] }
-            .Files => pick_file(mut s, row)
+            .Files => if s.pick == .WorkingTree { open_work(mut s, row) } else { pick_file(mut s, row) }
         }
         .Search { text } => search(mut s, text)
         .Drag { part, kind, by } => s.drag(part, kind, by)
@@ -60,9 +79,11 @@ priv fn pick(mut s: State, move c: bloodline.core.Commit, untracked: Option<str>
     [.Read(move ask)]
 }
 
-/// Moves the selection and drops what was shown for the last one.
-priv fn select(mut s: State, id: str) {
-    s.pick = .Commit { id: id.clone() }
+priv fn select(mut s: State, id: str) { leave(mut s, .Commit { id: id.clone() }) }
+
+/// Moves on to something else and drops what was shown for the last one.
+fn leave(mut s: State, move to: Pick) {
+    s.pick = to
     s.picked = .None
     s.files_seq += 1
     s.files = []
@@ -72,7 +93,8 @@ priv fn select(mut s: State, id: str) {
     s.file = .None
     s.work = .None
     drop_diff(mut s)
-    s.failure = .None
+    // Other messages aren't about what was picked.
+    if s.failed == .Some(.Files) || s.failed == .Some(.Diff) { s.failure = .None; s.failed = .None }
     s.fit()
 }
 
@@ -93,9 +115,10 @@ priv fn ask_diff(mut s: State, at: u64, force: bool) -> Vec<Do> {
 
 /// Forgets the diff on screen, and any still on its way. The selection stays until it is known
 /// whether the next one has the same lines.
-priv fn drop_diff(mut s: State) {
+fn drop_diff(mut s: State) {
     s.diff_seq += 1
     s.painted = .None
+    s.hunks_sent = false
     s.diff_failed = false
     s.work_run = Refresh {}
     s.diff_rows.restart(0)
@@ -153,7 +176,7 @@ priv fn jump(mut s: State, id: str) -> Vec<Do> {
     work
 }
 
-priv fn place_of(s: State, id: str) -> Option<u64> {
+fn place_of(s: State, id: str) -> Option<u64> {
     for i in 0..s.commits.len() { if s.commits[i].id == id { return .Some(i) } }
     .None
 }
@@ -193,7 +216,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
     match move a {
         .Opened { place } => {
             // The shell can fail before the repository is open. That is still worth knowing.
-            let words: Option<str> = if s.failed == .Some(.Shell) { s.failure.clone() } else { .None }
+            let words: Option<Notice> = if s.failed == .Some(.Shell) { s.failure.clone() } else { .None }
             start_over(mut s, .Main)
             if words is .Some(_) { s.failure = words; s.failed = .Some(.Shell); s.fit() }
             s.loading = true
@@ -246,16 +269,25 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             return work
         }
         // The status comes up to date at once, without waiting for the watch to notice.
-        .Changed { seq } => { if seq > s.unseen { worked(mut s, .Change) }; return ask_status(mut s) }
-        .Status { seq, status } => {
+        .Changed { seq, refs } => {
+            if seq > s.unseen { worked(mut s, .Change) }
+            committed(mut s, seq, true)
+            let work = ask_status(mut s)
+            if refs { work.append_move(ask_refs(mut s)) }
+            return work
+        }
+        .Status { seq, status, unfinished } => {
             if seq != s.status_seq { return [] }
             worked(mut s, .Status)
             s.status = .Some(status)
+            s.unfinished = unfinished
+            list_work(mut s)
+            if why_no_amend_now(s) is .Some(_) { stop_amending(mut s) }
             let work = compare_again(mut s)
             work.append_move(status_done(mut s))
             return work
         }
-        .Refs { seq, refs, stashes, head } => {
+        .Refs { seq, refs, stashes, head, amend_block } => {
             if seq != s.refs_seq { return [] }
             worked(mut s, .Refs)
             let moved = s.refs_ready && tips(refs, head) != tips(s.refs, s.head)
@@ -269,7 +301,10 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             }
             s.refs = refs
             s.stashes = stashes
+            // Another commit is the last one now, or it is pushed.
+            if s.head != head || amend_block is .Some(_) { stop_amending(mut s) }
             s.head = head
+            s.amend_block = amend_block
             s.refs_ready = true
             list_side(mut s)
             let work = refs_done(mut s)
@@ -292,6 +327,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             if s.painted is .None { s.diff_rows.restart(0) }
             s.diff_rows.count = painted.rows(s.mode)
             s.painted = .Some(painted)
+            s.painted_seq = seq
+            s.hunks_sent = false
             s.fit()
             s.hold_left()
             return work_done(mut s)
@@ -313,9 +350,10 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 }
                 // Always shown, because the user asked for it. Some of it may have been done.
                 // Changes that wait already may work, but that doesn't make up for this one.
-                .Change => { s.unseen = std.num.max(seq, s.change_seq); work = ask_status(mut s) }
+                .Change => { s.unseen = std.num.max(seq, s.change_seq); s.hunks_sent = false; committed(mut s, seq, false); work = ask_status(mut s) }
                 // Git still works, perhaps with other settings. Any other trouble matters more.
                 .Shell => if s.failure is .Some(_) { return [] }
+                .Edit => {}
             }
             s.failure = .Some(explain(fault))
             s.failed = .Some(kind)
@@ -414,12 +452,12 @@ priv fn pick_late(mut s: State, from: u64) -> Vec<Do> {
 }
 
 /// Compares the open working file again, or closes it when nothing of it is changed any more.
-priv fn compare_again(mut s: State) -> Vec<Do> {
+fn compare_again(mut s: State) -> Vec<Do> {
     let .Some(w) = s.work else { return [] }
     let .Some(place) = s.place else { return [] }
     if s.status is .Some(status) {
         for e in status.entries {
-            if e.path != w.path || (if w.staged { e.staged } else { e.unstaged }) == .Same { continue }
+            if e.path != w.path || !is_in(e, w.staged) { continue }
             // A file that is written to all the time would never be shown if each change started over.
             if s.work_run.busy { s.work_run.again = true; return [] }
             s.work_run.busy = true
@@ -489,15 +527,16 @@ pub fn ago(now: i64, time: i64) -> str {
 }
 
 /// Git's command and own words where there are any.
-pub fn explain(fault: bloodline.repo.Fault) -> str {
-    match fault {
-        .Git { command, output, .. } => "$command\n$output"
+pub fn explain(fault: bloodline.repo.Fault) -> Notice {
+    let output = match fault {
+        .Git { command, output, code } => return Notice { command: command.clone(), output: if output.trim().is_empty() { "It ended with code $code and said nothing." } else { output.trim_end().clone() } }
         .Io { message } => message.clone()
         .Blocked { reason } => reason.clone()
         .Rejected { output } => output.clone()
         .Unmerged { branch } => "$branch has commits that aren't merged"
         .Diverged => "The branches have diverged"
-        .Stale => "The file changed in the meantime"
+        .Stale => "The file changed. Check it and try again."
         .Cancelled => "Stopped"
     }
+    Notice { output }
 }

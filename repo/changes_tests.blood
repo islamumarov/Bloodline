@@ -459,3 +459,20 @@ test "files wait on their own disk while Git brings back others" { provide { std
     place.root = "/dev"
     assert (try aside_folder(place)) is .Err(.Io { message }) && !message.contains(place.git_dir)
 } }
+
+test "staging leaves out files that are gone by now" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("a", "2\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        // A build makes and deletes files like this all the time.
+        Repo.stage(t.place(), ["a", "build.tmp"])?
+        assert staged_names(mut t)? == "M\ta"
+        Repo.stage(t.place(), ["build.tmp"])?
+        // One that Git knows is staged as deleted.
+        let _ = t.run("rm", ["a"])?
+        Repo.stage(t.place(), ["a", "build.tmp"])?
+    }
+    assert staged_names(mut t)? == "D\ta"
+} }

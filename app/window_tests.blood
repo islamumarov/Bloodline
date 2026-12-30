@@ -17,6 +17,9 @@ pub fn filled() -> State {
     s
 }
 
+/// What the message about a failure says.
+fn complaint(s: State) -> str { if s.failure is .Some(n) { n.text() } else { "" } }
+
 /// The window as it would be on screen, ready for clicks.
 pub fn scene(s: State) -> ui.Scene<Msg> {
     let w = ui.Scene.open<Msg>(8192, s.size.w, s.size.h)
@@ -66,7 +69,7 @@ test "a failed file list says so, but not for an earlier pick" {
     let _ = apply(mut s, .Failed { seq: 2, kind: .Files, fault: .Io { message: "old trouble" } })
     assert s.failure is .None
     let _ = apply(mut s, .Failed { seq: 3, kind: .Files, fault: .Io { message: "trouble" } })
-    assert s.failure == .Some("trouble") && s.files_ready
+    assert complaint(s) == "trouble" && s.files_ready
     let _ = update(mut s, .Row { part: .History, row: 2 })
     assert s.failure is .None
 }
@@ -216,7 +219,7 @@ test "a failure takes its room from the lists, so their last rows can still be r
     let before = s.rows.view
     let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no" } })
     assert s.rows.view < before
-    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = update(mut s, .CloseNotice)
     assert s.rows.view == before
 }
 
@@ -232,7 +235,8 @@ test "clicks land on the row that is drawn there" {
     let w = scene(s)
     let l = s.layout()
     let x = l.sidebar + 2.0 * GAP + 200.0
-    let y = HEADER_HEIGHT + CARD_PAD + 24.0 * 1.0 + 12.0
+    // Below the working tree and the first commit.
+    let y = HEADER_HEIGHT + CARD_PAD + 24.0 * 2.0 + 12.0
     mouse(mut w, mut s, .Down { x, y })
     mouse(mut w, mut s, .Up { x, y })
     assert s.pick == .Commit { id: "b" }
@@ -279,7 +283,7 @@ test "draws at 900×600 and 1600×1000" {
         // The lists end where the state thinks they do.
         let l = s.layout()
         assert HEADER_HEIGHT + l.history + GAP + l.details + GAP == size.h
-        assert s.rows.view == l.history - 2.0 * CARD_PAD && s.side_rows.view == l.body - 2.0 * CARD_PAD
+        assert s.rows.view == l.history - 2.0 * CARD_PAD - ROW_HEIGHT && s.side_rows.view == l.body - 2.0 * CARD_PAD
         assert s.file_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT + GAP + l.message == l.details && s.diff_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT == l.details
     }
 }

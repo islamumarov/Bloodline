@@ -1,4 +1,4 @@
-/// The lower half: the files of the picked commit, and its message.
+/// The lower half: the files of the picked commit, and its message. `worktree` has the other half.
 namespace bloodline
 
 /// Longer messages are cut. Laying out megabytes of text would hold up the window.
@@ -6,6 +6,7 @@ priv const MAX_MESSAGE: u64 = 20_000
 
 pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
+    if s.pick == .WorkingTree { draw_work_files(s, k, mut v); return }
     let room = s.layout().files - 2.0 * CARD_PAD - 36.0
     let at = s.file_rows.shown()
     v.list("files", ui.Box { h: .Fill }, at) { mut v =>
@@ -23,7 +24,10 @@ pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn files_title(s: State) -> str {
-    if s.pick == .WorkingTree { return "Pick a commit to see its files" }
+    if s.pick == .WorkingTree {
+        let .Some(status) = s.status else { return if s.failed == .Some(.Status) { "Couldn't read the changed files" } else { "Looking for changed files" } }
+        return if status.entries.len() == 0 { "Nothing to commit" } else { "On ${status.branch ?? "no branch"}" }
+    }
     if s.files_failed { return "Couldn't read the files. Click again to retry" }
     // A tag can stand for something else than a commit, which the history never shows.
     if s.picked is .None { return if s.loading { "Still reading the history" } else { "This isn't a commit in the history" } }
@@ -36,7 +40,7 @@ pub fn file_text(f: bloodline.core.FileChange) -> str {
 }
 
 /// The letter Git uses, and its colour.
-priv fn mark(kind: bloodline.core.Change) -> (str, ui.Color) {
+fn mark(kind: bloodline.core.Change) -> (str, ui.Color) {
     match kind {
         .Added => ("A", lane_color(1))
         .Untracked => ("?", lane_color(1))

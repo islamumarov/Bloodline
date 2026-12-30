@@ -3,13 +3,13 @@ namespace bloodline
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let k = Look.new(mut v)
     let ground = v.style(ui.Style { bg: .Some(k.theme.bg) })
-    v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
-        draw_header(s, k, mut v)
-        if s.failure is .Some(words) {
-            let warn = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
-            v.row("failure", ui.Box { h: .Fixed { pt: FAILURE_HEIGHT }, pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 6.0 }, style: k.line }) { mut v => v.text_box("words", words, .Fill, .Hug, warn) }
+    v.stack("layers", ui.Box.fill()) { mut v =>
+        v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
+            draw_header(s, k, mut v)
+            draw_notice(s, k, mut v)
+            if s.screen == .Main { draw_body(s, k, mut v) }
         }
-        if s.screen == .Main { draw_body(s, k, mut v) }
+        draw_confirm(s, k, mut v)
     }
 }
 
@@ -53,12 +53,15 @@ priv fn draw_body(s: State, k: Look, mut v: ui.View<Msg>) {
         card(k, mut v, "sidebar", .Fixed { pt: l.sidebar }, .Fill, .Sidebar) { mut v => draw_sidebar(s, k, mut v) }
         divider(s, mut v, .Sidebar)
         v.col("main", ui.Box { h: .Fill }) { mut v =>
-            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History) { mut v => draw_history(s, k, mut v) }
+            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History) { mut v =>
+                draw_worktree_row(s, k, mut v)
+                draw_history(s, k, mut v)
+            }
             divider(s, mut v, .History)
             v.row("details", ui.Box { h: .Fixed { pt: l.details } }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed { pt: l.files }, h: .Fill, gap: GAP }) { mut v =>
                     card(k, mut v, "files", .Fill, .Fill, .Files) { mut v => draw_files(s, k, mut v) }
-                    v.col("message", ui.Box { h: .Fixed { pt: l.message }, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => draw_message(s, k, mut v) }
+                    v.col("message", ui.Box { h: .Fixed { pt: l.message }, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => if s.pick == .WorkingTree { draw_commit_box(s, k, mut v) } else { draw_message(s, k, mut v) } }
                 }
                 divider(s, mut v, .Files)
                 v.col("diff", ui.Box { h: .Fill, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => draw_diff(s, k, mut v) }

@@ -1,0 +1,172 @@
+/// The working tree: its row above the history, the two lists, and the box for the commit.
+namespace bloodline
+
+/// Around the text of the message.
+pub const BOX_PAD: f32 = 6.0
+/// The line with Amend and Commit, and the space above it.
+pub const COMMIT_LINE: f32 = 34.0
+priv const ROW_BUTTON: f32 = 20.0
+
+pub fn draw_worktree_row(s: State, k: Look, mut v: ui.View<Msg>) {
+    let text = "Working tree"
+    if s.status is .Some(status) { text = if status.entries.len() == 0 { "$text: nothing changed" } else { "$text: ${status.entries.len()} changed" } }
+    let ring = v.style(ui.Style { border: .Some(k.theme.muted), border_w: 1.5, radius: 4.5 })
+    v.row("worktree", ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }, style: if s.pick == .WorkingTree { k.picked } else { k.row } }) { mut v =>
+        // A ring, because it isn't a commit yet.
+        v.row("place", ui.Box { w: .Fixed { pt: LANE }, h: .Hug, justify: .Center }) { mut v => v.rect("ring", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: ring }) }
+        k.one_line(mut v, "text", text, .Fill, k.plain)
+    }
+    v.on_click(.Worktree)
+}
+
+pub fn draw_work_files(s: State, k: Look, mut v: ui.View<Msg>) {
+    let room = s.layout().files - 2.0 * CARD_PAD - 36.0
+    let at = s.file_rows.shown()
+    v.list("files", ui.Box { h: .Fill }, at) { mut v =>
+        for row in at.first..at.end {
+            match s.work_rows[row] {
+                .Title { staged, count, movable } => v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 } }) { mut v =>
+                    v.text("title", if staged { "STAGED" } else { "CHANGES" }, k.title)
+                    k.one_line(mut v, "count", "$count", .Fill, k.title)
+                    if movable { k.button(mut v, "all", if staged { "Unstage all" } else { "Stage all" }, .Quiet, true, .MoveAll { staged }) }
+                }
+                .File { staged, at } => { if s.status is .Some(status) { work_file(s, k, mut v, row, status.entries[at], staged, room) } }
+            }
+        }
+    }
+}
+
+priv fn work_file(s: State, k: Look, mut v: ui.View<Msg>, row: u64, e: bloodline.core.Entry, staged: bool, room: f32) {
+    let open = s.work is .Some(w) && w.path == e.path && w.staged == staged
+    let (letter, ink) = mark(if staged { e.staged } else { e.unstaged })
+    let sign = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(12.0, 0) })
+    let undo = !staged && is_discardable(e)
+    let move_it = is_movable(e, staged)
+    let left = room - (if undo { ROW_BUTTON } else { 0.0 }) - (if move_it { ROW_BUTTON } else { 0.0 })
+    v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 }, style: if open { k.picked } else { k.row } }) { mut v =>
+        v.text_box("kind", letter, .Fixed { pt: 12.0 }, .Hug, sign)
+        k.name(mut v, "path", entry_text(e, staged), left, k.plain)
+        v.row("buttons", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            if undo { row_button(k, mut v, "discard", "arrow.uturn.backward", "Discard ${e.path}", .Discard { path: e.path.clone() }) }
+            if move_it {
+                if staged { row_button(k, mut v, "unstage", "minus", "Unstage ${e.path}", .Unstage { path: e.path.clone() }) } else { row_button(k, mut v, "stage", "plus", "Stage ${e.path}", .Stage { path: e.path.clone() }) }
+            }
+        }
+    }
+    v.on_click(.Row { part: .Files, row })
+}
+
+/// `words` are for screen readers.
+priv fn row_button(k: Look, mut v: ui.View<Msg>, key: str, symbol: str, words: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed { pt: ROW_BUTTON }, h: .Fixed { pt: ROW_BUTTON }, align: .Center, justify: .Center, style: k.push }) { mut v => v.system_symbol("symbol", symbol, 14.0, 11.0, 0u8, .Color { color: k.theme.muted }) }
+    v.on_click(move msg)
+    v.describe_click_label(words)
+}
+
+/// The name in one of the lists, with the old one if it was renamed there.
+pub fn entry_text(e: bloodline.core.Entry, staged: bool) -> str {
+    let kind = if staged { e.staged } else { e.unstaged }
+    if (kind == .Renamed || kind == .Copied) && e.old_path is .Some(old) { "$old → ${e.path}" } else { e.path.clone() }
+}
+
+pub fn draw_commit_box(s: State, k: Look, mut v: ui.View<Msg>) {
+    let why: Option<str> = .None
+    v.stack("commit", ui.Box { h: .Fill }) { mut v =>
+        v.col("parts", ui.Box { h: .Fill }) { mut v =>
+            draw_message_box(s, k, mut v)
+            v.row("line", ui.Box { h: .Fixed { pt: COMMIT_LINE }, gap: 8.0, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0 } }) { mut v =>
+                let block = why_no_amend_now(s)
+                let amend = v.scope_id().child("amend")
+                k.tick(mut v, "amend", "Amend", s.amend is .Some(_), block is .None, .Amend)
+                if v.hover_within(amend) { why = block }
+                let reason = why_no_commit(s)
+                k.one_line(mut v, "reason", reason ?? "", .Fill, k.quiet)
+                k.button(mut v, "commit", "Commit", .Main, reason is .None, .Commit)
+            }
+        }
+        // Over the message, where there is room for a sentence.
+        if why is .Some(words) {
+            v.col("why", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: COMMIT_LINE } }) { mut v => k.tip(mut v, "tip", words) }
+        }
+    }
+}
+
+priv fn draw_message_box(s: State, k: Look, mut v: ui.View<Msg>) {
+    let b = s.message
+    let font = ui.Font.sized(12.0, ui.FACE_MONO)
+    let column = v.measure_text("0000000000", font) / 10.0
+    let ink = v.style(ui.Style { color: .Some(k.theme.text), font })
+    let hint = v.style(ui.Style { color: .Some(k.theme.subtle), font })
+    let chosen = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1d4ed8, 0.55)) })
+    let caret = v.style(ui.Style { bg: .Some(k.theme.text) })
+    let field = v.style(ui.Style { bg: .Some(k.theme.bg), border_w: 1.0, border: .Some(if b.focused { k.theme.muted } else { k.theme.border }), radius: 6.0 })
+    let at = b.shown.shown()
+    let here = b.row_of(b.to)
+    v.col("message", ui.Box { h: .Fill, pad: ui.Insets.xy(BOX_PAD, BOX_PAD), style: field }) { mut v =>
+        v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+            for row in at.first..at.end {
+                let r = b.rows[row]
+                // What an input method is working on isn't in the text yet, but it is where it will be.
+                let with_new = row == here && !b.composing.is_empty()
+                let before = if with_new { b.text[r.start..b.to].clone() } else { "" }
+                let text = if with_new { "$before${b.composing}${b.text[b.to..r.end]}" } else { b.text[r.start..r.end].clone() }
+                let (from, to) = if with_new { (before.len(), before.len() + b.composing.len()) } else { (within_row(b.start(), r), within_row(b.end(), r)) }
+                // A selected line ending is half a letter wide.
+                let ending: f32 = if !with_new && b.start() <= r.end && b.end() > r.end { 0.5 } else { 0.0 }
+                v.stack_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT } }) { mut v =>
+                    if to > from || ending > 0.0 {
+                        v.row("chosen", ui.Box { h: .Fill }) { mut v =>
+                            v.spacer("before", .Fixed { pt: columns_in(text[0..from]).to_f32() * column }, .Fixed { pt: 1.0 })
+                            v.rect("mark", ui.Box { w: .Fixed { pt: (columns_in(text[from..to]).to_f32() + ending) * column }, h: .Fill, style: chosen })
+                        }
+                    }
+                    if b.text.is_empty() && b.composing.is_empty() { v.text_box("hint", "Message", .Fill, .Fixed { pt: LINE_HEIGHT }, hint) } else { cells(mut v, text, column, ink) }
+                    if b.focused && row == here {
+                        v.row("caret", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                            v.spacer("before", .Fixed { pt: columns_in(text[0..if with_new { to } else { b.to - r.start }]).to_f32() * column }, .Fixed { pt: 1.0 })
+                            v.rect("bar", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 15.0 }, style: caret })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        let at = b.near(b.row_under(e.y - BOX_PAD), (e.x - BOX_PAD) / std.num.max(column, 1.0))
+        match move e.kind {
+            .Down { button: .Left, clicks } => .Send(.Typed { t: .Press { to: at, clicks, extend: e.mods.shift } })
+            .Move => if b.held { .Send(.Typed { t: .Place { to: at, extend: true } }) } else { .Pass }
+            .Up { .. } | .Cancel => if b.held { .Send(.Typed { t: .Release }) } else { .Pass }
+            .Wheel { dy, .. } => .Send(.Typed { t: .Scroll { dy } })
+            .Key { key, .. } => if b.key(key, e.mods) is .Some(t) { .Send(.Typed { t }) } else { .Pass }
+            .Text { text } => .Send(.Typed { t: .Insert { text: text.clone() } })
+            .Composing { text, .. } => .Send(.Typed { t: .Compose { text: text.clone() } })
+            .Focus => .Send(.Typed { t: .Focus { on: true } })
+            .Blur => .Send(.Typed { t: .Focus { on: false } })
+            _ => .Pass
+        }
+    }
+}
+
+/// A place in the text as one in a row, or at its nearer end.
+priv fn within_row(at: u64, r: TextRow) -> u64 { std.num.min(std.num.max(at, r.start), r.end) - r.start }
+
+/// Every letter in the columns it is counted for, so the caret and clicks are where it is drawn.
+/// Other scripts come from other fonts, whose letters have widths of their own.
+priv fn cells(mut v: ui.View<Msg>, text: str, column: f32, ink: ui.StyleId) {
+    v.row("cells", ui.Box { h: .Fill }) { mut v =>
+        let at: u64 = 0
+        let n: u64 = 0
+        while at < text.len() {
+            let end = at
+            while end < text.len() && text.byte(end) >= 0x20 && text.byte(end) < 0x7f { end += 1 }
+            // An accent of its own belongs to the letter before it.
+            if end < text.len() && end > at + 1 { end -= 1 }
+            if end == at || (end < text.len() && end == at + 1) { end = std.text.next_grapheme(text, at) }
+            let piece = text[at..end]
+            v.text_box("c$n", written_out(piece), .Fixed { pt: columns_in(piece).to_f32() * column }, .Fixed { pt: LINE_HEIGHT }, ink)
+            at = end
+            n += 1
+        }
+    }
+}

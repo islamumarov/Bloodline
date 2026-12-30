@@ -1,0 +1,444 @@
+/// The working tree screen: both lists, the commit box, what it asks before, and what goes wrong.
+namespace bloodline
+
+priv fn file_entry(path: str, staged: bloodline.core.Change, unstaged: bloodline.core.Change) -> bloodline.core.Entry {
+    bloodline.core.Entry { staged, unstaged, ..some_entry(path) }
+}
+
+/// Answers the newest request for the status with these files.
+priv fn report(mut s: State, move entries: Vec<bloodline.core.Entry>, unfinished: Option<bloodline.repo.UnfinishedKind> = .None) -> Vec<Do> {
+    let _ = touch(mut s, true, false)
+    let seq = s.status_seq
+    apply(mut s, .Status { seq, status: bloodline.core.Status { branch: .Some("main"), entries }, unfinished })
+}
+
+/// The window with these files changed.
+priv fn working(move entries: Vec<bloodline.core.Entry>) -> State {
+    let s = filled()
+    let _ = report(mut s, move entries)
+    s
+}
+
+/// Both lists as text: a title, then its files.
+priv fn work_text(s: State) -> str {
+    let out = ""
+    for r in s.work_rows {
+        match r {
+            .Title { staged, count, .. } => out.push("${if staged { "STAGED" } else { "CHANGES" }} $count:")
+            .File { at, .. } => out.push(if s.status is .Some(st) { " ${st.entries[at].path}" } else { "" })
+        }
+        out.push(";")
+    }
+    out
+}
+
+/// The only change that was asked for.
+priv fn the_change(work: Vec<Do>) -> Option<Change> {
+    if work.len() == 1 && work[0] is .Write(.Change { change, .. }) { .Some(change.clone()) } else { .None }
+}
+
+fn typed(mut s: State, text: str) { let _ = update(mut s, .Typed { t: .Insert { text: text.clone() } }) }
+
+/// Shows the working file `path` with one changed line in each of `n` places.
+priv fn with_hunks(n: u64) -> State {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let work = update(mut s, .Row { part: .Files, row: 2 })
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { staged: false, .. })
+    let old = ""
+    let new = ""
+    for i in 0..n * 20 { old.push("$i\n"); new.push(if i % 20 == 10 { "new\n" } else { "$i\n" }) }
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", old, new) })
+    s
+}
+
+/// Clicks on the words `text` wherever they are.
+priv fn click_on(mut w: ui.Scene<Msg>, mut s: State, text: str) fails { std.NotFound } {
+    let at = only(w, text)?
+    click(mut w, mut s, at.x + 2.0, at.y)
+}
+
+test "staged and unstaged lists split a file changed in both" {
+    let s = working([file_entry("a", .Modified, .Modified), file_entry("b", .Added, .Same), file_entry("c", .Same, .Untracked)])
+    assert work_text(s) == "STAGED 2:; a; b;CHANGES 2:; a; c;"
+    let w = scene(s)
+    assert says(w, "STAGED") && says(w, "CHANGES") && says(w, "Working tree: 3 changed")
+    // Each half has a diff of its own.
+    let work = update(mut s, .Row { part: .Files, row: 1 })
+    assert work[0] is .Read(.WorkDiff { staged: true, entry, .. }) && entry.path == "a"
+    let work = update(mut s, .Row { part: .Files, row: 4 })
+    assert work[0] is .Read(.WorkDiff { staged: false, entry, .. }) && entry.path == "a"
+    // It is being read already, and titles show nothing.
+    assert update(mut s, .Row { part: .Files, row: 4 }).len() == 0 && update(mut s, .Row { part: .Files, row: 0 }).len() == 0
+}
+
+test "the row above the history opens the working tree again, with its first file" {
+    let s = working([file_entry("b", .Same, .Modified)])
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("x")] })
+    let files_seq = s.files_seq
+    let w = scene(s)
+    click_on(mut w, mut s, "Working tree: 1 changed")?
+    assert s.pick == .WorkingTree && s.picked is .None && s.files.len() == 0 && s.file is .None
+    assert s.work is .Some(open) && open.path == "b" && !open.staged
+    // What was still being read for the commit has no place here.
+    let _ = apply(mut s, .Files { seq: files_seq, files: [some_file("late")] })
+    assert s.files.len() == 0 && work_text(s) == "STAGED 0:;CHANGES 1:; b;"
+    let _ = report(mut s, [])
+    assert work_text(s) == "" && s.work is .None && says(scene(s), "Working tree: nothing changed")
+}
+
+test "the buttons of a row stage, unstage and discard it" {
+    let s = working([file_entry("a", .Modified, .Same), file_entry("b", .Same, .Modified), file_entry("c", .Same, .Untracked)])
+    assert the_change(update(mut s, .Stage { path: "b" })) is .Some(.Stage { paths }) && paths == ["b"]
+    assert the_change(update(mut s, .Unstage { path: "a" })) is .Some(.Unstage { paths }) && paths == ["a"]
+    // What isn't in that list any more is left alone.
+    assert update(mut s, .Stage { path: "a" }).len() == 0 && update(mut s, .Unstage { path: "b" }).len() == 0
+    assert update(mut s, .Stage { path: "gone" }).len() == 0
+    let seq = s.change_seq
+    let work = update(mut s, .MoveAll { staged: false })
+    assert work[0] is .Write(.Change { seq: next, .. }) && next == seq + 1
+    assert the_change(work) is .Some(.Stage { paths }) && paths == ["b", "c"]
+    assert the_change(update(mut s, .MoveAll { staged: true })) is .Some(.Unstage { paths }) && paths == ["a"]
+}
+
+test "a renamed file is unstaged under both names, a copied one isn't" {
+    let s = working([
+        bloodline.core.Entry { old_path: .Some("old"), ..file_entry("new", .Renamed, .Same) }
+        bloodline.core.Entry { old_path: .Some("from"), ..file_entry("copy", .Copied, .Same) }
+    ])
+    assert the_change(update(mut s, .Unstage { path: "new" })) is .Some(.Unstage { paths }) && paths == ["new", "old"]
+    assert the_change(update(mut s, .Unstage { path: "copy" })) is .Some(.Unstage { paths }) && paths == ["copy"]
+}
+
+test "discard asks first and names the file" {
+    let s = working([file_entry("src/a.rs", .Same, .Modified), file_entry("new", .Same, .Untracked)])
+    assert update(mut s, .Discard { path: "src/a.rs" }).len() == 0
+    assert s.confirm is .Some(c) && c.title.contains("src/a.rs") && c.verb == "Discard"
+    let w = scene(s)
+    // In the middle of the window, over everything else.
+    let cancel = only(w, "Cancel")?
+    assert says(w, "can't be undone") && cancel.x > 400.0 && cancel.x < 700.0 && cancel.y > 300.0 && cancel.y < 500.0
+    click_on(mut w, mut s, "Discard")?
+    assert s.confirm is .None
+    // Through `update`, to see what it leads to.
+    let _ = update(mut s, .Discard { path: "src/a.rs" })
+    let work = update(mut s, .Confirm)
+    assert the_change(work) is .Some(.Discard { paths }) && paths == ["src/a.rs"]
+    assert work[0] is .Write(.Change { seq, .. }) && seq == s.change_seq
+    // An untracked file would be gone for good.
+    assert update(mut s, .Discard { path: "new" }).len() == 0 && s.confirm is .None
+}
+
+test "cancel does nothing" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let _ = update(mut s, .Discard { path: "a" })
+    let w = scene(s)
+    click_on(mut w, mut s, "Cancel")?
+    assert s.confirm is .None && update(mut s, .Confirm).len() == 0 && s.change_seq == 0
+    // While it is open, nothing behind it can be used.
+    let _ = update(mut s, .Discard { path: "a" })
+    typed(mut s, "x")
+    assert s.message.text == "" && update(mut s, .Stage { path: "a" }).len() == 0
+    s.message.focused = true
+    let _ = update(mut s, .Typed { t: .Focus { on: false } })
+    assert !s.message.focused
+}
+
+test "unstaging the only copy of a file asks first" {
+    let s = working([file_entry("a", .Added, .Deleted), file_entry("b", .Modified, .Same)])
+    assert update(mut s, .Unstage { path: "a" }).len() == 0
+    assert s.confirm is .Some(c) && c.title.contains("a")
+    assert the_change(update(mut s, .Confirm)) is .Some(.Unstage { paths }) && paths == ["a"]
+    assert update(mut s, .MoveAll { staged: true }).len() == 0
+    assert the_change(update(mut s, .Confirm)) is .Some(.Unstage { paths }) && paths == ["a", "b"]
+}
+
+test "a folder with a repository of its own asks before it is staged" {
+    let s = working([bloodline.core.Entry { submodule: true, ..file_entry("own/", .Same, .Untracked) }, file_entry("b", .Same, .Modified)])
+    assert update(mut s, .Stage { path: "own/" }).len() == 0
+    assert s.confirm is .Some(c) && c.title.contains("own/")
+    assert the_change(update(mut s, .Confirm)) is .Some(.Stage { paths }) && paths == ["own/"]
+    // A real submodule is nothing unusual.
+    let s = working([bloodline.core.Entry { submodule: true, ..file_entry("sub", .Same, .Modified) }])
+    assert the_change(update(mut s, .Stage { path: "sub" })) is .Some(.Stage { .. })
+    // Discarding does nothing to it, so it isn't offered.
+    assert update(mut s, .Discard { path: "sub" }).len() == 0 && s.confirm is .None
+}
+
+test "staging everything leaves conflicts alone" {
+    let torn = file_entry("torn", .Unmerged, .Unmerged)
+    torn.conflict = true
+    let s = working([move torn, file_entry("b", .Same, .Modified)])
+    // It counts as one file, still to be sorted out.
+    assert work_text(s) == "STAGED 0:;CHANGES 2:; torn; b;"
+    assert the_change(update(mut s, .MoveAll { staged: false })) is .Some(.Stage { paths }) && paths == ["b"]
+    assert update(mut s, .Discard { path: "torn" }).len() == 0 && s.confirm is .None && update(mut s, .Unstage { path: "torn" }).len() == 0
+    // With nothing else there, "Stage all" is off.
+    let torn = file_entry("torn", .Unmerged, .Unmerged)
+    torn.conflict = true
+    let s = working([move torn])
+    assert s.work_rows.any({ r => r is .Title { staged: false, count: 1, movable: false } })
+}
+
+test "the message clears only after the commit succeeds" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    typed(mut s, "one")
+    let work = update(mut s, .Commit)
+    assert the_change(work) is .Some(.Commit { message: "one", amend: false }) && s.message.text == "one"
+    // It is being made, so a second click does nothing.
+    assert update(mut s, .Commit).len() == 0
+    let _ = apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault: .Git { command: "git commit", output: "the hook said no", code: 1 } })
+    assert s.message.text == "one"
+    let again = update(mut s, .Commit)
+    assert again.len() == 1
+    let _ = answer_status(mut s, [])
+    let work = apply(mut s, .Changed { seq: s.change_seq, refs: true })
+    assert s.message.text == "" && s.committing is .None
+    // The branch moved as well.
+    assert work.len() == 2 && work[0] is .Read(.Status { .. }) && work[1] is .Read(.Refs { .. })
+}
+
+test "what is typed during a commit stays" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    typed(mut s, "one")
+    let _ = update(mut s, .Commit)
+    typed(mut s, " two")
+    let _ = apply(mut s, .Changed { seq: s.change_seq, refs: true })
+    assert s.message.text == "one two" && s.committing is .None
+}
+
+test "the message survives picking another commit" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    typed(mut s, "half a mess")
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = update(mut s, .Row { part: .Sidebar, row: 2 })
+    let _ = update(mut s, .Worktree)
+    assert s.message.text == "half a mess"
+}
+
+test "Commit is off with an empty message or nothing staged" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    assert why_no_commit(s) is .Some(_) && update(mut s, .Commit).len() == 0
+    typed(mut s, " \n")
+    assert why_no_commit(s) is .Some(_)
+    typed(mut s, "one")
+    assert why_no_commit(s) is .None
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)])
+    assert why_no_commit(s) is .Some(_) && update(mut s, .Commit).len() == 0
+    // Amending may change nothing but the message.
+    let _ = update(mut s, .Amend)
+    assert why_no_commit(s) is .None
+    let _ = update(mut s, .Amend)
+    // A merge can end up the same as our side.
+    let _ = report(mut s, [], .Some(.Merge))
+    assert why_no_commit(s) is .None
+    let torn = file_entry("torn", .Unmerged, .Unmerged)
+    torn.conflict = true
+    let _ = report(mut s, [move torn], .Some(.Merge))
+    assert why_no_commit(s) is .Some(_)
+    let _ = report(mut s, [], .Some(.Rebase))
+    assert why_no_commit(s) is .Some(_)
+}
+
+test "turning on Amend fills in the last message only when the box is empty" {
+    let s = working([])
+    s.commits[0].message = "subject of c\n\nWhy.\n"
+    let _ = update(mut s, .Amend)
+    assert s.amend is .Some(_) && s.message.text == "subject of c\n\nWhy."
+    let _ = update(mut s, .Amend)
+    assert s.amend is .None && s.message.text == ""
+    typed(mut s, "mine")
+    let _ = update(mut s, .Amend)
+    assert s.amend is .Some(_) && s.message.text == "mine"
+    assert the_change(update(mut s, .Commit)) is .Some(.Commit { message: "mine", amend: true })
+    let _ = apply(mut s, .Changed { seq: s.change_seq, refs: true })
+    assert s.amend is .None && s.message.text == ""
+    // What was filled in and then changed is the user's.
+    let _ = update(mut s, .Amend)
+    typed(mut s, "!")
+    let _ = update(mut s, .Amend)
+    assert s.message.text == "subject of c\n\nWhy.!"
+}
+
+test "Amend is off when the commit is pushed, and goes off when HEAD moves" {
+    let s = working([])
+    let _ = update(mut s, .Amend)
+    assert s.amend is .Some(_) && !s.message.is_blank()
+    // Somebody else committed, so this isn't the last message any more.
+    let _ = touch(mut s, false, true)
+    let _ = answer_refs(mut s, "d")
+    assert s.amend is .None && s.message.is_blank()
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: s.refs.clone(), stashes: [], head: .Some("d"), amend_block: .Some("It is on origin/main.") })
+    let _ = update(mut s, .Amend)
+    assert s.amend is .None && why_no_amend_now(s) == .Some("It is on origin/main.")
+    // Git doesn't amend in the middle of a merge.
+    let s = working([])
+    let _ = report(mut s, [], .Some(.Merge))
+    let _ = update(mut s, .Amend)
+    assert s.amend is .None && why_no_amend_now(s) is .Some(_)
+}
+
+test "a failure shows command and output with Copy" {
+    let s = working([])
+    let _ = apply(mut s, .Failed { seq: 1, kind: .Change, fault: .Git { command: "git commit", output: "line one\nline two\n", code: 1 } })
+    let w = scene(s)
+    assert says(w, "git commit") && says(w, "line two")
+    click_on(mut w, mut s, "Copy")?
+    assert s.clip == .Some("git commit\nline one\nline two")
+    click_on(mut w, mut s, "Close")?
+    assert s.failure is .None
+    // Picking a commit has nothing to do with it.
+    let _ = apply(mut s, .Failed { seq: 1, kind: .Change, fault: .Git { command: "git commit", output: "", code: 7 } })
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    assert says(scene(s), "code 7")
+}
+
+test "Stale refreshes and says: The file changed. Check it and try again." {
+    let s = with_hunks(1)
+    let _ = update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq })
+    let work = apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault: .Stale })
+    assert work.len() == 1 && work[0] is .Read(.Status { .. })
+    assert says(scene(s), "The file changed. Check it and try again.")
+}
+
+test "a hunk is staged once, however often it is clicked" {
+    let s = with_hunks(2)
+    let w = scene(s)
+    assert seen(w).any({ t => t.text == "Stage hunk" })
+    let work = update(mut s, .MoveHunk { hunk: 1, of: s.painted_seq })
+    assert the_change(work) is .Some(.StageHunks { d, chosen }) && d.new.path == "a" && chosen == [1]
+    // The lines on screen are from before that.
+    assert update(mut s, .MoveHunk { hunk: 1, of: s.painted_seq }).len() == 0
+    let _ = apply(mut s, .Changed { seq: s.change_seq })
+    let _ = answer_status(mut s, ["a"])
+    let old = s.painted_seq
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "2\n") })
+    // A click meant for what was there a moment ago.
+    assert update(mut s, .MoveHunk { hunk: 0, of: old }).len() == 0
+    assert update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 1
+    // After a failure it can be tried again.
+    let _ = apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault: .Io { message: "no" } })
+    assert update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 1
+}
+
+test "the hunks of a staged file are unstaged" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "2\n") })
+    let w = scene(s)
+    assert says(w, "Unstage hunk")
+    // Side by side as well.
+    let _ = update(mut s, .Mode { mode: .Split })
+    settle(mut w, s)
+    click_on(mut w, mut s, "Unstage hunk")?
+    assert s.change_seq == 1 && !says(w, "Unstage hunk")
+}
+
+test "the buttons in the lists do what they say, the rest of a row opens the file" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let w = scene(s)
+    click_on(mut w, mut s, "Stage all")?
+    assert s.change_seq == 1 && s.work is .None
+    let l = s.layout()
+    let y = only(w, "a")?.y
+    let right = l.sidebar + 2.0 * GAP + l.files - CARD_PAD - 4.0
+    click(mut w, mut s, right - 10.0, y)
+    assert s.change_seq == 2 && s.work is .None
+    click(mut w, mut s, right - 30.0, y)
+    assert s.confirm is .Some(c) && c.verb == "Discard"
+    let _ = update(mut s, .Cancel)
+    settle(mut w, s)
+    click(mut w, mut s, right - 60.0, y)
+    assert s.confirm is .None && s.work is .Some(open) && open.path == "a"
+}
+
+test "whole_only diffs have no hunk buttons" {
+    let s = working([file_entry("a", .Same, .Untracked)])
+    let _ = update(mut s, .Row { part: .Files, row: 2 })
+    let d = bloodline.core.build(.Untracked, some_side("a", "", ""), some_side("a", "2", "1\n2\n"), false)
+    assert d.whole_only
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: paint(move d) })
+    assert says(scene(s), "2") && !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0
+    // Neither has the file of a commit.
+    let s = with_text("1\n", "2\n")
+    assert !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0
+}
+
+test "unreadable names have no action buttons" {
+    let lost = file_entry("caf\u{fffd}", .Modified, .Modified)
+    lost.readable = false
+    let s = working([move lost])
+    assert work_text(s).contains("caf") && the_change(update(mut s, .MoveAll { staged: false })) is .None
+    for m in [Msg.Stage { path: "caf\u{fffd}" }, .Unstage { path: "caf\u{fffd}" }, .Discard { path: "caf\u{fffd}" }] { assert update(mut s, m.clone()).len() == 0 }
+    assert s.confirm is .None
+    let w = scene(s)
+    assert !says(w, "Stage all") && !says(w, "Unstage all")
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("caf", "1\n", "2\n") })
+    assert !says(scene(s), "hunk") && update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0
+}
+
+/// Where the text of the message begins, for the mouse.
+priv fn box_at(s: State) -> (f32, f32) {
+    let l = s.layout()
+    (l.sidebar + 2.0 * GAP + CARD_PAD + BOX_PAD, s.size.h - GAP - l.message + CARD_PAD + BOX_PAD)
+}
+
+test "clicking and typing in the message box" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    let w = scene(s)
+    let (x, y) = box_at(s)
+    click(mut w, mut s, x + 90.0, y + 5.0)
+    assert s.message.focused
+    mouse(mut w, mut s, .Commit { text: "add it" })
+    mouse(mut w, mut s, .Key { key: .Enter, mods: ui.Mods {} })
+    mouse(mut w, mut s, .Commit { text: "now" })
+    assert s.message.text == "add it\nnow" && says(w, "add it") && says(w, "now")
+    // Seven points for each letter here. This is between the first two.
+    mouse(mut w, mut s, .Down { x: x + 7.5, y: y + 5.0 })
+    assert s.message.to == 1 && s.message.from == 1
+    mouse(mut w, mut s, .Move { x: x + 14.0, y: y + LINE_HEIGHT + 5.0 })
+    assert s.message.selected() == "dd it\nno"
+    mouse(mut w, mut s, .Up { x: x + 14.0, y: y + LINE_HEIGHT + 5.0 })
+    mouse(mut w, mut s, .Move { x: x + 100.0, y })
+    assert s.message.selected() == "dd it\nno"
+    // A click elsewhere takes the caret away.
+    click(mut w, mut s, diff_x(s, 0.5), diff_y(s, 3))
+    assert s.message.text == "add it\nnow"
+}
+
+test "copy, cut and paste go through the clipboard" {
+    let s = working([])
+    typed(mut s, "one two")
+    let _ = update(mut s, .Typed { t: .Select { from: 0, to: 3 } })
+    let _ = update(mut s, .Typed { t: .Copy })
+    assert s.clip == .Some("one") && s.message.text == "one two"
+    let _ = update(mut s, .Typed { t: .Cut })
+    assert s.clip == .Some("one") && s.message.text == " two"
+    // Only `main` can read the clipboard. It sends the text back as if it was typed.
+    let _ = update(mut s, .Typed { t: .Paste })
+    assert s.wants_paste
+}
+
+test "the box shows why Commit and Amend are off" {
+    let s = working([])
+    assert says(scene(s), "Nothing is staged") || says(scene(s), "Write a message")
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: s.refs.clone(), stashes: [], head: .Some("c"), amend_block: .Some("It is on origin/main.") })
+    let w = scene(s)
+    assert !says(w, "It is on origin/main.")
+    let at = only(w, "Amend")?
+    mouse(mut w, mut s, .Move { x: at.x + 2.0, y: at.y })
+    assert says(w, "It is on origin/main.")
+}
+
+test "a working file can be opened in the editor" {
+    let s = with_hunks(1)
+    let work = update(mut s, .Edit)
+    assert work.len() == 1 && work[0] is .Read(.Edit { path: "/r/a" })
+    let s = working([file_entry("a", .Deleted, .Same)])
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    // There is nothing to open.
+    assert update(mut s, .Edit).len() == 0
+}

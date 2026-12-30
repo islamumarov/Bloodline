@@ -1,0 +1,18 @@
+/// Programs other than Git.
+namespace bloodline
+
+/// Opens a file. `editor` is a command as in Git's `core.editor`, which may have arguments. Without
+/// one, it is the program macOS uses for text.
+pub fn open_in_editor(editor: str, path: str) needs { std.sys.Process } fails { bloodline.repo.Fault } {
+    let own = !editor.trim().is_empty()
+    let cmd = std.sys.command(if own { "/bin/sh" } else { "/usr/bin/open" })
+    // Nobody waits for an editor to be closed. But if it ends at once, how it ended counts.
+    let start = "$editor \"$$@\" </dev/null >/dev/null 2>&1 & sleep 0.3; kill -0 $$! 2>/dev/null || wait $$!"
+    let args: Vec<str> = if own { ["-c", start, "sh", path.clone()] } else { ["-t", path.clone()] }
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) catch { e => fail .Io { message: "Couldn't open $path: $e" } }
+    if !(out.status is .Code { code: 0 }) {
+        let words = if out.stderr.trim().is_empty() { "The command `$editor` didn't work." } else { out.stderr.trim().clone() }
+        fail .Io { message: "Couldn't open $path. $words" }
+    }
+}

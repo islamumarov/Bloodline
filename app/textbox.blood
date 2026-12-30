@@ -1,0 +1,325 @@
+/// The box for a commit message: text of several lines with a caret, a selection and undo. The
+/// toolkit's own editor for several lines draws, but `ui.app` tells nobody what is typed into it.
+namespace bloodline
+
+/// A row on screen, as places in the text. A long line takes several rows.
+@derive(Copy, Eq, Show)
+pub struct TextRow { start: u64, end: u64 }
+
+/// A state to go back to.
+priv struct Moment { text: str, from: u64, to: u64 }
+
+/// What the last edit was. More of the same joins it, so undo takes back words and not letters.
+@derive(Copy, Eq)
+priv enum Run { None, Typing, Erasing }
+
+/// How far undo goes.
+priv const MOST_MOMENTS: u64 = 200
+
+pub struct TextBox {
+    text: str = ""
+    /// What is selected goes from `from` to `to`, in either direction. The caret is at `to`.
+    from: u64 = 0
+    to: u64 = 0
+    focused: bool = false
+    /// The mouse button is down, so moving it selects.
+    held: bool = false
+    /// Text that an input method is still working on.
+    composing: str = ""
+    rows: Vec<TextRow> = [TextRow { start: 0, end: 0 }]
+    shown: RowList = RowList { count: 1, height: LINE_HEIGHT }
+    priv columns: u64 = 40
+    /// The column that going up and down aims for.
+    priv goal: Option<f32> = .None
+    priv past: Vec<Moment> = []
+    priv future: Vec<Moment> = []
+    priv run: Run = .None
+}
+
+pub enum Typing {
+    Insert { text: str }
+    Delete { unit: ui.CaretUnit, right: bool }
+    /// Moves the caret. With `extend` the selection grows to there.
+    Place { to: u64, extend: bool }
+    Climb { down: bool, extend: bool }
+    Select { from: u64, to: u64 }
+    SelectAll
+    Undo
+    Redo
+    /// The clipboard is out of reach here, so these only do their part of the text.
+    Copy
+    Cut
+    Paste
+    Compose { text: str }
+    Focus { on: bool }
+    /// The mouse button went down. A second click takes the word, a third one the line.
+    Press { to: u64, clicks: u32, extend: bool }
+    Release
+    Scroll { dy: f32 }
+}
+
+pub fn TextBox.is_blank(b: TextBox) -> bool { b.text.trim().is_empty() }
+
+pub fn TextBox.start(b: TextBox) -> u64 { std.num.min(b.from, b.to) }
+pub fn TextBox.end(b: TextBox) -> u64 { std.num.max(b.from, b.to) }
+pub fn TextBox.selected(b: TextBox) -> str { b.text[b.start()..b.end()].clone() }
+
+/// Puts another text in. Undo brings back the old one.
+pub fn TextBox.set(mut b: TextBox, text: str) {
+    b.edit(.SelectAll)
+    b.run = .None
+    if text.is_empty() { b.edit(.Delete { unit: .Grapheme, right: false }) } else { b.edit(.Insert { text: text.clone() }) }
+    b.run = .None
+}
+
+/// Takes in the size of the box. `columns` is how many letters fit side by side.
+pub fn TextBox.resize(mut b: TextBox, columns: u64, view: f32) {
+    if std.num.max(columns, 1) != b.columns {
+        b.columns = std.num.max(columns, 1)
+        b.rows = wrap(b.text, b.columns)
+        b.shown.count = b.rows.len()
+    }
+    b.shown.resize(view)
+}
+
+pub fn TextBox.edit(mut b: TextBox, move t: Typing) {
+    match move t {
+        .Insert { text } => {
+            b.composing = ""
+            let new = clean(text)
+            if new.is_empty() && b.from == b.to { return }
+            let word = new.char_count() == 1 && new != "\n"
+            b.remember(if word { .Typing } else { .None })
+            b.replace(b.start(), b.end(), new)
+            // The space after a word still belongs to it.
+            if new.trim().is_empty() { b.run = .None }
+        }
+        .Delete { unit, right } => {
+            let to = if b.from != b.to { b.from } else { b.reach(unit, right) }
+            if to == b.to { return }
+            b.remember(if unit == .Grapheme && b.from == b.to { .Erasing } else { .None })
+            b.replace(std.num.min(to, b.to), std.num.max(to, b.to), "")
+        }
+        .Place { to, extend } => b.place(if extend { b.from } else { to }, to)
+        .Climb { down, extend } => {
+            let row = b.row_of(b.to)
+            let column = b.goal ?? columns_in(b.text[b.rows[row].start..b.to]).to_f32()
+            let to = if down { if row + 1 < b.rows.len() { b.near(row + 1, column) } else { b.text.len() } } else if row > 0 { b.near(row - 1, column) } else { 0 }
+            b.place(if extend { b.from } else { to }, to)
+            b.goal = .Some(column)
+        }
+        .Select { from, to } => b.place(from, to)
+        .SelectAll => { b.from = 0; b.to = b.text.len(); b.run = .None }
+        .Undo => { if (try b.past.pop()) is .Ok(m) { let now = b.moment(); b.future.push(move now); b.go_back(move m) } }
+        .Redo => { if (try b.future.pop()) is .Ok(m) { let now = b.moment(); b.past.push(move now); b.go_back(move m) } }
+        .Copy | .Paste => {}
+        .Cut => { if b.from != b.to { b.edit(.Delete { unit: .Grapheme, right: false }) } }
+        .Compose { text } => b.composing = clean(text)
+        .Focus { on } => { b.focused = on; if !on { b.composing = ""; b.held = false } }
+        .Press { to, clicks, extend } => {
+            // Moving on after a double click would only spoil the word.
+            b.held = clicks < 2
+            if clicks < 2 { b.edit(.Place { to, extend }) } else { let (start, end) = b.around(to, clicks > 2); b.place(start, end) }
+        }
+        .Release => b.held = false
+        .Scroll { dy } => b.shown.scroll_by(dy)
+    }
+}
+
+/// What a key means here. None leaves it to the rest of the window.
+pub fn TextBox.key(b: TextBox, key: ui.KeyIn, mods: ui.Mods) -> Option<Typing> {
+    let plain = !mods.cmd && !mods.ctrl
+    match key {
+        .Enter => return if plain { .Some(.Insert { text: "\n" }) } else { .None }
+        .Space => return if plain { .Some(.Insert { text: " " }) } else { .None }
+        .Up | .Down => {
+            if mods.ctrl { return .None }
+            let down = key == .Down
+            return .Some(if mods.cmd { .Place { to: if down { b.text.len() } else { 0 }, extend: mods.shift } } else { .Climb { down, extend: mods.shift } })
+        }
+        _ => {}
+    }
+    match ui.edit_key(key, mods) {
+        .Pass => .None
+        .Move { unit, right, extend } => {
+            // Without Shift, an arrow only lets go of what is selected.
+            if unit == .Grapheme && !extend && b.from != b.to { return .Some(.Place { to: if right { b.end() } else { b.start() }, extend: false }) }
+            .Some(.Place { to: if unit == .Line { b.row_edge(right) } else { b.reach(unit, right) }, extend })
+        }
+        .Delete { unit, right } => .Some(.Delete { unit, right })
+        .SelectAll => .Some(.SelectAll)
+        .Copy => if b.from == b.to { .None } else { .Some(.Copy) }
+        .Cut => if b.from == b.to { .None } else { .Some(.Cut) }
+        .Paste => .Some(.Paste)
+        .Undo => .Some(.Undo)
+        .Redo => .Some(.Redo)
+    }
+}
+
+/// The word at a place in the text, or its whole line with the ending. For clicks in a row.
+pub fn TextBox.around(b: TextBox, at: u64, line: bool) -> (u64, u64) {
+    let (start, end) = line_around(b.text, at)
+    if line { return (start, std.num.min(end + 1, b.text.len())) }
+    let (from, to) = ui.edit_run(std.bytes.of_str(b.text), start, end - start, at - start)
+    (start + from, start + to)
+}
+
+/// The row that holds a place in the text. Between two rows of a line it is the lower one.
+pub fn TextBox.row_of(b: TextBox, at: u64) -> u64 {
+    let row: u64 = 0
+    while row + 1 < b.rows.len() && b.rows[row + 1].start <= at { row += 1 }
+    row
+}
+
+/// The place in the text closest to a column of a row.
+pub fn TextBox.near(b: TextBox, row: u64, column: f32) -> u64 {
+    let n = std.num.min(row, b.rows.len() - 1)
+    let r = b.rows[n]
+    let at = r.start
+    let x: f32 = 0.0
+    while at < r.end {
+        let next = std.text.next_grapheme(b.text, at)
+        let wide = columns_in(b.text[at..next]).to_f32()
+        if column < x + wide / 2.0 { return at }
+        x += wide
+        at = next
+    }
+    if b.continues(n) { std.text.prev_grapheme(b.text, r.end) } else { r.end }
+}
+
+/// The row at a height in the box, counted from the top of what is in view.
+pub fn TextBox.row_under(b: TextBox, y: f32) -> u64 {
+    let at = b.shown.shown()
+    let row = at.anchor.to_i64() + ((y - at.top) / LINE_HEIGHT).floor().to_i64()
+    std.num.min(std.num.max(row, 0).to_u64(), b.rows.len() - 1)
+}
+
+/// Whether the next row belongs to the same line. The place between the two is on the next row.
+priv fn TextBox.continues(b: TextBox, row: u64) -> bool { row + 1 < b.rows.len() && b.rows[row + 1].start == b.rows[row].end }
+
+priv fn TextBox.row_edge(b: TextBox, right: bool) -> u64 {
+    let row = b.row_of(b.to)
+    if right { b.near(row, 1.0e9) } else { b.rows[row].start }
+}
+
+/// Where the caret would be one step further.
+priv fn TextBox.reach(b: TextBox, unit: ui.CaretUnit, right: bool) -> u64 {
+    let bytes = std.bytes.of_str(b.text)
+    if unit == .Line {
+        let (start, end) = line_around(b.text, b.to)
+        let edge = if right { end } else { start }
+        if edge != b.to { return edge }
+        // At the edge already, so its ending is next.
+        return ui.edit_step(bytes, 0, b.text.len(), b.to, right, .Grapheme)
+    }
+    ui.edit_step(bytes, 0, b.text.len(), b.to, right, unit)
+}
+
+priv fn TextBox.place(mut b: TextBox, from: u64, to: u64) {
+    b.from = std.num.min(from, b.text.len())
+    b.to = std.num.min(to, b.text.len())
+    b.run = .None
+    b.goal = .None
+    b.shown.reveal(b.row_of(b.to))
+}
+
+priv fn TextBox.replace(mut b: TextBox, start: u64, end: u64, text: str) {
+    b.text = "${b.text[0..start]}$text${b.text[end..b.text.len()]}"
+    b.to = start + text.len()
+    b.from = b.to
+    b.goal = .None
+    b.rows = wrap(b.text, b.columns)
+    b.shown.count = b.rows.len()
+    b.shown.resize(b.shown.view)
+    b.shown.reveal(b.row_of(b.to))
+}
+
+priv fn TextBox.moment(b: TextBox) -> Moment { Moment { text: b.text.clone(), from: b.from, to: b.to } }
+
+/// Keeps the present state for undo, unless `run` goes on.
+priv fn TextBox.remember(mut b: TextBox, run: Run) {
+    b.future = []
+    if run != .None && run == b.run && b.from == b.to { return }
+    let now = b.moment()
+    b.past.push(move now)
+    if b.past.len() > MOST_MOMENTS { b.past.drop_front(1) }
+    b.run = run
+}
+
+priv fn TextBox.go_back(mut b: TextBox, move m: Moment) {
+    let Moment { text, from, to } = move m
+    b.replace(0, b.text.len(), text)
+    b.place(from, to)
+}
+
+/// Where the line around a place begins and ends, without its ending.
+priv fn line_around(text: str, at: u64) -> (u64, u64) {
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    let end = at
+    while end < text.len() && text.byte(end) != '\n' { end += 1 }
+    (start, end)
+}
+
+/// One kind of line ending, and nothing that can't be seen but tabs.
+priv fn clean(text: str) -> str {
+    let out = ""
+    let after_return = false
+    for c in std.text.chars(text) {
+        if c == '\r' { out.push("\n") } else if c == '\n' { if !after_return { out.push("\n") } } else if c == '\t' || (c >= 0x20 && c != 0x7f) { out.push_char(c) }
+        after_return = c == '\r'
+    }
+    out
+}
+
+/// A piece of a line as it is drawn, with a tab four columns wide.
+pub fn written_out(text: str) -> str {
+    let out = ""
+    for c in std.text.chars(text) { if c >= 0x20 && c < 0x7f { out.push_char(c) } else { out.push(visible_char(c)) } }
+    out
+}
+
+/// How many columns that takes.
+pub fn columns_in(text: str) -> u64 {
+    let n: u64 = 0
+    for c in std.text.chars(text) { if c >= 0x20 && c < 0x7f { n += 1 } else { for d in std.text.chars(visible_char(c)) { n += width(d) } } }
+    n
+}
+
+/// Divides a text into rows of at most `columns`, at spaces if possible. Spaces may stick out.
+priv fn wrap(text: str, columns: u64) -> Vec<TextRow> {
+    let out: Vec<TextRow> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    let used: u64 = 0
+    // The last place after a space, and how much was used up to there.
+    let space: u64 = 0
+    let used_there: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == '\n' {
+            out.push(TextRow { start, end: at })
+            at += 1
+            start = at
+            space = at
+            used = 0
+            used_there = 0
+            continue
+        }
+        let next = if text.byte(at) >= 0x20 && text.byte(at) < 0x7f && (at + 1 == text.len() || text.byte(at + 1) < 0x7f) { at + 1 } else { std.text.next_grapheme(text, at) }
+        let wide = columns_in(text[at..next])
+        let blank = text.byte(at) == ' '
+        if !blank && at > start && used + wide > columns {
+            let cut = if space > start { space } else { at }
+            out.push(TextRow { start, end: cut })
+            used = if space > start { used - used_there } else { 0 }
+            start = cut
+            space = cut
+            used_there = 0
+        }
+        used += wide
+        at = next
+        if blank { space = at; used_there = used }
+    }
+    out.push(TextRow { start, end: text.len() })
+    out
+}

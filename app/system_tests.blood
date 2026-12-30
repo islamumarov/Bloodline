@@ -1,0 +1,20 @@
+/// Starting the user's editor.
+namespace bloodline
+
+test "the editor gets the file, whatever its name" { provide { std.sys.Host } {
+    let (_, seed) = std.sys.Fs.temp_seed("bloodline")
+    let folder = "/tmp/bloodline-editor-$seed"
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let path = "$folder/it's \"$$HOME\" a.txt"
+    // An editor can have arguments of its own.
+    open_in_editor("/bin/cp /etc/hosts", path)?
+    assert (try std.sys.Fs.lstat(path)) is .Ok(_)
+} }
+
+test "an editor that doesn't work is a failure, one that stays open isn't waited for" { provide { std.sys.Host } {
+    assert (try open_in_editor("/bin/no-such-editor", "/tmp/a")) is .Err(.Io { message }) && message.contains("no-such-editor")
+    let before = std.sys.Clock.now()
+    open_in_editor("/bin/sh -c 'sleep 5'", "/tmp/a")?
+    assert std.sys.Clock.now() - before < 3_000_000_000
+} }

@@ -48,7 +48,11 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         let git = git_now(settings, stopping)
         // Without the flag, Git would write the index to remember what it looked at.
         let out = git.read_while(place.root, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"], halt)?
-        bloodline.core.parse_status(out) catch { _ => fail unreadable("a status") }
+        let status = bloodline.core.parse_status(out) catch { _ => fail unreadable("a status") }
+        for e in mut status.entries {
+            if e.unstaged == .Untracked && e.path.ends_with("/") && there("${place.root}/${e.path}.git") { e.submodule = true }
+        }
+        status
     }
     fn work_diff(place: Place, entry: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
         let git = git_now(settings, stopping)
@@ -75,6 +79,7 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn discard(place: Place, paths: Vec<str>) fails { Fault } { discard_paths(git_now(settings, stopping), place, paths)? }
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { stage_some(git_now(settings, stopping), place, d, chosen)? }
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { unstage_some(git_now(settings, stopping), place, d, chosen)? }
+    fn unfinished(place: Place) -> Option<UnfinishedKind> { find_unfinished(place) }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { make_commit(git_now(settings, stopping), place, message, amend)? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { why_no_amend(git_now(settings, stopping), place)? }
     fn stop() { stopping.store(true, .Release) }

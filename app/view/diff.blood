@@ -8,6 +8,7 @@ priv const SIGN: f32 = 16.0
 priv const MODE_BUTTON: f32 = 62.0
 /// Room for both file modes.
 priv const MODES: f32 = 140.0
+priv const EDIT_BUTTON: f32 = 40.0
 /// The line between the two halves.
 priv const SEAM: f32 = 1.0
 
@@ -93,13 +94,18 @@ priv fn Code.new(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) -> Code {
 }
 
 pub fn draw_diff(s: State, k: Look, mut v: ui.View<Msg>) {
-    let .Some(at) = s.file else { return }
+    // The file of a commit, or one in the working tree.
+    let title = if s.pick != .WorkingTree { if s.file is .Some(at) { file_text(s.files[at]) } else { return } } else if s.open_entry() is .Some(e) && s.work is .Some(w) { entry_text(e, w.staged) } else {
+        if s.work_rows.len() > 0 { note(k, mut v, "Pick a file to see its changes") }
+        return
+    }
     let has_lines = s.painted is .Some(p) && p.unified.len() > 0
     let modes = if s.painted is .Some(p) { new_mode(p.diff) } else { "" }
-    let room = s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON - (if modes.is_empty() { 0.0 } else { MODES })
+    let room = s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON - (if modes.is_empty() { 0.0 } else { MODES }) - (if can_edit(s) { EDIT_BUTTON } else { 0.0 })
     v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
-        k.name(mut v, "file", file_text(s.files[at]), room, k.plain)
+        k.name(mut v, "file", title, room, k.plain)
         if !modes.is_empty() { v.text_box("modes", modes, .Fixed { pt: MODES }, .Hug, k.quiet) }
+        if can_edit(s) { k.button(mut v, "edit", "Edit", .Quiet, true, .Edit) }
         if has_lines {
             mode_button(s, k, mut v, "Unified", .Unified)
             mode_button(s, k, mut v, "Split", .Split)
@@ -174,12 +180,14 @@ priv fn draw_lines(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) {
     let marked = if s.selection is .Some(sel) { chosen(p.diff, p.unified, sel) } else { Chosen {} }
     let at = s.diff_rows.shown()
     let left = s.left.to_u64()
+    // What a button above each hunk says, if there is one.
+    let does = if !s.has_hunk_buttons() { "" } else if s.work is .Some(w) && w.staged { "Unstage hunk" } else { "Stage hunk" }
     v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
     v.list("lines", ui.Box { h: .Fill, style: c.grounds[0] }, at) { mut v =>
         for row in at.first..at.end {
             if s.mode == .Unified {
                 match p.unified[row] {
-                    .Gap { skipped, .. } => gap(k, c, mut v, row, skipped)
+                    .Gap { hunk, skipped } => gap(s, k, c, mut v, row, hunk, skipped, does)
                     .Line { op, old_line, new_line, .. } => {
                         let on = (op != .Removed && new_line is .Some(n) && marked.new(n)) || (op != .Added && old_line is .Some(n) && marked.old(n))
                         v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT }, style: c.ground(op, on) }) { mut v =>
@@ -192,7 +200,7 @@ priv fn draw_lines(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) {
                 }
             } else {
                 match p.split[row] {
-                    .Gap { skipped, .. } => gap(k, c, mut v, row, skipped)
+                    .Gap { hunk, skipped } => gap(s, k, c, mut v, row, hunk, skipped, does)
                     .Pair { left: old, right: new, changed, .. } => v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT } }) { mut v =>
                         // An unchanged line is selected in both halves, in whichever it was clicked.
                         let both = !changed && ((old is .Some(n) && marked.old(n)) || (new is .Some(n) && marked.new(n)))
@@ -221,11 +229,17 @@ priv fn clicks(mut v: ui.View<Msg>, row: u64, right: bool) {
 }
 
 /// Stands above each hunk.
-priv fn gap(k: Look, c: Code, mut v: ui.View<Msg>, row: u64, skipped: u64) {
-    v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT }, pad: ui.Insets { left: 12.0 }, align: .Center, style: c.empty }) { mut v =>
-        if skipped > 0 { v.text("skipped", if skipped == 1 { "1 unchanged line" } else { "$skipped unchanged lines" }, k.title) }
+priv fn gap(s: State, k: Look, c: Code, mut v: ui.View<Msg>, row: u64, hunk: u64, skipped: u64, does: str) {
+    v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT }, align: .Center, style: c.empty }) { mut v =>
+        if !does.is_empty() { k.button(mut v, "move", does, .Quiet, true, .MoveHunk { hunk, of: s.painted_seq }) }
+        v.row("rest", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
+            if skipped > 0 { v.text("skipped", if skipped == 1 { "1 unchanged line" } else { "$skipped unchanged lines" }, k.title) }
+        }
+        clicks(mut v, row, false)
     }
-    clicks(mut v, row, false)
+    // Around the button as well, or the wheel would stop working over it. It takes no clicks, which
+    // would keep them from the button.
+    v.on_input { move e => match e.kind { .Wheel { dx, dy, .. } => .Send(.DiffWheel { dx, dy }), _ => .Pass } }
 }
 
 priv fn side_line(p: Painted, c: Code, mut v: ui.View<Msg>, key: str, row: u64, right: bool, op: bloodline.core.LineOp, at: Option<u64>, on: bool, left: u64) {

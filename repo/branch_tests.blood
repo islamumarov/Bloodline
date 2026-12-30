@@ -1,0 +1,88 @@
+namespace bloodline.repo
+
+/// `main` and `other` both changed the file `a`, which `main` has checked out.
+priv fn diverge(mut t: TestRepo) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = t.commit("a", "base\n", "base")?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    let _ = t.commit("a", "theirs\n", "theirs")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    let _ = t.commit("a", "ours\n", "ours")?
+}
+
+test "nothing is unfinished in a quiet repository" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.unfinished(t.place()) is .None
+        diverge(mut t)?
+        assert Repo.unfinished(t.place()) is .None
+    }
+} }
+
+test "an unfinished merge, cherry-pick and revert are told apart" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try t.git(["merge", "other"])) is .Err(_) && Repo.unfinished(t.place()) == .Some(.Merge)
+        let _ = t.git(["merge", "--abort"])?
+        assert (try t.git(["cherry-pick", "other"])) is .Err(_) && Repo.unfinished(t.place()) == .Some(.CherryPick)
+        let _ = t.git(["cherry-pick", "--abort"])?
+        // Undoing the first commit collides with what came after it.
+        assert (try t.git(["revert", "--no-edit", "HEAD~1"])) is .Err(_) && Repo.unfinished(t.place()) == .Some(.Revert)
+        let _ = t.git(["revert", "--abort"])?
+        assert Repo.unfinished(t.place()) is .None
+    }
+} }
+
+test "a stopped rebase reports .Rebase even when CHERRY_PICK_HEAD also exists" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    assert (try t.git(["rebase", "other"])) is .Err(_)
+    // Git leaves this one there or not, depending on its version.
+    let id = t.git(["rev-parse", "main"])?
+    t.write(".git/CHERRY_PICK_HEAD", "$id\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.unfinished(t.place()) == .Some(.Rebase)
+        let _ = t.git(["rebase", "--abort"])?
+        assert (try t.git(["rebase", "--apply", "other"])) is .Err(_)
+        assert Repo.unfinished(t.place()) == .Some(.Rebase)
+    }
+} }
+
+test "picking several commits is unfinished until the last one, also after a commit in between" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    let _ = t.git(["checkout", "-q", "other"])?
+    let _ = t.commit("b", "1\n", "more")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    assert (try t.git(["cherry-pick", "other~1", "other"])) is .Err(_)
+    t.write("a", "both\n")?
+    let _ = t.git(["commit", "-q", "-a", "-m", "by hand"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        // CHERRY_PICK_HEAD is gone, but Git still has the second commit to pick.
+        assert Repo.unfinished(t.place()) == .Some(.CherryPick)
+        let _ = t.git(["cherry-pick", "--continue"])?
+        assert Repo.unfinished(t.place()) is .None
+    }
+} }
+
+test "an untracked folder that is a repository of its own is marked" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/plain")?
+    t.write("plain/a", "1\n")?
+    let _ = t.git(["init", "-q", "own"])?
+    // One that is linked from elsewhere has a file there.
+    std.sys.Fs.make_dir_all("${t.root}/linked")?
+    t.write("linked/.git", "gitdir: ../own/.git\n")?
+    t.write("linked/a", "1\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let latest = std.sync.Atomic.new<u64>(1)
+        let marks = ""
+        for e in Repo.status(t.place(), Halt { latest, mine: 1 })?.entries { marks.push("${e.path} ${e.submodule}\n") }
+        assert marks == "linked/ true\nown/ true\nplain/ false\n"
+    }
+} }

@@ -6,7 +6,6 @@ pub const HEADER_HEIGHT: f32 = 44.0
 pub const GAP: f32 = 8.0
 /// Space above and below the rows inside a card.
 pub const CARD_PAD: f32 = 6.0
-pub const FAILURE_HEIGHT: f32 = 64.0
 /// The line above the list of files, and above a diff.
 pub const TITLE_HEIGHT: f32 = 28.0
 priv const LEAST_DIFF: f32 = 160.0
@@ -36,8 +35,7 @@ pub struct Layout {
 }
 
 pub fn State.layout(s: State) -> Layout {
-    let failure = if s.failure is .Some(_) { FAILURE_HEIGHT } else { 0.0 }
-    let body = std.num.max(s.size.h - HEADER_HEIGHT - failure - GAP, 0.0)
+    let body = std.num.max(s.size.h - HEADER_HEIGHT - s.notice_height() - GAP, 0.0)
     let sidebar = std.num.min(s.panes.sidebar, std.num.max(s.size.w * 0.35, 140.0))
     let right = std.num.max(s.size.w - sidebar - 3.0 * GAP, 0.0)
     let files = std.num.max(std.num.min(s.panes.files, right - GAP - LEAST_DIFF), 0.0)
@@ -52,9 +50,12 @@ pub fn State.layout(s: State) -> Layout {
 pub fn State.fit(mut s: State) {
     let l = s.layout()
     s.side_rows.resize(std.num.max(l.body - 2.0 * CARD_PAD, 0.0))
-    s.rows.resize(std.num.max(l.history - 2.0 * CARD_PAD, 0.0))
+    // The working tree has the first row.
+    s.rows.resize(std.num.max(l.history - 2.0 * CARD_PAD - ROW_HEIGHT, 0.0))
     s.file_rows.resize(std.num.max(l.details - l.message - GAP - 2.0 * CARD_PAD - TITLE_HEIGHT, 0.0))
     s.diff_rows.resize(std.num.max(l.details - 2.0 * CARD_PAD - TITLE_HEIGHT, 0.0))
+    let inner = 2.0 * CARD_PAD + 2.0 * BOX_PAD
+    s.message.resize((std.num.max(l.files - inner, 0.0) / COLUMN).to_u64(), std.num.max(l.message - inner - COMMIT_LINE, 0.0))
     s.hold_left()
 }
 

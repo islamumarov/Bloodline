@@ -1,0 +1,197 @@
+/// The box for a commit message, without a window.
+namespace bloodline
+
+/// A box 20 columns wide and three rows high.
+priv fn box_with(text: str) -> TextBox {
+    let b = TextBox {}
+    b.resize(20, 3.0 * LINE_HEIGHT)
+    b.edit(.Insert { text: text.clone() })
+    b
+}
+
+/// The rows as they are on screen, one below the other.
+priv fn rows_of(b: TextBox) -> str {
+    let out = ""
+    for r in b.rows { out.push(b.text[r.start..r.end]); out.push("|") }
+    out
+}
+
+priv fn press(mut b: TextBox, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) -> bool {
+    let .Some(t) = b.key(key, mods) else { return false }
+    b.edit(move t)
+    true
+}
+
+/// The text with `|` where the caret is, and `[` where a selection began.
+priv fn marked(b: TextBox) -> str {
+    let out = ""
+    for i in 0..=b.text.len() {
+        if i == b.from && b.from != b.to { out.push("[") }
+        if i == b.to { out.push("|") }
+        if i < b.text.len() { out.push_byte(b.text.byte(i)) }
+    }
+    out
+}
+
+test "typing goes in at the caret and replaces what is selected" {
+    let b = box_with("one two")
+    assert marked(b) == "one two|"
+    b.edit(.Place { to: 3, extend: false })
+    b.edit(.Insert { text: "!" })
+    assert marked(b) == "one!| two"
+    b.edit(.Place { to: 0, extend: true })
+    assert marked(b) == "|one![ two"
+    assert b.selected() == "one!"
+    b.edit(.Insert { text: "1" })
+    assert marked(b) == "1| two" && b.selected().is_empty()
+}
+
+test "arrows, words and lines" {
+    let b = box_with("add the graph\nand lanes")
+    let shift = ui.Mods { shift: true }
+    assert press(mut b, .Left) && marked(b) == "add the graph\nand lane|s"
+    assert press(mut b, .Left, ui.Mods { opt: true }) && marked(b) == "add the graph\nand |lanes"
+    assert press(mut b, .Left, ui.Mods { cmd: true }) && marked(b) == "add the graph\n|and lanes"
+    assert press(mut b, .Left) && marked(b) == "add the graph|\nand lanes"
+    assert press(mut b, .Left, ui.Mods { opt: true, shift: true }) && b.selected() == "graph"
+    // Without Shift, an arrow only lets go of the selection.
+    assert press(mut b, .Right) && marked(b) == "add the graph|\nand lanes"
+    assert press(mut b, .Right, shift) && b.selected() == "\n"
+    assert press(mut b, .Char { ch: 'a' }, ui.Mods { cmd: true }) && b.selected() == b.text
+}
+
+test "up and down keep the column" {
+    let b = box_with("first line\nab\nthird line")
+    b.edit(.Place { to: 6, extend: false })
+    assert press(mut b, .Down) && marked(b) == "first line\nab|\nthird line"
+    assert press(mut b, .Up) && marked(b) == "first |line\nab\nthird line"
+    // Past the first and the last row, the caret goes to the end of the text.
+    assert press(mut b, .Up) && b.to == 0
+    assert press(mut b, .Down, ui.Mods { cmd: true }) && b.to == b.text.len()
+    assert press(mut b, .Down) && b.to == b.text.len()
+    assert press(mut b, .Up, ui.Mods { cmd: true, shift: true }) && b.selected() == b.text
+}
+
+test "deleting" {
+    let b = box_with("one two\nthree")
+    assert press(mut b, .Backspace) && b.text == "one two\nthre"
+    assert press(mut b, .Backspace, ui.Mods { opt: true }) && b.text == "one two\n"
+    // At the start of a line there is only its beginning left to delete.
+    assert press(mut b, .Backspace, ui.Mods { cmd: true }) && b.text == "one two"
+    assert press(mut b, .Backspace, ui.Mods { cmd: true }) && b.text == ""
+    assert press(mut b, .Backspace) && b.text == ""
+    let b = box_with("äö")
+    b.edit(.Place { to: 0, extend: false })
+    assert press(mut b, .Delete) && b.text == "ö"
+}
+
+test "undo takes back a word at a time, redo brings it again" {
+    let b = box_with("")
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { b.edit(.Insert { text: c.clone() }) }
+    let undo = ui.Mods { cmd: true }
+    let redo = ui.Mods { cmd: true, shift: true }
+    assert press(mut b, .Char { ch: 'z' }, undo) && marked(b) == "one |"
+    assert press(mut b, .Char { ch: 'z' }, undo) && b.text == ""
+    assert press(mut b, .Char { ch: 'z' }, undo) && b.text == ""
+    assert press(mut b, .Char { ch: 'z' }, redo) && b.text == "one "
+    assert press(mut b, .Char { ch: 'z' }, redo) && marked(b) == "one two|"
+    // Something new after an undo leaves nothing to redo.
+    let _ = press(mut b, .Char { ch: 'z' }, undo)
+    b.edit(.Insert { text: "x" })
+    assert press(mut b, .Char { ch: 'z' }, redo) && b.text == "one x"
+    // Neither does moving the caret join what was typed before and after it.
+    b.edit(.Place { to: 0, extend: false })
+    b.edit(.Insert { text: "y" })
+    let _ = press(mut b, .Char { ch: 'z' }, undo)
+    assert b.text == "one x"
+}
+
+test "a long line continues on the next row, at a space where there is one" {
+    let b = box_with("the first line is long enough for three\nshort")
+    assert rows_of(b) == "the first line is |long enough for |three|short|"
+    assert rows_of(box_with("abcdefghijklmnopqrstuvwxyz")) == "abcdefghijklmnopqrst|uvwxyz|"
+    // Chinese letters take two columns, and an emoji made of several parts stays whole.
+    assert rows_of(box_with("東京東京東京東京東京東")) == "東京東京東京東京東京|東|"
+    assert rows_of(box_with("a\n\nb\n")) == "a||b||"
+    assert rows_of(box_with("")) == "|"
+    b.resize(100, 3.0 * LINE_HEIGHT)
+    assert rows_of(b) == "the first line is long enough for three|short|"
+}
+
+test "the caret in a line of several rows" {
+    let b = box_with("the first line is long enough for three")
+    b.edit(.Place { to: 20, extend: false })
+    assert b.row_of(b.to) == 1
+    // The end of a row is before the space, or the caret would be on the next one.
+    assert press(mut b, .Right, ui.Mods { cmd: true }) && b.to == 33 && b.row_of(b.to) == 1
+    assert press(mut b, .Left, ui.Mods { cmd: true }) && b.to == 18 && b.row_of(b.to) == 1
+    assert press(mut b, .Up) && b.to == 0
+}
+
+test "the caret stays in view" {
+    let b = box_with("1\n2\n3\n4\n5\n6")
+    assert b.shown.shown().anchor == 3
+    b.edit(.Place { to: 0, extend: false })
+    assert b.shown.shown().anchor == 0
+    // Scrolling away is fine until something is typed.
+    b.edit(.Scroll { dy: 3.0 * LINE_HEIGHT })
+    assert b.shown.shown().anchor == 3
+    b.edit(.Insert { text: "0" })
+    assert b.shown.shown().anchor == 0
+}
+
+test "pasted text keeps its lines but no control characters" {
+    let b = box_with("a\r\nb\rc\u{7}\td\u{1b}[1m")
+    assert b.text == "a\nb\nc\td[1m"
+}
+
+test "a point on screen stands for the nearest place in the text" {
+    let b = box_with("abc\n東京\nx")
+    assert b.near(0, 0.4) == 0 && b.near(0, 0.6) == 1 && b.near(0, 2.4) == 2 && b.near(0, 99.0) == 3
+    // Each of these letters is two columns wide.
+    assert b.near(1, 0.9) == 4 && b.near(1, 1.1) == 7
+    assert b.near(99, 0.0) == b.text.len() - 1
+    assert b.near(0, -3.0) == 0
+}
+
+test "keys that aren't for text are left to the window" {
+    let b = box_with("a")
+    assert b.key(.Tab, ui.Mods {}) is .None && b.key(.Escape, ui.Mods {}) is .None && b.key(.Enter, ui.Mods { cmd: true }) is .None
+    assert b.key(.Char { ch: 'k' }, ui.Mods { cmd: true }) is .None && b.key(.F { n: 5 }, ui.Mods {}) is .None
+    // Copying nothing would keep the diff from being copied.
+    assert b.key(.Char { ch: 'c' }, ui.Mods { cmd: true }) is .None
+    b.edit(.SelectAll)
+    assert b.key(.Char { ch: 'c' }, ui.Mods { cmd: true }) is .Some(.Copy) && b.key(.Char { ch: 'x' }, ui.Mods { cmd: true }) is .Some(.Cut)
+    assert press(mut b, .Enter) && b.text == "\n"
+    assert press(mut b, .Space) && b.text == "\n "
+}
+
+test "a word being composed shows at the caret and isn't in the text yet" {
+    let b = box_with("a")
+    b.edit(.Compose { text: "とう" })
+    assert b.text == "a" && b.composing == "とう"
+    b.edit(.Insert { text: "東" })
+    assert b.text == "a東" && b.composing.is_empty()
+}
+
+test "a double click takes the word, a triple click the line" {
+    let b = box_with("add the graph\nand lanes")
+    b.edit(.Press { to: 5, clicks: 1, extend: false })
+    assert b.held && b.to == 5 && b.selected().is_empty()
+    b.edit(.Release)
+    b.edit(.Press { to: 5, clicks: 2, extend: false })
+    assert !b.held && b.selected() == "the"
+    b.edit(.Press { to: 5, clicks: 3, extend: false })
+    assert b.selected() == "add the graph\n"
+    b.edit(.Press { to: 20, clicks: 3, extend: false })
+    assert b.selected() == "and lanes"
+    b.edit(.Press { to: 14, clicks: 1, extend: false })
+    b.edit(.Press { to: 17, clicks: 1, extend: true })
+    assert b.selected() == "and"
+}
+
+test "the row under a point" {
+    let b = box_with("1\n2\n3\n4\n5\n6")
+    // The last three are in view.
+    assert b.row_under(0.0) == 3 && b.row_under(LINE_HEIGHT + 1.0) == 4 && b.row_under(-1.0) == 2 && b.row_under(900.0) == 5
+}

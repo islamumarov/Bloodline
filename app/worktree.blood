@@ -1,0 +1,235 @@
+/// The working tree screen: what is in its lists, what can be done with it, and when to ask first.
+namespace bloodline
+
+/// Whether a file is in one of the lists. A conflict isn't staged, whatever is in the index.
+fn is_in(e: bloodline.core.Entry, staged: bool) -> bool {
+    if staged { e.staged != .Same && !e.conflict } else { e.unstaged != .Same }
+}
+
+/// Whether a button can move it to the other list. Without its real name, Git can't be told which it is.
+pub fn is_movable(e: bloodline.core.Entry, staged: bool) -> bool { e.readable && is_in(e, staged) }
+
+/// Only what Git can bring back.
+pub fn is_discardable(e: bloodline.core.Entry) -> bool {
+    e.readable && !e.conflict && !e.submodule && (e.unstaged == .Modified || e.unstaged == .Deleted || e.unstaged == .TypeChanged)
+}
+
+/// Works out both lists after a new status.
+fn list_work(mut s: State) {
+    s.work_rows = []
+    s.staged_count = 0
+    s.conflicts = 0
+    if s.status is .Some(status) && status.entries.len() > 0 {
+        for staged in [true, false] {
+            let files: Vec<WorkRow> = []
+            let movable = false
+            for i in 0..status.entries.len() {
+                let e = status.entries[i]
+                if !is_in(e, staged) { continue }
+                files.push(.File { staged, at: i })
+                // Staging a conflict says that it is solved. That takes a look at each.
+                if is_movable(e, staged) && !e.conflict { movable = true }
+                if e.conflict { s.conflicts += 1 }
+            }
+            if staged { s.staged_count = files.len() }
+            s.work_rows.push(.Title { staged, count: files.len(), movable })
+            s.work_rows.append_move(move files)
+        }
+    }
+    if s.pick == .WorkingTree { s.file_rows.count = s.work_rows.len(); s.fit() }
+}
+
+/// The working file in a row, and which half of it.
+pub fn State.work_at(s: State, row: u64) -> Option<(bloodline.core.Entry, bool)> {
+    if row >= s.work_rows.len() { return .None }
+    if s.work_rows[row] is .File { staged, at } && s.status is .Some(status) { .Some((status.entries[at].clone(), staged)) } else { .None }
+}
+
+/// The working file that is open.
+pub fn State.open_entry(s: State) -> Option<bloodline.core.Entry> {
+    let .Some(w) = s.work else { return .None }
+    let .Some(status) = s.status else { return .None }
+    for e in status.entries { if e.path == w.path && is_in(e, w.staged) { return .Some(e.clone()) } }
+    .None
+}
+
+/// Shows the working tree in the lower half, with its first file.
+fn pick_worktree(mut s: State) -> Vec<Do> {
+    if s.pick == .WorkingTree { return [] }
+    leave(mut s, .WorkingTree)
+    s.file_rows.restart(s.work_rows.len())
+    for row in 0..s.work_rows.len() { if s.work_rows[row] is .File { .. } { return open_work(mut s, row) } }
+    []
+}
+
+fn open_work(mut s: State, row: u64) -> Vec<Do> {
+    let .Some((e, staged)) = s.work_at(row) else { return [] }
+    // After a failure, a second click tries again.
+    if s.work is .Some(w) && w.path == e.path && w.staged == staged && !s.diff_failed { return [] }
+    s.left = 0.0
+    if s.diff_failed { s.failure = .None; s.fit() }
+    drop_diff(mut s)
+    s.work = .Some(WorkPick { path: e.path.clone(), staged })
+    compare_again(mut s)
+}
+
+/// Sends work that changes something, with a number of its own.
+fn go(mut s: State, move d: Do) -> Vec<Do> {
+    match move d {
+        .Write(.Change { place, change, .. }) => { s.change_seq += 1; [.Write(.Change { seq: s.change_seq, place, change })] }
+        other => [move other]
+    }
+}
+
+priv fn change(mut s: State, move c: Change) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    let work = Do.Write(.Change { seq: 0, place: place.clone(), change: move c })
+    go(mut s, move work)
+}
+
+/// The same after a yes.
+priv fn change_after(mut s: State, title: str, body: str, verb: str, move c: Change) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    s.confirm = .Some(Confirm { title: title.clone(), body: body.clone(), verb: verb.clone(), then: .Write(.Change { seq: 0, place: place.clone(), change: move c }) })
+    []
+}
+
+/// The files with these names in a list, or all but conflicts.
+priv fn some_of(s: State, staged: bool, only: Option<str>) -> Vec<bloodline.core.Entry> {
+    let out: Vec<bloodline.core.Entry> = []
+    if s.status is .Some(status) {
+        for e in status.entries { if is_movable(e, staged) && (if only is .Some(path) { e.path == path } else { !e.conflict }) { out.push(e.clone()) } }
+    }
+    out
+}
+
+/// What Git has to be told. A renamed file is two: the new one, and the old one that is gone.
+priv fn names(files: [bloodline.core.Entry], staged: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in files {
+        out.push(e.path.clone())
+        if (if staged { e.staged } else { e.unstaged }) == .Renamed && e.old_path is .Some(old) { out.push(old.clone()) }
+    }
+    out
+}
+
+fn stage(mut s: State, only: Option<str>) -> Vec<Do> {
+    let files = some_of(s, false, only)
+    if files.len() == 0 { return [] }
+    let links: Vec<str> = []
+    for e in files { if e.submodule && e.unstaged == .Untracked { links.push(e.path.clone()) } }
+    let paths = names(files, false)
+    if links.len() == 0 { return change(mut s, .Stage { paths }) }
+    change_after(mut s, "Stage ${listed(links)} as a link?", "It is a repository of its own. Git records only which commit it is at, not its files.", "Stage link", .Stage { paths })
+}
+
+fn unstage(mut s: State, only: Option<str>) -> Vec<Do> {
+    let files = some_of(s, true, only)
+    if files.len() == 0 { return [] }
+    let last: Vec<str> = []
+    for e in files { if e.unstaged == .Deleted && (e.staged == .Added || e.staged == .Renamed || e.staged == .Copied) { last.push(e.path.clone()) } }
+    let paths = names(files, true)
+    if last.len() == 0 { return change(mut s, .Unstage { paths }) }
+    change_after(mut s, "Unstage ${listed(last)}?", "The file isn't in the folder any more. What is staged is the only copy, and this can't be undone.", "Unstage anyway", .Unstage { paths })
+}
+
+fn discard(mut s: State, path: str) -> Vec<Do> {
+    let .Some(status) = s.status else { return [] }
+    let known = status.entries.any({ e => e.path == path && is_discardable(e) })
+    if !known { return [] }
+    let kept = status.entries.any({ e => e.path == path && e.staged != .Same })
+    let body = if kept { "The file goes back to what is staged. This can't be undone." } else { "The file goes back to the last commit. This can't be undone." }
+    change_after(mut s, "Discard the changes in ${visible(path)}?", body, "Discard", .Discard { paths: [path.clone()] })
+}
+
+/// A few names in a sentence.
+priv fn listed(paths: [str]) -> str {
+    if paths.len == 1 { return visible(paths[0]) }
+    if paths.len == 2 { return "${visible(paths[0])} and ${visible(paths[1])}" }
+    "${visible(paths[0])} and ${paths.len - 1} others"
+}
+
+/// Whether the diff on screen has hunks that can be staged or unstaged one by one.
+pub fn State.has_hunk_buttons(s: State) -> bool {
+    if s.pick != .WorkingTree || s.hunks_sent { return false }
+    if s.painted is .Some(p) && p.diff.whole_only { return false }
+    s.open_entry() is .Some(e) && e.readable && !e.conflict
+}
+
+fn move_hunk(mut s: State, hunk: u64, of: u64) -> Vec<Do> {
+    if of != s.painted_seq || !s.has_hunk_buttons() { return [] }
+    let .Some(w) = s.work else { return [] }
+    let .Some(p) = s.painted else { return [] }
+    let d = p.diff.clone()
+    let c: Change = if w.staged { .UnstageHunks { d, chosen: [hunk] } } else { .StageHunks { d, chosen: [hunk] } }
+    s.hunks_sent = true
+    change(mut s, move c)
+}
+
+/// What to open in the editor, if it is there.
+fn edit_file(s: State) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    if !can_edit(s) { return [] }
+    if s.work is .Some(w) { [.Read(.Edit { path: "${place.root}/${w.path}" })] } else { [] }
+}
+
+pub fn can_edit(s: State) -> bool {
+    s.pick == .WorkingTree && s.open_entry() is .Some(e) && e.readable && !e.submodule && e.unstaged != .Deleted && e.staged != .Deleted
+}
+
+/// Why Commit is off, if it is.
+pub fn why_no_commit(s: State) -> Option<str> {
+    if s.committing is .Some(_) { return .Some("Committing") }
+    if s.status is .None { return .Some("Reading the files") }
+    if s.conflicts > 0 { return .Some("There are conflicts") }
+    // The result of a merge can be what was there before.
+    if s.staged_count == 0 && s.amend is .None && s.unfinished != .Some(.Merge) { return .Some("Nothing is staged") }
+    if s.message.is_blank() { .Some("Write a message") } else { .None }
+}
+
+/// Why Amend is off, if it is.
+pub fn why_no_amend_now(s: State) -> Option<str> {
+    if !s.refs_ready { return .Some("The branches are still being read.") }
+    if s.amend_block is .Some(reason) { return .Some(reason.clone()) }
+    match s.unfinished {
+        .Some(.Merge) => .Some("Finish the merge first.")
+        .Some(.CherryPick) => .Some("Finish the cherry-pick first.")
+        _ => .None
+    }
+}
+
+fn commit(mut s: State) -> Vec<Do> {
+    if why_no_commit(s) is .Some(_) { return [] }
+    let message = s.message.text.clone()
+    let work = change(mut s, .Commit { message: message.clone(), amend: s.amend is .Some(_) })
+    s.committing = .Some(Committing { seq: s.change_seq, message })
+    work
+}
+
+/// The commit with this number is made, or it isn't.
+fn committed(mut s: State, seq: u64, worked: bool) {
+    if !(s.committing is .Some(c) && c.seq == seq) { return }
+    let Committing { message, .. } = std.mem.replace(mut s.committing, .None) ?? return
+    if !worked { return }
+    s.amend = .None
+    if s.message.text == message { s.message.set("") }
+}
+
+fn switch_amend(mut s: State) {
+    if s.amend is .Some(_) { stop_amending(mut s); return }
+    if why_no_amend_now(s) is .Some(_) { return }
+    let last = if s.head is .Some(id) && place_of(s, id) is .Some(at) { s.commits[at].message.trim_end().clone() } else { "" }
+    if s.message.is_blank() { s.message.set(last) }
+    s.amend = .Some(last)
+}
+
+/// Takes the last commit's message out of the box again, unless the user has worked on it.
+fn stop_amending(mut s: State) {
+    if std.mem.replace(mut s.amend, .None) is .Some(last) && s.message.text == last { s.message.set("") }
+}
+
+fn type_in(mut s: State, move t: Typing) {
+    if (t is .Copy || t is .Cut) && !s.message.selected().is_empty() { s.clip = .Some(s.message.selected()) }
+    if t is .Paste { s.wants_paste = true }
+    s.message.edit(move t)
+}
