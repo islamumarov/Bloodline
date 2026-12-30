@@ -67,6 +67,14 @@ Interfaces that changed after the review of Tasks 5 and 6:
 - `Stash` has `base` and `untracked`. New files in a stash are in the commit `untracked`.
 - `take_answers` stops after 4 ms and goes on in the next turn.
 
+Interfaces settled in Task 7:
+
+- `FileDiff.line` returns `Option<[u8]>`, because a slice is a view already. Only `build` can make a `FileDiff`: it also holds where each line starts.
+- Starts in `Part` and `Hunk` count from 1. On a side without lines they name the line that comes next.
+- Every hunk has a `Gap` row above it, also when `skipped` is 0. There is none after the last hunk.
+- `whole_only` is also true for `TooLarge`. Without a text body `with_hunks` gives the old bytes, so unstaging would drop everything staged in that file. Task 12 must refuse such a diff itself, not rely on hidden buttons.
+- `word_marks` can mark a line's ending. Task 9 must not draw that part.
+
 ## Files
 
 ```
@@ -475,6 +483,7 @@ test "discarding [id].t leaves i.t alone" {
   - The same for `stage` and `unstage`, and for a file named `*.txt`.
   - `"editing after the diff was made stages what was shown"`: change the working file between `work_diff` and `stage_hunks`; the index holds the shown contents and the working file keeps the newer edit.
   - `"index changed since the diff gives Stale and writes nothing"`.
+  - `"a whole_only diff is refused with Blocked and writes nothing"`, for staging and for unstaging hunks.
   - `"discard keeps staged changes"`; `"discard refuses conflicted and untracked files with Blocked"`.
   - `"a held index.lock shows Git's message and isn't retried"`.
 - [ ] **Step 3:** Lane tests with `Repo.Memory`: changes run one at a time, in order; `"a change queued before switching repositories still uses its own place"`; on quit, the running change finishes and queued ones are dropped; nothing runs before `load_shell_env` returns.

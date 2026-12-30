@@ -280,10 +280,11 @@ priv fn flags(lines: Vec<u64>, n: u64) -> Vec<bool> {
 /// Lines `from` up to, but without, `to`.
 priv fn lines_between(bytes: [u8], starts: [u64], from: u64, to: u64) -> [u8] from { bytes } { bytes[starts[from - 1]..starts[to - 1]] }
 
-/// Adds whole lines. If the last line so far has no ending, it gets one first.
+/// Adds whole lines. If the last line so far has no ending, it gets one first. One that stops at a
+/// carriage return has half of a Windows ending already.
 priv fn add_lines(mut out: Vec<u8>, lines: [u8], ending: str) {
     if lines.len == 0 { return }
-    if !out.is_empty() && out[out.len() - 1] != '\n' { out.push_bytes(ending) }
+    if !out.is_empty() && out[out.len() - 1] != '\n' { out.push_bytes(if out[out.len() - 1] == '\r' { "\n" } else { ending }) }
     out.push_bytes(lines)
 }
 
