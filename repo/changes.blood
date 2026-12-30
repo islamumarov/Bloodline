@@ -1,0 +1,115 @@
+/// Changes the index and the working files. Once started, each of these runs to its end.
+namespace bloodline.repo
+
+/// How many paths go on one command line. A path has at most 1024 bytes, and macOS allows 1 MB.
+priv const MOST_PATHS: u64 = 500
+
+/// A line of the index. `stage` is "0", except in a conflict, where one path has up to three lines.
+priv struct Indexed { mode: str, id: str, stage: str, path: str }
+
+/// Runs a command that takes paths only as arguments, as often as it takes. Gives what it wrote,
+/// taken apart at each zero byte.
+priv fn over_paths(g: Git, place: Place, args: [str], paths: [str]) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < paths.len {
+        let end = std.num.min(at + MOST_PATHS, paths.len)
+        let all: Vec<str> = ["--literal-pathspecs"]
+        for a in args { all.push(a.clone()) }
+        all.push("--")
+        for p in paths[at..end] { all.push(p.clone()) }
+        for part in std.text.split(std.sys.decode_utf8_lossy(g.run(place.root, all)?), "\u{0}") { if !part.is_empty() { out.push(part.clone()) } }
+        at = end
+    }
+    out
+}
+
+priv fn read_index(g: Git, place: Place, paths: [str]) -> Vec<Indexed> needs { std.sys.Process } fails { Fault } {
+    let out: Vec<Indexed> = []
+    for line in over_paths(g, place, ["ls-files", "-s", "-z"], paths)? {
+        // "100644 <id> 0<tab><path>"
+        let tab = std.text.find(line, "\t") catch { _ => fail unreadable("the index") }
+        let head = line[0..tab].clone()
+        let fields = std.text.split(head, " ")
+        if fields.len() != 3 { fail unreadable("the index") }
+        out.push(Indexed { mode: fields[0].clone(), id: fields[1].clone(), stage: fields[2].clone(), path: line[tab + 1..line.len()].clone() })
+    }
+    out
+}
+
+priv fn in_conflict(path: str) -> Fault { .Blocked { reason: "$path is in conflict. Resolve it first." } }
+
+priv fn stage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Process } fails { Fault } {
+    let _ = g.run_paths(place.root, ["add", "-A"], paths)?
+}
+
+priv fn unstage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Process } fails { Fault } {
+    // Git would go ahead, and both sides of the conflict would be gone from the index.
+    for line in read_index(g, place, paths)? { if line.stage != "0" { fail in_conflict(line.path) } }
+    let args: Vec<str> = match try g.run(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
+        .Ok(_) => ["restore", "--staged"]
+        // Before the first commit there is nothing to restore from. This leaves the file itself alone,
+        // and `-f` keeps Git from refusing because it was edited since.
+        .Err(.Git { code: 1, .. }) => ["rm", "--cached", "-q", "-f"]
+        .Err(e) => fail e
+    }
+    let _ = g.run_paths(place.root, args, paths)?
+}
+
+/// Brings files back as they are in the index. Refuses whatever that couldn't undo, before it
+/// touches anything.
+priv fn discard_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let known: std.Map<str, bool> = std.Map.new()
+    for line in read_index(g, place, paths)? {
+        if line.stage != "0" { fail in_conflict(line.path) }
+        // Git would do nothing and call it a success.
+        if line.mode == "160000" { fail .Blocked { reason: "${line.path} is a submodule. Undo the change in its own folder." } }
+        known.insert(line.path.clone(), true)
+    }
+    // Files that were only announced, with `add -N`, are in the index without their contents.
+    for path in over_paths(g, place, ["diff-files", "--name-only", "-z", "--diff-filter=A"], paths)? { let _ = known.remove(path) }
+    for path in paths {
+        if !known.contains(path) { fail .Blocked { reason: "Git has no copy of $path, so discarding it would lose it for good." } }
+        check_way(place, path)?
+    }
+    let _ = g.run_paths(place.root, ["restore"], paths)?
+}
+
+/// Git deletes whatever stands where a file has to go, even a whole folder it knows nothing about.
+priv fn check_way(place: Place, path: str) needs { std.sys.Fs } fails { Fault } {
+    if (try std.sys.Fs.lstat("${place.root}/$path")) is .Ok(st) && st.kind == .Dir {
+        fail .Blocked { reason: "$path is a folder now. Bringing the file back would delete everything in it." }
+    }
+    let up = folder_of(path)
+    while !up.is_empty() {
+        if (try std.sys.Fs.lstat("${place.root}/$up")) is .Ok(st) && st.kind != .Dir {
+            fail .Blocked { reason: "$up is a file now. Bringing $path back would delete it." }
+        }
+        up = folder_of(up)
+    }
+}
+
+/// `d` compares the index with the working file.
+priv fn stage_some(g: Git, place: Place, d: bloodline.core.FileDiff, chosen: [u64]) needs { std.sys.Process } fails { Fault } {
+    if d.whole_only { fail .Blocked { reason: "${d.new.path} can only be staged as a whole." } }
+    // The index knows the new name only as an empty file, so there is nothing to put a hunk into.
+    if d.old.path != d.new.path { fail .Blocked { reason: "${d.new.path} was renamed. Stage it as a whole first." } }
+    if chosen.len > 0 { put_in_index(g, place, d.new.path, d.old.id, d.with_hunks(chosen))? }
+}
+
+/// `d` compares HEAD with the index. What stays staged is everything that isn't chosen.
+priv fn unstage_some(g: Git, place: Place, d: bloodline.core.FileDiff, chosen: [u64]) needs { std.sys.Process } fails { Fault } {
+    if d.whole_only { fail .Blocked { reason: "${d.new.path} can only be unstaged as a whole." } }
+    let rest: Vec<u64> = []
+    if d.body is .Text { hunks } { for i in 0..hunks.len() { if !std.slice.any(chosen, { c => c == i }) { rest.push(i) } } }
+    if chosen.len > 0 { put_in_index(g, place, d.new.path, d.new.id, d.with_hunks(rest))? }
+}
+
+/// Stores new contents for a file in the index, if it still holds `id`. The mode stays.
+priv fn put_in_index(g: Git, place: Place, path: str, id: str, bytes: Vec<u8>) needs { std.sys.Process } fails { Fault } {
+    let now = read_index(g, place, [path.clone()])?
+    if now.len() != 1 || now[0].path != path || now[0].stage != "0" || now[0].id != id { fail .Stale }
+    // These are the bytes Git stores, so nothing must convert them again.
+    let stored = std.sys.decode_utf8_lossy(g.run_input(place.root, ["hash-object", "-w", "--stdin"], bytes)?).trim().clone()
+    let _ = g.run(place.root, ["update-index", "--cacheinfo", "${now[0].mode},$stored,$path"])?
+}

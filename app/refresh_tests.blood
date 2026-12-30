@@ -293,3 +293,29 @@ test "reports from the repository that was open before are ignored" {
     let _ = apply(mut s, .Failed { seq: old, kind: .Watch, fault: .Io { message: "gone" } })
     assert s.screen == .Main && s.failure is .None
 }
+
+test "a change brings the status up to date, whether it worked or not" {
+    let s = opened()
+    let _ = answer_status(mut s, [])
+    let work = apply(mut s, .Changed { seq: 1 })
+    assert work.len() == 1 && work[0] is .Read(.Status { .. })
+    let _ = answer_status(mut s, [])
+    let work = apply(mut s, .Failed { seq: 2, kind: .Change, fault: .Git { command: "git add", output: "index.lock", code: 128 } })
+    assert work.len() == 1 && work[0] is .Read(.Status { .. })
+    assert s.failure is .Some(words) && words.contains("index.lock")
+    // The next one works, so the message has done its job.
+    let _ = answer_status(mut s, [])
+    assert s.failure is .Some(_)
+    let _ = apply(mut s, .Changed { seq: 3 })
+    assert s.failure is .None
+}
+
+test "a shell that didn't work is mentioned, unless something worse is" {
+    let s = opened()
+    assert apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } }).len() == 0
+    assert s.failure == .Some("The shell x") && s.screen == .Main
+    let s = State.new()
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no such folder" } })
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
+    assert s.failure == .Some("no such folder")
+}

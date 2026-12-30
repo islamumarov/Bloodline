@@ -15,8 +15,24 @@ pub enum Fault {
     Cancelled
 }
 
-/// `env` entries are "KEY=value" and make up the whole environment Git starts with.
-pub struct Git { program: str, env: Vec<str>, priv stopping: std.sync.Atomic<bool> = std.sync.Atomic.new(false) }
+/// `env` entries are "KEY=value" and make up the whole environment Git starts with. `file` is the
+/// program to run when that isn't left to the system. Reading ends once `stopping` is true.
+pub struct Git { program: str, env: Vec<str>, priv file: Option<str> = .None, priv stopping: Option<view std.sync.Atomic<bool>> = .None }
+
+/// What Git runs with from some moment on. The shell's environment replaces the first one.
+priv struct Settings { program: str, file: str, env: Vec<str> }
+
+/// These run the program that the environment's own PATH names.
+priv fn settings_for(program: str, move env: Vec<str>) -> Settings needs { std.sys.Fs } {
+    let file = find_program(program, env)
+    Settings { program: program.clone(), file, env }
+}
+
+/// Git as it is set up at this moment.
+priv fn git_now(settings: std.sync.Mutex<Settings>, stopping: view std.sync.Atomic<bool>) -> Git from { stopping } {
+    let Settings { program, file, env } = settings.with({ s => s.clone() })
+    Git { program, env, file: .Some(file), stopping: .Some(stopping) }
+}
 
 /// Work asked for with `mine` stops once `latest` holds another number.
 pub struct Halt { latest: view std.sync.Atomic<u64>, mine: u64 }
@@ -35,7 +51,7 @@ pub fn Git.run(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Proces
     out.stdout
 }
 
-/// Like `run`, for commands that change nothing. `stop` ends these.
+/// Like `run`, for commands that change nothing. These end once Git is `stopped`.
 pub fn Git.read(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let out: Vec<u8> = []
     g.follow(root, args, [], { => g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
@@ -54,10 +70,8 @@ fn Git.read_with(g: Git, root: str, args: [str], extra: [str], halt: Halt) -> Ve
     out
 }
 
-/// Ends every `read` and `stream`, running or still to come. Changes to a repository go on.
-pub fn Git.stop(g: Git) { g.stopping.store(true, .Release) }
-
-fn Git.stopped(g: Git) -> bool { g.stopping.load(.Acquire) }
+fn Git.stopped(g: Git) -> bool { if g.stopping is .Some(s) { set(s) } else { false } }
+priv fn set(flag: std.sync.Atomic<bool>) -> bool { flag.load(.Acquire) }
 
 /// Like `run`, with `input` on Git's stdin.
 pub fn Git.run_input(g: Git, root: str, args: [str], input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
@@ -146,7 +160,7 @@ priv fn check(g: Git, args: [str], status: std.sys.Exit, stderr: str, stdout: [u
 priv fn label(g: Git, args: [str]) -> str { "${g.program} ${std.text.join(args.to_vec(), " ")}" }
 
 priv fn command(g: Git, root: str, args: [str], extra: [str]) -> std.sys.Command {
-    let cmd = std.sys.command(g.program)
+    let cmd = std.sys.command(g.file ?? g.program)
     cmd.cwd = root.clone()
     for a in args { std.sys.arg(mut cmd, a) }
     let env: Vec<str> = []

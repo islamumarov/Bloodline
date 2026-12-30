@@ -186,7 +186,8 @@ test "run_paths without paths touches nothing" { provide { std.sys.Host } {
 test "stop ends a read that is running, but not a change" { provide { std.sys.Host, std.tasks.PoolTasks } {
     let t = TestRepo.new()?
     defer t.close()
-    let g = shell(t)
+    let stopping = std.sync.Atomic.new(false)
+    let g = Git { program: "sh", env: t.live_env(), stopping: .Some(stopping) }
     let latest = std.sync.Atomic.new<u64>(1)
     let before = std.sys.Clock.now()
     scope {
@@ -194,7 +195,7 @@ test "stop ends a read that is running, but not a change" { provide { std.sys.Ho
         let changing = fork { (try g.run(t.root, ["-c", "sleep 0.6; echo done"])) is .Ok(_) }
         let following = fork { (try g.stream(t.root, ["-c", "sleep 7.0417"], Halt { latest, mine: 1 }, { _ => () })) is .Err(.Cancelled) }
         std.sys.Clock.sleep(std.time.millis(200))
-        g.stop()
+        stopping.store(true, .Release)
         let read = std.tasks.Task.join(move reading)
         let followed = std.tasks.Task.join(move following)
         assert read is .Ok(true) && followed is .Ok(true)

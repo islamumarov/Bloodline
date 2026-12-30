@@ -24,6 +24,19 @@ pub shareable service Repo {
     fn work_diff(place: Place, entry: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault }
     /// Which of these paths Git ignores. Tracked files never count. May leave some out when in doubt.
     fn ignored(place: Place, paths: Vec<str>) -> Vec<str>
+    /// Runs Git from now on with the environment that this shell sets up. When that fails, nothing changes.
+    fn load_shell_env(shell: str) fails { Fault }
+    /// Paths mean exactly themselves here and below. A renamed file has two, the old and the new one.
+    fn stage(place: Place, paths: Vec<str>) fails { Fault }
+    fn unstage(place: Place, paths: Vec<str>) fails { Fault }
+    /// Brings files back as they are in the index. Fails with `Blocked`, and touches nothing, when that
+    /// would lose something Git has no copy of.
+    fn discard(place: Place, paths: Vec<str>) fails { Fault }
+    /// Stages these hunks of an unstaged `work_diff`, as they were shown. Fails with `Stale` when the
+    /// index has changed since.
+    fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
+    /// The way back, for hunks of a staged `work_diff`.
+    fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
     /// Ends everything that only reads, now and from now on. For closing the window.
     fn stop()
 }

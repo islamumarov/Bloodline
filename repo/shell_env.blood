@@ -1,0 +1,54 @@
+/// An app opened from the Finder gets a bare environment. Git and its hooks need the one that the
+/// user's shell sets up, above all its PATH.
+namespace bloodline.repo
+
+priv const SHELL_NS: u64 = 5_000_000_000
+
+/// Lets the user's shell read its startup files, and gives the environment it ends up with.
+priv fn read_shell_env(g: Git, shell: str) -> Vec<str> needs { std.sys.Process, std.sys.Clock } fails { Fault } {
+    let cmd = std.sys.command(shell)
+    cmd.cwd = "/"
+    // Startup files may print anything, so what counts comes after a mark.
+    for a in ["-lic", r"printf '\0BLOODLINE\0'; /usr/bin/env -0"] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(g.env.clone())
+    // In a session of its own. An interactive shell would otherwise fight over the terminal and be stopped.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail .Io { message: "Couldn't start the shell $shell: $e" } }
+    let end = std.sys.Clock.now() + SHELL_NS
+    let out: Vec<u8> = []
+    match try pump(move child, { => g.stopped() || std.sys.Clock.now() > end }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) }) {
+        .Ok(_) => {}
+        .Err(.Cancelled) => fail if g.stopped() { Fault.Cancelled } else { Fault.Io { message: "The shell $shell took longer than 5 seconds to start. Git runs without its settings." } }
+        .Err(e) => fail e
+    }
+    let parts = std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")
+    let env: Vec<str> = []
+    let marked = false
+    let has_path = false
+    // Every entry ends with a zero byte. What comes after the last one isn't the environment's.
+    for i in 0..parts.len().saturating_sub(1) {
+        if marked && parts[i].contains("=") {
+            if parts[i].starts_with("PATH=") { has_path = true }
+            env.push(parts[i].clone())
+        }
+        if parts[i] == "BLOODLINE" { marked = true }
+    }
+    if !has_path { fail .Io { message: "The shell $shell didn't give its settings. Git runs without them." } }
+    env
+}
+
+/// Finds a program the way the user's shell would, or gives the name back.
+priv fn find_program(name: str, env: [str]) -> str needs { std.sys.Fs } {
+    if name.contains("/") { return name.clone() }
+    for entry in env {
+        if !entry.starts_with("PATH=") { continue }
+        let path = entry[5..entry.len()].clone()
+        for dir in std.text.split(path, ":") {
+            // Anything else would depend on the repository that happens to be open.
+            if !dir.starts_with("/") { continue }
+            let real = std.sys.Fs.resolve("$dir/$name") catch { _ => continue }
+            if (try std.sys.Fs.lstat(real)) is .Ok(st) && st.kind == .File && st.mode & 0o111 != 0 { return "$dir/$name" }
+        }
+    }
+    name.clone()
+}

@@ -137,4 +137,4 @@ pub enum Msg {
 }
 
 /// Work `update` and `apply` hand to `main`, which owns the lanes.
-pub enum Do { Read(Ask), History(Ask), Watch(Ask), Quit }
+pub enum Do { Read(Ask), History(Ask), Watch(Ask), Write(Ask), Quit }

@@ -12,10 +12,18 @@ pub struct Script {
     old_text: str = ""
     new_text: str = ""
     status: bloodline.core.Status = bloodline.core.Status {}
+    /// Makes changes and the shell fail, saying what was asked and where. Each takes `slow_ns`.
+    refuse: bool = false
+    slow_ns: u64 = 0
 }
 
 priv fn side(path: str, id: str, mode: u32, text: str) -> bloodline.core.Side {
     bloodline.core.Side { path: path.clone(), id: id.clone(), mode, bytes: std.bytes.of_str(text) }
+}
+
+priv fn act(script: Script, what: str) fails { Fault } {
+    if script.slow_ns > 0 { let flag = std.sync.WaitFlag.new(); let _ = flag.wait_timeout(script.slow_ns); std.sync.WaitFlag.close(move flag) }
+    if script.refuse { fail .Io { message: what.clone() } }
 }
 
 pub layer Repo.Memory(move script: Script): Repo {
@@ -52,5 +60,11 @@ pub layer Repo.Memory(move script: Script): Repo {
         bloodline.core.build(if staged { entry.staged } else { entry.unstaged }, move old, move new, force)
     }
     fn ignored(place: Place, paths: Vec<str>) -> Vec<str> { [] }
+    fn load_shell_env(shell: str) fails { Fault } { act(script, "shell $shell")? }
+    fn stage(place: Place, paths: Vec<str>) fails { Fault } { act(script, "stage ${place.root} ${std.text.join(paths, " ")}")? }
+    fn unstage(place: Place, paths: Vec<str>) fails { Fault } { act(script, "unstage ${place.root} ${std.text.join(paths, " ")}")? }
+    fn discard(place: Place, paths: Vec<str>) fails { Fault } { act(script, "discard ${place.root} ${std.text.join(paths, " ")}")? }
+    fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { act(script, "stage_hunks ${place.root} ${d.new.path} ${chosen.len()}")? }
+    fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { act(script, "unstage_hunks ${place.root} ${d.new.path} ${chosen.len()}")? }
     fn stop() {}
 }

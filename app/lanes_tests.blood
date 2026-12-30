@@ -246,3 +246,104 @@ test "a diff replaced by another commit posts nothing" { provide { Pipe } {
     let got = read(bloodline.repo.Script { files: [some_file("a.rs")], new_text: "x\n" }, [diff_of(1, false), files_of(1)])
     assert got.len() == 1 && got[0] is .Files { seq: 1, .. }
 } }
+
+priv fn staging(seq: u64, root: str) -> Ask { .Change { seq, place: some_place(root), change: .Stage { paths: ["a$seq", "b"] } } }
+
+/// Runs the write lane over `asks` until they are used up, and gives what it posted.
+priv fn written(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Answer> needs { Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    for a in move asks { let _ = hand_out([.Write(move a)], q) }
+    q.changes.close()
+    let got: Vec<Answer> = []
+    let wake = Wake.open() ?? Wake {}
+    provide { bloodline.repo.Repo.Memory(move script) } { write_lane("/bin/x", q.changes, out, wake.write, q.quitting, q.env_ready) }
+    assert q.env_ready.is_set()
+    while out.try_recv() is .Ok(a) { got.push(move a) }
+    if got.len() > 0 { assert wake.clear() == got.len() }
+    q.release()
+    std.sync.Channel.release(move out)
+    got
+}
+
+test "changes run in the order they were asked for, and none is skipped" { provide { Pipe } {
+    let got = written(bloodline.repo.Script {}, [staging(1, "/r"), staging(2, "/r"), staging(3, "/r")])
+    assert got.len() == 3
+    for i in 0u64..3 { assert got[i] is .Changed { seq } && seq == i + 1 }
+} }
+
+test "a change queued before switching repositories still uses its own place" { provide { Pipe } {
+    // Every failure says what was done, and where.
+    let got = written(bloodline.repo.Script { refuse: true }, [staging(1, "/one"), staging(2, "/two")])
+    assert got.len() == 3
+    assert got[0] is .Failed { seq: 0, kind: .Shell, fault: .Io { message } } && message == "shell /bin/x"
+    assert got[1] is .Failed { seq: 1, kind: .Change, fault: .Io { message } } && message == "stage /one a1 b"
+    assert got[2] is .Failed { seq: 2, kind: .Change, fault: .Io { message } } && message == "stage /two a2 b"
+} }
+
+test "each change is what was asked for" { provide { Pipe } {
+    let d = bloodline.core.build(.Modified, bloodline.core.Side { path: "f", id: "1", mode: 0o100644, bytes: std.bytes.of_str("a\n") }, bloodline.core.Side { path: "f", id: "2", mode: 0o100644, bytes: std.bytes.of_str("b\n") }, false)
+    let asks: Vec<Ask> = []
+    let changes: Vec<Change> = [.Stage { paths: ["p"] }, .Unstage { paths: ["p"] }, .Discard { paths: ["p"] }, .StageHunks { d: d.clone(), chosen: [0] }, .UnstageHunks { d, chosen: [0, 1] }]
+    for c in move changes { asks.push(.Change { seq: 1, place: some_place("/r"), change: move c }) }
+    let got = written(bloodline.repo.Script { refuse: true }, move asks)
+    let want: Vec<str> = ["shell /bin/x", "stage /r p", "unstage /r p", "discard /r p", "stage_hunks /r f 1", "unstage_hunks /r f 2"]
+    assert got.len() == want.len()
+    for i in 0..want.len() { assert got[i] is .Failed { fault: .Io { message }, .. } && message == want[i] }
+} }
+
+test "nothing runs before the shell's environment is there" { provide { std.sys.Host, std.tasks.PoolTasks, Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    let _ = hand_out([.Write(staging(1, "/r"))], q)
+    q.changes.close()
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script { slow_ns: 300_000_000 }) } {
+        scope {
+            let writer = fork { write_lane("/bin/x", q.changes, out, wake.write, q.quitting, q.env_ready) }
+            let early = q.env_ready.wait_timeout(100_000_000)
+            let ready = q.env_ready.wait_timeout(5_000_000_000)
+            let nothing = out.try_recv() is .Err(_)
+            let _ = std.tasks.Task.join(move writer)
+            assert !early && ready && nothing
+        }
+    }
+    assert out.try_recv() is .Ok(.Changed { seq: 1 })
+    q.release()
+    std.sync.Channel.release(move out)
+} }
+
+test "on quit, the running change is finished and the others are dropped" { provide { std.sys.Host, std.tasks.PoolTasks, Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    let _ = hand_out([.Write(staging(1, "/r")), .Write(staging(2, "/r")), .Write(staging(3, "/r"))], q)
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script { slow_ns: 300_000_000 }) } {
+        scope {
+            let writer = fork { write_lane("/bin/x", q.changes, out, wake.write, q.quitting, q.env_ready) }
+            let _ = q.env_ready.wait_timeout(5_000_000_000)
+            // The first one is running now.
+            std.sys.Clock.sleep(std.time.millis(100))
+            q.close()
+            let _ = std.tasks.Task.join(move writer)
+        }
+    }
+    assert out.try_recv() is .Ok(.Changed { seq: 1 })
+    assert out.try_recv() is .Err(_)
+    q.release()
+    std.sync.Channel.release(move out)
+} }
+
+test "closing the window while the shell starts isn't a failure" { provide { std.sys.Host, Pipe } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let wake = Wake.open() ?? Wake {}
+    q.close()
+    provide { bloodline.repo.Repo.Live("git", ["PATH=/usr/bin:/bin"]) } {
+        bloodline.repo.Repo.stop()
+        write_lane("/bin/sh", q.changes, out, wake.write, q.quitting, q.env_ready)
+    }
+    assert q.env_ready.is_set() && out.try_recv() is .Err(_)
+    q.release()
+    std.sync.Channel.release(move out)
+} }

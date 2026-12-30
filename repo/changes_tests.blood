@@ -1,0 +1,357 @@
+namespace bloodline.repo
+
+/// The diff of one file, as the window gets it.
+priv fn diff_for(t: TestRepo, path: str, staged: bool) -> bloodline.core.FileDiff needs { Repo } fails { Fault } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    for e in Repo.status(t.place(), halt)?.entries { if e.path == path { return Repo.work_diff(t.place(), e, staged, false, halt)? } }
+    fail .Io { message: "$path isn't in the status" }
+}
+
+/// The index, one "mode path" for each file, and what a file holds there.
+priv fn in_index(mut t: TestRepo, path: str) -> str needs { std.sys.Process } fails { std.sys.IoError } { t.git(["show", ":$path"])? }
+priv fn staged_names(mut t: TestRepo) -> str needs { std.sys.Process } fails { std.sys.IoError } { t.git(["diff", "--cached", "--name-status", "--no-renames"])? }
+
+/// Thirty lines with three changes far enough apart for three hunks.
+priv fn lines(changed: [u64], ending: str) -> str {
+    let out = ""
+    for i in 1u64..31 { out.push(if std.slice.any(changed, { c => c == i }) { "new $i$ending" } else { "old $i$ending" }) }
+    out
+}
+
+test "new, changed, deleted and renamed files are staged and unstaged" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("changed", "1\n")?
+    t.write("deleted", "2\n")?
+    t.write("before", "a\nb\nc\nd\n")?
+    let _ = t.git(["add", "-A"])?
+    let _ = t.git(["commit", "-q", "-m", "one"])?
+    t.write("changed", "one\n")?
+    t.write("new", "3\n")?
+    std.sys.Fs.make_dir_all("${t.root}/folder")?
+    t.write("folder/in", "4\n")?
+    std.sys.Fs.remove("${t.root}/deleted")?
+    std.sys.Fs.rename("${t.root}/before", "${t.root}/after")?
+    provide { Repo.Live("git", t.live_env()) } {
+        // An untracked folder is one entry in the status.
+        Repo.stage(t.place(), ["changed", "new", "folder/", "deleted", "before", "after"])?
+        assert staged_names(mut t)? == "A\tafter\nD\tbefore\nM\tchanged\nD\tdeleted\nA\tfolder/in\nA\tnew"
+        Repo.unstage(t.place(), ["changed", "new", "folder/in", "deleted", "before", "after"])?
+        assert staged_names(mut t)?.is_empty()
+    }
+    // Nothing happened to the files themselves.
+    assert t.read("changed")? == "one\n" && t.read("new")? == "3\n" && t.read("after")? == "a\nb\nc\nd\n"
+} }
+
+test "only the files asked for are staged" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("a", "1\n")?
+    t.write("b", "1\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage(t.place(), ["a"])?
+        assert staged_names(mut t)? == "A\ta"
+        // Git takes no paths for all of them.
+        Repo.stage(t.place(), [])?
+        Repo.unstage(t.place(), [])?
+        Repo.discard(t.place(), [])?
+        assert staged_names(mut t)? == "A\ta"
+    }
+} }
+
+test "before the first commit, unstaging leaves the file alone" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("a", "1\n")?
+    t.write("b", "1\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage(t.place(), ["a", "b"])?
+        // Different from both the index and HEAD, which Git is careful about.
+        t.write("a", "2\n")?
+        Repo.unstage(t.place(), ["a"])?
+        assert t.git(["ls-files"])? == "b" && t.read("a")? == "2\n"
+    }
+} }
+
+test "one hunk of three is staged, then unstaged" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    let _ = t.run("chmod", ["+x", "${t.root}/a"])?
+    let _ = t.git(["commit", "-qam", "two"])?
+    t.write("a", lines([2, 15, 28], "\n"))?
+    let _ = t.run("chmod", ["+x", "${t.root}/a"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let place = t.place()
+        Repo.stage_hunks(place, diff_for(t, "a", false)?, [1])?
+        assert "${in_index(mut t, "a")?}\n" == lines([15], "\n") && t.read("a")? == lines([2, 15, 28], "\n")
+        // It is still a program.
+        assert t.git(["ls-files", "-s", "a"])?.starts_with("100755 ")
+        Repo.stage_hunks(place, diff_for(t, "a", false)?, [0, 1])?
+        assert "${in_index(mut t, "a")?}\n" == lines([2, 15, 28], "\n")
+        Repo.unstage_hunks(place, diff_for(t, "a", true)?, [1])?
+        assert "${in_index(mut t, "a")?}\n" == lines([2, 28], "\n")
+        Repo.unstage_hunks(place, diff_for(t, "a", true)?, [0, 1])?
+        assert staged_names(mut t)?.is_empty() && t.read("a")? == lines([2, 15, 28], "\n")
+        assert t.git(["ls-files", "-s", "a"])?.starts_with("100755 ")
+    }
+} }
+
+test "hunks of a file with Windows endings are stored as Git would" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    let _ = t.commit("a", lines([], "\r\n"), "one")?
+    t.write("a", lines([2, 28], "\r\n"))?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage_hunks(t.place(), diff_for(t, "a", false)?, [0])?
+        assert "${in_index(mut t, "a")?}\n" == lines([2], "\n") && t.read("a")? == lines([2, 28], "\r\n")
+    }
+} }
+
+test "hunks of a file without a last newline" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "${lines([], "\n")}end", "one")?
+    t.write("a", "${lines([2], "\n")}the end")?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage_hunks(t.place(), diff_for(t, "a", false)?, [1])?
+        assert in_index(mut t, "a")? == "${lines([], "\n")}the end"
+        Repo.unstage_hunks(t.place(), diff_for(t, "a", true)?, [0])?
+        assert staged_names(mut t)?.is_empty()
+    }
+} }
+
+test "hunks of a renamed file keep the rename" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    let _ = t.git(["mv", "a", "b, c"])?
+    t.write("b, c", lines([2, 28], "\n"))?
+    let _ = t.git(["add", "-A"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.unstage_hunks(t.place(), diff_for(t, "b, c", true)?, [0])?
+        assert "${in_index(mut t, "b, c")?}\n" == lines([28], "\n") && t.git(["ls-files"])? == "b, c"
+    }
+} }
+
+test "discarding [id].t leaves i.t alone" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    for name in ["i.t", "[id].t", "*.txt", "a.txt", ":(top)x"] { t.write(name, "x\n")? }
+    let _ = t.git(["add", "-A"])?
+    let _ = t.git(["commit", "-q", "-m", "one"])?
+    for name in ["i.t", "[id].t", "*.txt", "a.txt", ":(top)x"] { t.write(name, "edit\n")? }
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage(t.place(), ["[id].t", "*.txt", ":(top)x"])?
+        assert staged_names(mut t)? == "M\t*.txt\nM\t:(top)x\nM\t[id].t"
+        let _ = t.git(["add", "-A"])?
+        Repo.unstage(t.place(), ["[id].t", "*.txt", ":(top)x"])?
+        assert staged_names(mut t)? == "M\ta.txt\nM\ti.t"
+        let _ = t.git(["reset", "-q"])?
+        Repo.discard(t.place(), ["[id].t", "*.txt", ":(top)x"])?
+    }
+    assert t.read("i.t")? == "edit\n" && t.read("[id].t")? == "x\n"
+    assert t.read("a.txt")? == "edit\n" && t.read("*.txt")? == "x\n" && t.read(":(top)x")? == "x\n"
+} }
+
+test "editing after the diff was made stages what was shown" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    t.write("a", lines([2], "\n"))?
+    provide { Repo.Live("git", t.live_env()) } {
+        let shown = diff_for(t, "a", false)?
+        t.write("a", "newer\n")?
+        Repo.stage_hunks(t.place(), shown, [0])?
+        assert "${in_index(mut t, "a")?}\n" == lines([2], "\n") && t.read("a")? == "newer\n"
+    }
+} }
+
+test "index changed since the diff gives Stale and writes nothing" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    t.write("a", lines([2, 28], "\n"))?
+    provide { Repo.Live("git", t.live_env()) } {
+        let shown = diff_for(t, "a", false)?
+        t.write("a", "other\n")?
+        let _ = t.git(["add", "a"])?
+        assert (try Repo.stage_hunks(t.place(), shown, [0])) is .Err(.Stale)
+        assert in_index(mut t, "a")? == "other"
+        let staged = diff_for(t, "a", true)?
+        t.write("a", lines([2], "\n"))?
+        let _ = t.git(["add", "a"])?
+        assert (try Repo.unstage_hunks(t.place(), staged, [0])) is .Err(.Stale)
+        assert "${in_index(mut t, "a")?}\n" == lines([2], "\n")
+        // Somebody removed it from the index altogether.
+        let staged = diff_for(t, "a", true)?
+        let _ = t.git(["rm", "-q", "--cached", "a"])?
+        assert (try Repo.unstage_hunks(t.place(), staged, [0])) is .Err(.Stale)
+        assert t.git(["ls-files"])?.is_empty()
+    }
+} }
+
+test "a whole_only diff is refused with Blocked and writes nothing" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("a", "bin\u{0}ary\n")?
+    t.write("new", "1\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        for path in ["a", "new"] { assert (try Repo.stage_hunks(t.place(), diff_for(t, path, false)?, [0])) is .Err(.Blocked { .. }) }
+        assert staged_names(mut t)?.is_empty()
+        let _ = t.git(["add", "-A"])?
+        for path in ["a", "new"] { assert (try Repo.unstage_hunks(t.place(), diff_for(t, path, true)?, [0])) is .Err(.Blocked { .. }) }
+        assert staged_names(mut t)? == "M\ta\nA\tnew"
+    }
+} }
+
+test "a rename that isn't staged can't be staged by hunk" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    std.sys.Fs.rename("${t.root}/a", "${t.root}/b")?
+    t.write("b", lines([2], "\n"))?
+    let _ = t.git(["add", "-N", "b"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let d = diff_for(t, "b", false)?
+        assert d.kind == .Renamed && !d.whole_only
+        assert (try Repo.stage_hunks(t.place(), d, [0])) is .Err(.Blocked { .. })
+    }
+} }
+
+test "discard keeps staged changes" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("a", "2\n")?
+    let _ = t.git(["add", "a"])?
+    t.write("a", "3\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.discard(t.place(), ["a"])?
+        assert t.read("a")? == "2\n" && in_index(mut t, "a")? == "2"
+        std.sys.Fs.remove("${t.root}/a")?
+        Repo.discard(t.place(), ["a"])?
+        assert t.read("a")? == "2\n"
+    }
+} }
+
+test "discard refuses conflicted and untracked files with Blocked" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("ok", "1\n", "zero")?
+    let _ = t.commit("a", "base\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "side"])?
+    let _ = t.commit("a", "theirs\n", "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    let _ = t.commit("a", "ours\n", "three")?
+    let _ = try t.git(["merge", "side"])
+    t.write("new", "precious\n")?
+    t.write("ok", "2\n")?
+    let before = t.read("a")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.discard(t.place(), ["ok", "a"])) is .Err(.Blocked { reason }) && reason.contains("a")
+        assert (try Repo.discard(t.place(), ["ok", "new"])) is .Err(.Blocked { reason }) && reason.contains("new")
+        // Taking it out of the index would lose both sides of the conflict.
+        assert (try Repo.unstage(t.place(), ["a"])) is .Err(.Blocked { .. })
+    }
+    // Not even the harmless one was touched.
+    assert t.read("ok")? == "2\n" && t.read("a")? == before && t.read("new")? == "precious\n"
+    assert std.text.split(t.git(["ls-files", "-u"])?, "\n").len() == 3
+} }
+
+test "discard never deletes files that Git doesn't know" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("file", "1\n")?
+    std.sys.Fs.make_dir_all("${t.root}/deep/er")?
+    t.write("deep/er/in", "1\n")?
+    let _ = t.git(["add", "-A"])?
+    let _ = t.git(["commit", "-q", "-m", "one"])?
+    // Now a folder with work in it stands where the file was, and a file where the folder was.
+    let _ = t.run("sh", ["-c", "rm file; mkdir file; echo work > file/new; rm -r deep; echo work > deep"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.discard(t.place(), ["file"])) is .Err(.Blocked { reason }) && reason.contains("file")
+        assert (try Repo.discard(t.place(), ["deep/er/in"])) is .Err(.Blocked { reason }) && reason.contains("deep")
+        assert t.read("file/new")? == "work\n" && t.read("deep")? == "work\n"
+        // A missing folder is made again.
+        let _ = t.run("sh", ["-c", "rm deep"])?
+        Repo.discard(t.place(), ["deep/er/in"])?
+        assert t.read("deep/er/in")? == "1\n"
+    }
+} }
+
+test "discard says that it can't help with a submodule" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.git(["init", "-q", "sub"])?
+    let _ = t.git(["-C", "sub", "commit", "-q", "--allow-empty", "-m", "s1"])?
+    let _ = t.git(["-c", "advice.addEmbeddedRepo=false", "add", "sub"])?
+    let _ = t.git(["commit", "-q", "-m", "one"])?
+    let _ = t.git(["-C", "sub", "commit", "-q", "--allow-empty", "-m", "s2"])?
+    // Git itself would do nothing and call it a success.
+    provide { Repo.Live("git", t.live_env()) } { assert (try Repo.discard(t.place(), ["sub"])) is .Err(.Blocked { reason }) && reason.contains("submodule") }
+} }
+
+test "a held index.lock shows Git's message and isn't retried" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    t.write("a", lines([2], "\n"))?
+    provide { Repo.Live("git", t.live_env()) } {
+        let d = diff_for(t, "a", false)?
+        t.write(".git/index.lock", "")?
+        assert (try Repo.stage(t.place(), ["a"])) is .Err(.Git { output, .. }) && output.contains("index.lock")
+        assert (try Repo.stage_hunks(t.place(), d, [0])) is .Err(.Git { output, .. }) && output.contains("index.lock")
+        // The lock isn't ours to remove.
+        assert t.read(".git/index.lock")?.is_empty()
+    }
+} }
+
+test "more files than fit on a command line" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let long = ""
+    for _ in 0..200 { long.push("x") }
+    let _ = t.run("sh", ["-c", "for i in $$(seq 1 1200); do echo 1 > $long$$i; done"])?
+    let paths: Vec<str> = []
+    for i in 1u64..1201 { paths.push("$long$i") }
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage(t.place(), paths)?
+        let _ = t.git(["commit", "-q", "-m", "one"])?
+        let _ = t.run("sh", ["-c", "for i in $$(seq 1 1200); do echo 2 > $long$$i; done"])?
+        Repo.discard(t.place(), paths)?
+        assert t.git(["status", "--porcelain"])?.is_empty()
+    }
+} }
+
+test "staging a hunk leaves a change of mode for later" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", lines([], "\n"), "one")?
+    t.write("a", lines([2, 28], "\n"))?
+    let _ = t.run("chmod", ["+x", "${t.root}/a"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage_hunks(t.place(), diff_for(t, "a", false)?, [0])?
+        assert t.git(["ls-files", "-s", "a"])?.starts_with("100644 ")
+        assert "${in_index(mut t, "a")?}\n" == lines([2], "\n")
+        // With both staged, taking back a hunk doesn't take back the mode.
+        let _ = t.git(["add", "a"])?
+        Repo.unstage_hunks(t.place(), diff_for(t, "a", true)?, [0])?
+        assert t.git(["ls-files", "-s", "a"])?.starts_with("100755 ")
+        assert "${in_index(mut t, "a")?}\n" == lines([28], "\n")
+    }
+} }
+
+test "discard refuses a file that was only announced" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("new", "precious\n")?
+    let _ = t.git(["add", "-N", "new"])?
+    // The index knows its name, but holds nothing. Git would empty the file.
+    provide { Repo.Live("git", t.live_env()) } { assert (try Repo.discard(t.place(), ["new"])) is .Err(.Blocked { .. }) }
+    assert t.read("new")? == "precious\n"
+} }

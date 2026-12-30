@@ -34,11 +34,12 @@ pub fn main() -> u8 {
         for entry in std.sys.Env.vars() { let (key, value) = entry; env.push("$key=$value") }
         let wake = Wake.open() catch { e => { std.sys.Stdio.eprintln("no pipe: $e"); return 1 } }
         let program = "git"
-        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, wake) }
+        let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh"
+        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, shell, wake) }
     }
 }
 
-priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
     let s = State.new()
@@ -59,6 +60,7 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
         let historian = fork { history_lane(q.histories, out, wake.write, q.latest) }
         let checker = fork { read_lane(q.statuses, out, wake.write, q.wanted) }
         let watcher = fork { watch_lane(q.watches, out, wake.write, q.wanted.watch, { place, halt, report => try bloodline.repo.watch_place(place, halt, report) }) }
+        let writer = fork { write_lane(shell, q.changes, out, wake.write, q.quitting, q.env_ready) }
         // Opening the window blocks this thread for about 200 ms. With the repository known first,
         // Git reads the history meanwhile and the rows are there almost at once.
         if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), q) }
@@ -110,6 +112,8 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
         let _ = std.tasks.Task.join(move historian)
         let _ = std.tasks.Task.join(move checker)
         let _ = std.tasks.Task.join(move watcher)
+        // The window is closed by now, but a change isn't left half done.
+        let _ = std.tasks.Task.join(move writer)
     }
     q.release()
     std.sync.Channel.release(move out)

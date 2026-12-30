@@ -1,6 +1,6 @@
 namespace bloodline.repo
 
-priv fn subjects(t: TestRepo) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault } {
+priv fn subjects(t: TestRepo) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fault } {
     let latest = std.sync.Atomic.new<u64>(1)
     let out: Vec<str> = []
     let program = "git"

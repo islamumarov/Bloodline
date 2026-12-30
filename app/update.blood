@@ -234,6 +234,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             if touched.git { work.append_move(ask_refs(mut s)) }
             return work
         }
+        // The status comes up to date at once, without waiting for the watch to notice.
+        .Changed { .. } => { worked(mut s, .Change); return ask_status(mut s) }
         .Status { seq, status } => {
             if seq != s.status_seq { return [] }
             worked(mut s, .Status)
@@ -297,6 +299,10 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                     // The folder is gone, and everything on screen with it.
                     if fault is .Io { .. } { start_over(mut s, .Start) } else { work = ask_status(mut s) }
                 }
+                // Always shown, because the user asked for it. Some of it may have been done.
+                .Change => work = ask_status(mut s)
+                // Git still works, perhaps with other settings. Any other trouble matters more.
+                .Shell => if s.failure is .Some(_) { return [] }
             }
             s.failure = .Some(explain(fault))
             s.failed = .Some(kind)

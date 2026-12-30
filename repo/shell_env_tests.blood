@@ -1,0 +1,111 @@
+namespace bloodline.repo
+
+/// A shell that says hello, sets two variables and runs what it is given.
+priv fn fake_shell(t: TestRepo, before: str, after: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    t.write("../shell", "#!/bin/sh\n[ \"$$1\" = -lic ] && [ \"$$(pwd)\" = / ] || exit 9\n$before\neval \"$$2\"\n$after\n")?
+    let _ = t.run("chmod", ["+x", "${t.base}/shell"])?
+    "${t.base}/shell"
+}
+
+/// A `git` that only says where it is, first in a folder of its own.
+priv fn fake_git(t: TestRepo, folder: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${t.base}/$folder")?
+    t.write("../$folder/git", "#!/bin/sh\necho \"${t.root}\"; echo \"$folder $$COLOR\"; echo x\n")?
+    let _ = t.run("chmod", ["+x", "${t.base}/$folder/git"])?
+}
+
+test "a git first in the environment's PATH is the one that runs" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    fake_git(t, "mine")?
+    // Not a program, so it doesn't count.
+    std.sys.Fs.make_dir_all("${t.base}/first")?
+    t.write("../first/git", "no")?
+    provide { Repo.Live("git", ["PATH=${t.base}/nowhere::${t.base}/first:${t.base}/mine:/usr/bin:/bin", "COLOR=red"]) } {
+        assert Repo.open(t.root)?.git_dir == "mine red"
+    }
+} }
+
+test "the shell's environment replaces the one the app started with" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    fake_git(t, "mine")?
+    let shell = fake_shell(t, "echo Welcome; echo warning >&2; export COLOR=\"two\nlines = blue\"; PATH=${t.base}/mine:$$PATH; export PATH", "echo Bye")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.open(t.root)?.git_dir.ends_with("/.git")
+        Repo.load_shell_env(shell)?
+        assert (try Repo.open(t.root)) is .Err(.Io { .. })
+    }
+    provide { Repo.Live("git", ["PATH=/usr/bin:/bin", "HOME=${t.base}/home"]) } {
+        Repo.load_shell_env(fake_shell(t, "printf 'PATH=/usr/bin\\0'; COLOR=blue; PATH=${t.base}/mine:$$PATH; export COLOR PATH", "")?)?
+        assert Repo.open(t.root)?.git_dir == "mine blue"
+    }
+} }
+
+test "a shell that fails changes nothing" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.load_shell_env("/no/such/shell")) is .Err(.Io { .. })
+        assert (try Repo.load_shell_env(fake_shell(t, "exit 3", "")?)) is .Err(.Io { message }) && message.contains("shell")
+        // It prints something else altogether.
+        assert (try Repo.load_shell_env(fake_shell(t, "echo PATH=/x; exit 0", "")?)) is .Err(.Io { .. })
+        assert (try Repo.load_shell_env(fake_shell(t, "unset PATH", "")?)) is .Err(.Io { .. })
+        assert Repo.open(t.root)?.git_dir.ends_with("/.git")
+    }
+} }
+
+test "a shell that never ends is given up after 5 seconds" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    provide { Repo.Live("git", t.live_env()) } {
+        let before = std.sys.Clock.now()
+        assert (try Repo.load_shell_env(fake_shell(t, "sleep 60", "")?)) is .Err(.Io { message }) && message.contains("5 seconds")
+        let took = std.sys.Clock.now() - before
+        assert took >= 5_000_000_000 && took < 8_000_000_000
+        assert Repo.open(t.root)?.git_dir.ends_with("/.git")
+    }
+} }
+
+test "closing the window doesn't wait for the shell" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stop()
+        let before = std.sys.Clock.now()
+        assert (try Repo.load_shell_env(fake_shell(t, "sleep 60", "")?)) is .Err(.Cancelled)
+        assert std.sys.Clock.now() - before < 3_000_000_000
+    }
+} }
+
+test "zsh reads its own startup files" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    fake_git(t, "mine")?
+    t.write("../home/.zshrc", "export COLOR=green\npath=(${t.base}/mine $$path)\necho hello\n")?
+    provide { Repo.Live("git", ["PATH=/usr/bin:/bin", "HOME=${t.base}/home"]) } {
+        Repo.load_shell_env("/bin/zsh")?
+        assert Repo.open(t.root)?.git_dir == "mine green"
+    }
+} }
+
+test "what the startup files leave running doesn't hold anything up" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    fake_git(t, "mine")?
+    provide { Repo.Live("git", ["PATH=/usr/bin:/bin", "HOME=${t.base}/home"]) } {
+        let before = std.sys.Clock.now()
+        Repo.load_shell_env(fake_shell(t, "sleep 6 & PATH=${t.base}/mine:$$PATH; export PATH", "")?)?
+        assert std.sys.Clock.now() - before < 3_000_000_000
+        assert Repo.open(t.root)?.git_dir == "mine "
+    }
+} }
+
+test "folders of the open repository are never searched for git" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    fake_git(t, "mine")?
+    // From wherever the tests run, this leads up to / and down again.
+    let up = "../../../../../../../../../../../.."
+    provide { Repo.Live("git", ["PATH=$up${t.base}/mine:/usr/bin:/bin", "HOME=${t.base}/home"]) } { assert Repo.open(t.root)?.git_dir.ends_with("/.git") }
+} }

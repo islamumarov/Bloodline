@@ -15,10 +15,20 @@ pub enum Ask {
     /// The same as `Diff`, for a file that isn't committed yet.
     WorkDiff { seq: u64, place: bloodline.repo.Place, entry: bloodline.core.Entry, staged: bool, force: bool }
     Watch { seq: u64, place: bloodline.repo.Place }
+    Change { seq: u64, place: bloodline.repo.Place, change: Change }
+}
+
+/// Something the user does to the repository. The hunks are those of `d`, as it is on screen.
+pub enum Change {
+    Stage { paths: Vec<str> }
+    Unstage { paths: Vec<str> }
+    Discard { paths: Vec<str> }
+    StageHunks { d: bloodline.core.FileDiff, chosen: Vec<u64> }
+    UnstageHunks { d: bloodline.core.FileDiff, chosen: Vec<u64> }
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch }
+pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell }
 
 pub enum Answer {
     Opened { place: bloodline.repo.Place }
@@ -30,6 +40,8 @@ pub enum Answer {
     Status { seq: u64, status: bloodline.core.Status }
     /// Something changed on disk.
     Touched { seq: u64, touched: bloodline.repo.Touched }
+    /// The change with this number is made.
+    Changed { seq: u64 }
     /// `seq` is 0 for work that isn't numbered.
     Failed { seq: u64, kind: Kind, fault: bloodline.repo.Fault }
 }
@@ -44,6 +56,7 @@ pub fn Ask.kind(a: Ask) -> Kind {
         .Diff { .. } | .WorkDiff { .. } => .Diff
         .Status { .. } => .Status
         .Watch { .. } => .Watch
+        .Change { .. } => .Change
     }
 }
 
@@ -78,6 +91,34 @@ pub fn watch_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wa
             let halt = bloodline.repo.Halt { latest, mine: seq }
             if watch(place, halt, { touched => post(out, wake, .Touched { seq, touched }) }) is .Err(fault) { post(out, wake, .Failed { seq, kind: .Watch, fault: move fault }) }
         }
+    }
+}
+
+/// Makes changes one at a time, in the order they were asked for, until `asks` is closed. Once
+/// `quitting` is true, the one that is running still gets finished, but no other is started.
+/// Before all of them, `shell` sets up the environment for Git. `env_ready` says when that is over.
+pub fn write_lane(shell: str, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, quitting: std.sync.Atomic<bool>, env_ready: std.sync.WaitFlag) needs { bloodline.repo.Repo, Pipe } {
+    if (try bloodline.repo.Repo.load_shell_env(shell)) is .Err(fault) && !(fault is .Cancelled) { post(out, wake, .Failed { seq: 0, kind: .Shell, fault }) }
+    env_ready.notify_all()
+    loop {
+        let ask = asks.recv() catch { _ => break }
+        if quitting.load(.Acquire) { break }
+        if move ask is .Change { seq, place, change } {
+            match try make(place, change) {
+                .Ok(_) => post(out, wake, .Changed { seq })
+                .Err(fault) => post(out, wake, .Failed { seq, kind: .Change, fault })
+            }
+        }
+    }
+}
+
+priv fn make(place: bloodline.repo.Place, change: Change) needs { bloodline.repo.Repo } fails { bloodline.repo.Fault } {
+    match change {
+        .Stage { paths } => bloodline.repo.Repo.stage(place, paths)?
+        .Unstage { paths } => bloodline.repo.Repo.unstage(place, paths)?
+        .Discard { paths } => bloodline.repo.Repo.discard(place, paths)?
+        .StageHunks { d, chosen } => bloodline.repo.Repo.stage_hunks(place, d, chosen)?
+        .UnstageHunks { d, chosen } => bloodline.repo.Repo.unstage_hunks(place, d, chosen)?
     }
 }
 
@@ -136,7 +177,7 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
             }
         }
         // Other lanes' work.
-        .History { .. } | .Watch { .. } => {}
+        .History { .. } | .Watch { .. } | .Change { .. } => {}
     }
 }
 
@@ -181,13 +222,18 @@ pub struct Queues {
     histories: std.sync.Channel<Ask>
     statuses: std.sync.Channel<Ask>
     watches: std.sync.Channel<Ask>
+    changes: std.sync.Channel<Ask>
+    /// No change is started any more.
+    quitting: std.sync.Atomic<bool>
+    /// Set once Git runs with the environment of the user's shell, or with none if that failed.
+    env_ready: std.sync.WaitFlag
     /// The number of the history wanted now.
     latest: std.sync.Atomic<u64>
     wanted: Wanted
 }
 
 pub fn Queues.new() -> Queues {
-    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
+    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
 }
 
 /// Lets each lane end once its queue is empty.
@@ -203,15 +249,19 @@ pub fn Queues.close(q: Queues) {
     q.histories.close()
     q.statuses.close()
     q.watches.close()
+    q.quitting.store(true, .Release)
+    q.changes.close()
 }
 
 pub fn Queues.release(move q: Queues) {
-    let Queues { reads, files, histories, statuses, watches, .. } = move q
+    let Queues { reads, files, histories, statuses, watches, changes, env_ready, .. } = move q
     std.sync.Channel.release(move reads)
     std.sync.Channel.release(move files)
     std.sync.Channel.release(move histories)
     std.sync.Channel.release(move statuses)
     std.sync.Channel.release(move watches)
+    std.sync.Channel.release(move changes)
+    std.sync.WaitFlag.close(move env_ready)
 }
 
 /// Gives work to the lanes. True means quit.
@@ -224,6 +274,7 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
                 q.wanted.note(ask)
                 let _ = match ask.kind() { .Files | .Diff => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) }
             }
+            .Write(ask) => { let _ = q.changes.send(move ask) }
             .Watch(ask) => { q.wanted.note(ask); let _ = q.watches.send(move ask) }
             .History(ask) => {
                 // Set before sending, so a history still running stops and makes way.

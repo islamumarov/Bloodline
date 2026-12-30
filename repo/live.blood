@@ -3,23 +3,28 @@ namespace bloodline.repo
 priv const PART: u64 = 1000
 
 /// The real thing, over the user's own Git.
-pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys.Fs, std.sys.Process } {
-    let git: Git = new_git(move program, move env)
+pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let settings: std.sync.Mutex<Settings> = first_settings(program, move env)
+    let stopping: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let reader: std.sync.Mutex<Reader> = std.sync.Mutex.new(Reader.new())
-    fn open(path: str) -> Place fails { Fault } { open_place(git, path)? }
+    fn open(path: str) -> Place fails { Fault } { open_place(git_now(settings, stopping), path)? }
     fn history(place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) fails { Fault } {
+        let git = git_now(settings, stopping)
         read_history(git, place, halt, on_part)?
     }
     fn refs(place: Place) -> Vec<bloodline.core.Ref> fails { Fault } {
+        let git = git_now(settings, stopping)
         let out = git.read(place.root, ["for-each-ref", "--format=${bloodline.core.REF_FORMAT}", "refs/heads", "refs/remotes", "refs/tags"])?
         bloodline.core.parse_refs(out) catch { _ => fail unreadable("branches") }
     }
     fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault } {
+        let git = git_now(settings, stopping)
         let out = git.read(place.root, ["stash", "list", "-z", "--no-show-signature", "--encoding=UTF-8", "--format=${bloodline.core.STASH_FORMAT}"])?
         bloodline.core.parse_stashes(out) catch { _ => fail unreadable("stashes") }
     }
-    fn head(place: Place) -> Option<str> fails { Fault } { read_head(git, place)? }
+    fn head(place: Place) -> Option<str> fails { Fault } { read_head(git_now(settings, stopping), place)? }
     fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault } {
+        let git = git_now(settings, stopping)
         let args: Vec<str> = ["diff-tree", "-r", "-z", "-M"]
         match first_parent {
             .Some(parent) => args.push(parent.clone())
@@ -32,6 +37,7 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         bloodline.core.parse_diff_tree(out) catch { _ => fail unreadable("a list of files") }
     }
     fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
+        let git = git_now(settings, stopping)
         // Nobody has to wait for the lock while this reads. At worst, a second one opens the packs again.
         let r = reader.with({ mut r => std.mem.replace(mut r, Reader.new()) })
         let got = try read_diff(git, mut r, place, change, force, halt)
@@ -39,28 +45,41 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         got?
     }
     fn status(place: Place, halt: Halt) -> bloodline.core.Status fails { Fault } {
+        let git = git_now(settings, stopping)
         // Without the flag, Git would write the index to remember what it looked at.
         let out = git.read_while(place.root, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"], halt)?
         bloodline.core.parse_status(out) catch { _ => fail unreadable("a status") }
     }
     fn work_diff(place: Place, entry: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
+        let git = git_now(settings, stopping)
         let r = reader.with({ mut r => std.mem.replace(mut r, Reader.new()) })
         let got = try read_work_diff(git, mut r, place, entry, staged, force, halt)
         reader.with({ mut kept => kept = move r })
         got?
     }
     fn ignored(place: Place, paths: Vec<str>) -> Vec<str> {
+        let git = git_now(settings, stopping)
         let input: Vec<u8> = []
         for p in paths { input.push_str(p); input.push(0) }
         // It fails when nothing is ignored, and for files in submodules, which it knows nothing about.
         let out = git.run_input(place.root, ["check-ignore", "-z", "--stdin"], input) catch { _ => return [] }
         std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")
     }
-    fn stop() { git.stop() }
+    fn load_shell_env(shell: str) fails { Fault } {
+        let git = git_now(settings, stopping)
+        let now = settings_for(git.program, read_shell_env(git, shell)?)
+        settings.with({ mut s => s = now })
+    }
+    fn stage(place: Place, paths: Vec<str>) fails { Fault } { stage_paths(git_now(settings, stopping), place, paths)? }
+    fn unstage(place: Place, paths: Vec<str>) fails { Fault } { unstage_paths(git_now(settings, stopping), place, paths)? }
+    fn discard(place: Place, paths: Vec<str>) fails { Fault } { discard_paths(git_now(settings, stopping), place, paths)? }
+    fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { stage_some(git_now(settings, stopping), place, d, chosen)? }
+    fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { unstage_some(git_now(settings, stopping), place, d, chosen)? }
+    fn stop() { stopping.store(true, .Release) }
 }
 
 // A layer's `let` takes a call but not a struct literal.
-priv fn new_git(move program: str, move env: Vec<str>) -> Git { Git { program, env } }
+priv fn first_settings(program: str, move env: Vec<str>) -> std.sync.Mutex<Settings> needs { std.sys.Fs } { std.sync.Mutex.new(settings_for(program, env)) }
 
 priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) needs { std.sys.Process } fails { Fault } {
     let refs = g.read(place.root, ["for-each-ref", "--count=1", "refs/heads", "refs/tags", "refs/remotes"])?
