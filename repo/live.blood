@@ -25,15 +25,14 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn head(place: Place) -> Option<str> fails { Fault } { read_head(git_now(settings, stopping), place)? }
     fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault } {
         let git = git_now(settings, stopping)
-        let args: Vec<str> = ["diff-tree", "-r", "-z", "-M"]
+        let args: Vec<str> = ["diff-tree", "-r", "-z"]
         match first_parent {
             .Some(parent) => args.push(parent.clone())
             // Without a parent, everything in the commit is new.
             .None => { args.push("--root"); args.push("--no-commit-id") }
         }
         args.push(id.clone())
-        // On its own line, so `catch` can't swallow what Git says went wrong.
-        let out = git.read_while(place.root, args, halt)?
+        let out = list_files(git, place, args, halt)?
         bloodline.core.parse_diff_tree(out) catch { _ => fail unreadable("a list of files") }
     }
     fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
@@ -97,6 +96,16 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn amend_block(place: Place) -> Option<str> fails { Fault } { why_no_amend(git_now(settings, stopping), place)? }
     fn shell_env() -> Vec<str> { settings.with({ s => s.env.clone() }) }
     fn stop() { stopping.store(true, .Release) }
+}
+
+/// To find edited renames, Git reads the files. In a clone without their contents it would have to
+/// fetch them, and there may be no network. The names alone are always there.
+priv fn list_files(g: Git, place: Place, args: [str], halt: Halt) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let renames = args.to_vec()
+    let _ = try renames.insert(1, "-M")
+    let out = try g.read_while(place.root, renames, halt)
+    if out is .Err(.Git { .. }) { return g.read_while(place.root, args, halt)? }
+    out?
 }
 
 // A layer's `let` takes a call but not a struct literal.

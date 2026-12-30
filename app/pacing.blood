@@ -1,5 +1,7 @@
-/// `bloodline PATH --scroll-test 10` scrolls by itself for ten seconds and says how even the
-/// frames were.
+/// Measuring the window from inside. `bloodline PATH --scroll-test 10` scrolls the history by itself
+/// for ten seconds once it has loaded, and says how even the frames were. `--diff-test 10` does the
+/// same with the first changed file, and `--search-test 10` types into the search field. With
+/// BLOODLINE_TRACE=1 the app also says when a new number of changed files is on screen.
 namespace bloodline
 
 @derive(Copy)
@@ -14,4 +16,90 @@ pub fn Numbers.of(took_us: [u64]) -> Numbers {
     let late: u64 = 0
     for t in took_us { if t * 2 > median_us * 3 { late += 1 } }
     Numbers { frames: took_us.len, median_us, late, worst_us: sorted[sorted.len() - 1] }
+}
+
+priv const SWAY: f32 = 60.0
+/// A letter goes into the search field every so many frames.
+priv const LETTER_FRAMES: u64 = 12
+priv const WORD: str = "commit 9"
+/// What isn't ready by then is measured as it is.
+priv const PATIENCE_NS: u64 = 45_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Trial { Scroll, Diff, Search }
+
+/// Scrolls on, and turns around at both ends. Says which way to go next.
+fn sway(mut l: RowList, down: bool, by: f32) -> bool {
+    l.scroll_by(if down { by } else { 0.0 - by })
+    if down { !l.at_end() } else { l.at_top() }
+}
+
+/// What has been measured so far. Times are from the clock, in ns, and 0 before they are known.
+pub struct Measured {
+    trial: Trial
+    seconds: u64
+    trace: bool
+    started: u64
+    opened: u64 = 0
+    first_rows: u64 = 0
+    first_rows_frame: u64 = 0
+    turns: u64 = 0
+    priv arrived: bool = false
+    /// When the trial itself began.
+    ready: u64 = 0
+    priv last: u64 = 0
+    took: Vec<u64> = []
+    /// The longest turn before that.
+    loading_worst_us: u64 = 0
+    asked: u64 = 0
+    diff_shown: u64 = 0
+    priv painted: bool = false
+    priv down: bool = true
+    /// How many files the status on screen has, and the one before.
+    priv files: Option<u64> = .None
+    priv told: Option<u64> = .None
+}
+
+/// After each turn. A turn draws before it takes answers, so what has arrived is on screen one turn
+/// later. Gives what to do next, and whether the trial is over.
+fn Measured.turn(mut m: Measured, mut s: State, now: u64) -> (Vec<Do>, bool) needs { std.sys.Clock, std.sys.Stdio } {
+    m.turns += 1
+    if m.first_rows == 0 && m.arrived { m.first_rows = now - m.started; m.first_rows_frame = m.turns }
+    m.arrived = s.commits.len() > 0
+    if m.trace {
+        if m.files is .Some(n) && m.told != m.files { std.sys.Stdio.eprintln("files=$n shown_at_ms=${std.sys.Clock.wall().ns / 1_000_000}"); m.told = m.files }
+        m.files = if s.status is .Some(status) { .Some(status.entries.len()) } else { .None }
+    }
+    if m.seconds == 0 { return ([], false) }
+    let work: Vec<Do> = []
+    // The first turn opens the window, so it isn't a frame.
+    if m.opened == 0 { m.opened = now } else {
+        let us = (now - m.last) / 1000
+        if m.ready > 0 { m.took.push(us) } else if us > m.loading_worst_us { m.loading_worst_us = us }
+    }
+    m.last = now
+    if m.trial == .Diff {
+        if m.asked == 0 && s.status is .Some(_) { m.asked = now; work = update(mut s, .Run { act: .WorkingTree }) }
+        if m.diff_shown == 0 && m.painted { m.diff_shown = now }
+        m.painted = s.diff.painted is .Some(_)
+    }
+    let is_ready = match m.trial { .Diff => m.diff_shown > 0, .Scroll => s.place is .None || !s.loading, .Search => s.place is .Some(_) && !s.loading }
+    if m.ready == 0 && (is_ready || now - m.started > PATIENCE_NS) { m.ready = now }
+    if m.ready > 0 {
+        match m.trial {
+            .Scroll => m.down = sway(mut s.rows, m.down, SWAY)
+            .Diff => m.down = sway(mut s.diff.rows, m.down, SWAY)
+            .Search => if m.took.len() % LETTER_FRAMES == 0 {
+                let letters = m.took.len() / LETTER_FRAMES % (WORD.len() + 1)
+                work.append_move(update(mut s, .Search { text: WORD[0..letters].clone() }))
+            }
+        }
+    }
+    (work, m.ready > 0 && now - m.ready > m.seconds * 1_000_000_000)
+}
+
+pub fn Measured.report(m: Measured, commits: u64) -> str {
+    let n = Numbers.of(m.took)
+    let diff = if m.diff_shown > 0 { " diff_ms=${(m.diff_shown - m.asked) / 1_000_000}" } else { "" }
+    "commits=$commits window_open_us=${(m.opened - m.started) / 1000} first_rows_us=${m.first_rows / 1000} first_rows_frame=${m.first_rows_frame} ready_us=${(m.ready - m.started) / 1000} loading_worst_us=${m.loading_worst_us} frames=${n.frames} median_us=${n.median_us} late=${n.late} worst_us=${n.worst_us}$diff"
 }

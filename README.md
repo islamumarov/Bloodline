@@ -29,6 +29,8 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Diffs side by side.** Double-click a file to open its diff in a window of its own, as many as you like. The window of a file you are working on follows your edits.
 - **Live refresh.** Commits and branches made in a terminal or an editor show up by themselves.
 - **Resizable layout.** Drag the gaps between the panels.
+- **Start screen.** Lists the repositories you opened last. Click the repository's name at the top left to get there and open another one.
+- **Settings.** Choose the editor that Edit opens, and which Git to run. Panel sizes and the window size are remembered.
 
 <div align="center">
 <img src="assets/search.png" width="900" alt="Searching for the word map leaves 4 of 23 commits">
@@ -43,7 +45,7 @@ The first row above the history, "Working tree: 3 changed", opens it.
 - **Discarding.** Puts a file back to its staged version, or to the last commit. It asks first, and untracked files are never deleted.
 - **Commit box.** Several lines, with selection and undo. The message stays while you look at other commits, and clears only once the commit is made.
 - **Amend.** Fills in the last message. It is off, with the reason shown, when the commit is already on the upstream branch.
-- **Open in your editor.** Edit opens the file on screen in the Mac's default text editor.
+- **Open in your editor.** Edit opens the file on screen in the Mac's default text editor, or in the one from the settings.
 - **Clear failures.** When Git or a hook refuses, you see the command and what it said, with a button to copy it.
 
 ## Branches, merges and stashes
@@ -67,26 +69,61 @@ The buttons are at the top, next to how far your branch is ahead and behind.
 
 The window never waits for Git. All Git work runs in the background, and history appears while the rest is still loading.
 
+Measured on an 8-core Apple Silicon Mac with `scripts/speed.sh`, in a made-up repository of 5,000 commits unless it says otherwise:
+
 | Measured | Result |
 |---|---|
-| First commits on screen, in a repository with 4,688 | on the window's 2nd frame |
+| First commits on screen | on the window's 2nd frame, about 0.25 s after the start |
+| A saved file shows up as changed | after 121 to 131 ms |
+| A diff of 1,000 lines, from the click | 34 to 49 ms, once 116 ms in nine runs |
 | Typical frame while scrolling | 8.3 ms |
-| Late frames while scrolling | 0.8% (an empty window: 0.7%) |
-| Searching 100,000 made-up commits | about 11 ms |
+| Late frames while scrolling the history | 1.1% (an empty window: 1.0%) |
+| 100,000 commits: all loaded | 1.3 to 2.2 s after the start |
+| 100,000 commits: longest frame while scrolling or searching | 25 ms |
 
 ## Try it
 
 You need macOS 15 or later on Apple Silicon, Git 2.40 or later, and [Blood](https://github.com/anomalyco/blood) 0.0.25. Blood is young and changes between versions, so use exactly that one.
 
 ```bash
-blood build app --release -o build/bloodline
+scripts/bundle.sh
 ```
 
 ```bash
-./build/bloodline path/to/a/repository
+open build/Bloodline.app
 ```
 
-Without a path, it opens the repository you are in.
+The app is signed for the Mac it was built on only. To open a repository from the terminal:
+
+```bash
+build/Bloodline.app/Contents/MacOS/Bloodline path/to/a/repository
+```
+
+Without a path, it opens the repository you are in, or else the start screen.
+
+## Shortcuts
+
+| Keys | |
+|---|---|
+| ⌘O, ⌘, and ⌘/ | open a repository, settings, all shortcuts |
+| ⌘F, ⌘R | search, refresh |
+| ⌘1, ↑ and ↓ | the working tree, move through the list you clicked last |
+| Space | stage or unstage the file on screen |
+| ⌘↩ | commit |
+| ⌘D, ⇧⌘D | unified or split diff, diff in a new window |
+| ⌘C, ⌘E | copy the selected lines, edit the file |
+| ⌘B, ⇧⌘S | new branch, stash |
+| ⇧⌘F, ⇧⌘L, ⇧⌘P | fetch, pull, push |
+
+## What it can't do
+
+- Interactive rebase, blame, file history, submodules and LFS
+- Solve conflicts for you. It lists them, and you edit the files in your own editor
+- Force push, amend a commit that is already pushed, delete untracked files, or discard a single hunk
+- Stage single lines. Whole hunks only
+- Pull requests
+- Show files over 256 MB
+- Run on Linux or Windows, or in a light theme
 
 ## Roadmap
 
@@ -95,7 +132,7 @@ Without a path, it opens the repository you are in.
 - [x] Working tree: status, staging by file and hunk, committing
 - [x] Creating, switching, merging and deleting branches, and stashing
 - [x] Fetch, pull and push
-- [ ] A proper `Bloodline.app` with settings and shortcuts
+- [x] A proper `Bloodline.app` with settings and shortcuts
 - [ ] Custom diffs with AI
 
 ## How it is put together
@@ -110,4 +147,10 @@ Run all checks and tests with:
 
 ```bash
 scripts/check.sh
+```
+
+Measure a repository, on a copy of it, with:
+
+```bash
+scripts/speed.sh path/to/a/repository
 ```

@@ -585,3 +585,23 @@ test "the folder lane answers each time it is asked" { provide { std.sys.Host, s
     std.sync.Channel.release(move q)
     std.sync.Channel.release(move out)
 } }
+
+test "the head start is for the repository, whatever else is answered first" { provide { std.sys.Host, std.os.Libc } {
+    let q = Queues.new()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let s = State.new()
+    let _ = open_path(mut s, "/r")
+    let _ = out.send(.ShellReady)
+    let _ = out.send(.Opened { place: some_place("/r") })
+    await_open(mut s, out, q, 1_000_000_000)
+    assert s.place is .Some(_) && q.histories.try_recv() is .Ok(.History { .. })
+    // Nothing more to wait for once it can't be opened.
+    let lost = State.new()
+    let _ = open_path(mut lost, "/x")
+    let _ = out.send(.Failed { seq: 0, kind: .Open, fault: .Io { message: "gone" } })
+    let before = std.sys.Clock.now()
+    await_open(mut lost, out, q, 1_000_000_000)
+    assert lost.place is .None && std.sys.Clock.now() - before < 500_000_000
+    std.sync.Channel.release(move out)
+    q.release()
+} }

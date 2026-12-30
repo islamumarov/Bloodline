@@ -154,3 +154,11 @@ test "a window with a diff has its own Cmd-D" {
     let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.Run { act: .ToggleDiffMode }) })
     assert s.windows[0].pane.mode == .Split && s.diff.mode == .Unified
 }
+
+test "the start screen leads to the list of shortcuts" {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let w = scene(s)
+    click_on(mut w, mut s, "Shortcuts")?
+    assert s.sheet is .Some(.Shortcuts)
+}

@@ -16,6 +16,7 @@ pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
             v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 k.button(mut v, "open", "Open…", .Main, why_not(s, .OpenRepo).is_empty(), .Run { act: .OpenRepo })
                 k.button(mut v, "settings", "Settings", .Plain, true, .Run { act: .Settings })
+                k.button(mut v, "shortcuts", "Shortcuts", .Plain, true, .Run { act: .Shortcuts })
                 if back { k.button(mut v, "back", "Back", .Plain, true, .Home) }
                 k.one_line(mut v, "why", why_not_open(s), .Fill, k.quiet)
             }

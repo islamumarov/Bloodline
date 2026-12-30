@@ -322,3 +322,32 @@ test "packs stay open from one file to the next" { provide { std.sys.Host } {
         assert d.new.bytes == std.bytes.of_str("two") && d.old.mode == 0o100644 && d.new.mode == 0o100755
     }
 } }
+
+test "a stored file too large to show says how large it is" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    let _ = t.run("mkfile", ["-n", "300m", "big"])?
+    let id = t.git(["hash-object", "-w", "big"])?
+    let r = Reader.new()
+    let got = try r.blob(some_git(t), t.place(), id, halt)
+    assert got is .Err(.Blocked { reason }) && reason == "This file is 300 MB. Files over 256 MB aren't shown."
+} }
+
+test "without the network, a clone without file contents still lists a renamed file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    let first = t.commit("old", "1\n2\n3\n4\n5\n6\n7\n8\n", "a")?
+    let _ = t.git(["mv", "old", "new"])?
+    let last = t.commit("new", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "b")?
+    let _ = t.git(["config", "uploadpack.allowFilter", "true"])?
+    let _ = t.git(["clone", "-q", "--filter=blob:none", "--no-checkout", "file://${t.root}", "${t.base}/clone"])?
+    let _ = t.run("mv", [".git", "gone"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let files = Repo.commit_files(place_in("${t.base}/clone"), last, .Some(first), halt)?
+        assert files.len() == 2 && files.any({ f => f.path == "new" && f.kind == .Added }) && files.any({ f => f.path == "old" && f.kind == .Deleted })
+    }
+} }

@@ -24,6 +24,8 @@ pub fn RowList.resize(mut l: RowList, view: f32) {
     l.move_to(l.offset)
 }
 
+pub fn RowList.at_end(l: RowList) -> bool { l.offset >= l.count.to_i64() * l.unit() - (l.view * UNIT).to_i64() }
+
 /// Another list in the same place, from the top.
 pub fn RowList.restart(mut l: RowList, count: u64) {
     l.count = count

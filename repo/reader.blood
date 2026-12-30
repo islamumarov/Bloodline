@@ -15,6 +15,11 @@ pub fn Reader.blob(mut r: Reader, g: Git, place: Place, id: str, halt: Halt) -> 
     // Git may have packed the file since the packs were listed.
     r.store = .None
     if r.stored(place, oid) is .Some(bytes) { return bytes }
+    // Too much to hold, so the size is all there is to say. If Git can't tell it, the next one says why.
+    if (try g.read_while(place.root, ["cat-file", "-s", id.clone()], halt)) is .Ok(text) {
+        let size = std.num.parse_u64(std.sys.decode_utf8_lossy(text).trim()) ?? 0
+        if size > MOST_FILE { fail too_large(size) }
+    }
     // Git knows more places to look, and says what is wrong when there is nothing to find.
     g.read_while(place.root, ["cat-file", "blob", id.clone()], halt)?
 }

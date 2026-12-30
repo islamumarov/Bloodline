@@ -158,4 +158,19 @@ test "arguments" {
     assert read_args(["/r"]) == Options { path: .Some("/r"), scroll_seconds: 0 }
     assert read_args(["/r", "--scroll-test", "10"]) == Options { path: .Some("/r"), scroll_seconds: 10 }
     assert read_args([]) == Options { path: .None, scroll_seconds: 0 }
+    assert read_args(["--diff-test", "5", "/r"]) == Options { path: .Some("/r"), scroll_seconds: 5, trial: .Diff }
+    assert read_args(["/r", "--search-test", "5"]) == Options { path: .Some("/r"), scroll_seconds: 5, trial: .Search }
+}
+
+test "the scroll test goes back and forth" {
+    let s = opened()
+    let _ = apply(mut s, .History { seq: 1, part: many(100) })
+    let l = s.rows
+    let down = true
+    for _ in 0..100 { down = sway(mut l, down, 60.0) }
+    assert !l.at_top() && l.shown().end <= 100
+    // Down takes less than a hundred steps, and up as many.
+    let turned: u64 = 0
+    for _ in 0..200 { let to = sway(mut l, down, 60.0); if to != down { turned += 1 }; down = to }
+    assert turned >= 3
 }

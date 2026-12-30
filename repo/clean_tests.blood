@@ -295,3 +295,15 @@ test "a name that looks like a pattern is converted too" { provide { std.sys.Hos
         assert checked_side(mut t, name)?.bytes == std.bytes.of_str("one\n")
     }
 } }
+
+test "a file too large to compare says how large it is" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    let first = t.commit("a", "1\n", "a")?
+    // Mostly holes, so it takes no room on the disk.
+    let _ = t.run("mkfile", ["-n", "300m", "big"])?
+    let got = try clean_side(some_git(t), t.place(), "big", halt)
+    assert got is .Err(.Blocked { reason }) && reason == "This file is 300 MB. Files over 256 MB aren't shown."
+} }

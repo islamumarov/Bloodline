@@ -429,6 +429,21 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
     quit
 }
 
+/// Opening the window blocks the main thread for about 200 ms. With the repository known before that,
+/// Git reads the history meanwhile and the rows are there almost at once. Waits no longer than `most`.
+fn await_open(mut s: State, out: std.sync.Channel<Answer>, q: Queues, most: u64) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + most
+    // The shell's settings can be there first.
+    while s.place is .None {
+        let now = std.sys.Clock.now()
+        if now >= end { return }
+        let a = out.recv_timeout(end - now) catch { _ => return }
+        let failed = a is .Failed { kind: .Open, .. }
+        let _ = hand_out(apply(mut s, move a), q)
+        if failed { return }
+    }
+}
+
 /// Takes the answers that wait. True means quit. A long history can arrive faster than it is laid
 /// out, so after `budget_ns` the rest is left for the next turn and the window stays quick.
 pub fn take_answers(mut s: State, wake: Wake, out: std.sync.Channel<Answer>, q: Queues, budget_ns: u64) -> bool needs { Pipe, std.sys.Clock } {

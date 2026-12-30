@@ -16,6 +16,7 @@ pub fn clean_side(g: Git, place: Place, path: str, halt: Halt) -> bloodline.core
     }
     // Opening a pipe would wait for a writer that never comes.
     if st.kind != .File { fail .Io { message: "$path is neither a file nor a link" } }
+    if st.len > MOST_FILE { fail too_large(st.len) }
     let mode = if st.mode & 0o100 != 0 { PROGRAM } else { FILE }
     if may_convert(g, place, path, halt)? {
         let folder = scratch_folder(g)?
@@ -32,6 +33,8 @@ priv fn plain_side(place: Place, path: str, mode: u32, move bytes: Vec<u8>) -> b
     let format = opened(place).object_format() catch { _ => fail .Io { message: "The repository's own settings can't be read" } }
     bloodline.core.Side { path: path.clone(), id: git.Oid.hash_object(format, .Blob, bytes).to_hex(), mode, bytes }
 }
+
+priv fn too_large(bytes: u64) -> Fault { .Blocked { reason: "This file is ${bytes / 1024 / 1024} MB. Files over 256 MB aren't shown." } }
 
 priv fn file_fault(e: std.sys.IoError) -> Fault {
     if e.kind == .NotFound || e.kind == .NotDir { .Stale } else { .Io { message: "$e" } }

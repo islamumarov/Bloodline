@@ -1,19 +1,20 @@
 namespace bloodline
 
-priv const SCROLL_STEP: f32 = 60.0
 /// How long one turn may take answers in. A frame lasts about 8 ms.
 priv const TURN_NS: u64 = 4_000_000
 /// The longest to wait for Git before opening the window anyway.
 priv const HEAD_START_NS: u64 = 100_000_000
 
 @derive(Eq, Show)
-pub struct Options { path: Option<str> = .None, scroll_seconds: u64 = 0 }
+pub struct Options { path: Option<str> = .None, scroll_seconds: u64 = 0, trial: Trial = .Scroll }
 
 pub fn read_args(args: [str]) -> Options {
     let o = Options {}
     let i: u64 = 0
     while i < args.len {
-        if args[i] == "--scroll-test" && i + 1 < args.len {
+        let trial: Option<Trial> = match args[i] { "--scroll-test" => .Some(.Scroll), "--diff-test" => .Some(.Diff), "--search-test" => .Some(.Search), _ => .None }
+        if trial is .Some(kind) && i + 1 < args.len {
+            o.trial = kind
             o.scroll_seconds = std.num.parse_u64(args[i + 1]) ?? 0
             i += 2
         } else {
@@ -34,23 +35,19 @@ pub fn main() -> u8 {
         let (settings, warning) = load(file)
         let program = settings.git.clone()
         let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh"
-        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, shell, wake, file, settings, warning) }
+        let trace = std.sys.Env.var("BLOODLINE_TRACE") == .Some("1")
+        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, trace, shell, wake, file, settings, warning) }
     }
 }
 
-priv fn run(options: Options, shell: str, wake: Wake, file: str, settings: Settings, warning: Option<str>) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn run(options: Options, trace: bool, shell: str, wake: Wake, file: str, settings: Settings, warning: Option<str>) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
     let s = State.with(settings)
     if warning is .Some(words) { s.failure = .Some(Notice { output: words.clone() }); s.failed = .Some(.Save) }
     let testing = options.scroll_seconds > 0
-    let took: Vec<u64> = []
-    let started = std.sys.Clock.now()
-    let opened: u64 = 0
-    let first_rows: u64 = 0
-    let first_rows_frame: u64 = 0
-    let turns: u64 = 0
-    let arrived = false
+    let measured = Measured { trial: options.trial, seconds: options.scroll_seconds, trace, started: std.sys.Clock.now() }
+    let code: u8 = 0
     let r = ui.app.Runner.open<Win, Msg>()
     // Without a path, it may be the folder the app was started in.
     let _ = hand_out(if options.path is .Some(path) { open_path(mut s, path) } else { open_path(mut s, ".", true) }, q)
@@ -66,10 +63,7 @@ priv fn run(options: Options, shell: str, wake: Wake, file: str, settings: Setti
         let courier = fork { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
         let picker = fork { pick_lane(q.picks, out, wake.write, { => try pick_folder({ => q.quitting.load(.Acquire) }) }) }
         s.kept.motion = if reduced_motion() { .Reduced } else { .Full }
-        // Opening the window blocks this thread for about 200 ms. With the repository known first,
-        // Git reads the history meanwhile and the rows are there almost at once.
-        if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), q) }
-        let before = std.sys.Clock.now()
+        await_open(mut s, out, q, HEAD_START_NS)
         s.now = seconds()
         while r.next(mut s,
             { s, mut sh =>
@@ -85,8 +79,13 @@ priv fn run(options: Options, shell: str, wake: Wake, file: str, settings: Setti
                 if note_settings(mut s) is .Some(seq) { cmds.after(std.time.Duration { ns: SAVE_NS }, .Save { seq }) }
             }
         ) {
+            if r.has_open_error(.Main) {
+                // Nothing would ever wake the loop.
+                std.sys.Stdio.eprintln("Bloodline can't open its window. It needs a screen to draw on, and a user who is logged in at it.")
+                code = 1
+                break
+            }
             let now = std.sys.Clock.now()
-            turns += 1
             s.now = seconds()
             if s.over != over {
                 over = s.over
@@ -106,17 +105,10 @@ priv fn run(options: Options, shell: str, wake: Wake, file: str, settings: Setti
                 let _ = r.with_window(.Main, { mut w => text = w.clipboard_read() })
                 if text is .Some(words) { let _ = update(mut s, .Typed { t: .Insert { text: words.clone() } }); r.invalidate_all() }
             }
-            // A turn draws before it takes answers, so rows show up one turn after they arrive.
-            if first_rows == 0 && arrived { first_rows = now - started; first_rows_frame = turns }
-            arrived = s.commits.len() > 0
-            if testing {
-                // The first turn opens the window, so it isn't a frame.
-                if opened == 0 { opened = now } else { took.push((now - before) / 1000) }
-                s.rows.scroll_by(SCROLL_STEP)
-                r.invalidate_all()
-                if now - started > options.scroll_seconds * 1_000_000_000 { r.request_quit() }
-            }
-            before = now
+            let (work, over_now) = measured.turn(mut s, now)
+            let _ = hand_out(work, q)
+            if testing { r.invalidate_all() }
+            if over_now { r.request_quit() }
         }
         let _ = hand_out(save_now(mut s), q)
         q.close()
@@ -137,11 +129,8 @@ priv fn run(options: Options, shell: str, wake: Wake, file: str, settings: Setti
     }
     q.release()
     std.sync.Channel.release(move out)
-    if testing {
-        let n = Numbers.of(took)
-        std.sys.Stdio.eprintln("commits=${s.commits.len()} window_open_us=${(opened - started) / 1000} first_rows_us=${first_rows / 1000} first_rows_frame=$first_rows_frame frames=${n.frames} median_us=${n.median_us} late=${n.late} worst_us=${n.worst_us}")
-    }
-    0
+    if testing { std.sys.Stdio.eprintln(measured.report(s.commits.len())) }
+    code
 }
 
 /// The windows there should be now. The toolkit opens and closes them to match.
