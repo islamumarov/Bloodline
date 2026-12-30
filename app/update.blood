@@ -412,6 +412,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .Network => {
                     let .Some(n) = take_net(mut s, seq) else { return [] }
                     work = ask_refs(mut s)
+                    if fault is .Cancelled && n.act == .Push { maybe_arrived(mut s) }
                     if fault is .Cancelled || (fault is .Rejected { .. } && offer_pull(mut s, n.branch)) { return work }
                 }
             }
@@ -583,7 +584,7 @@ pub fn explain(fault: bloodline.repo.Fault) -> Notice {
         .Blocked { reason } => reason.clone()
         .Rejected { output } => output.clone()
         .Unmerged { branch } => "$branch has commits that aren't merged"
-        .Diverged => "Your branch and the one it follows both have new commits. Pull again to choose what to do about it."
+        .Diverged { .. } => "Your branch and the one it follows both have new commits. Pull again to choose what to do about it."
         .Stale => "The file changed. Check it and try again."
         .Cancelled => "Stopped"
     }

@@ -47,7 +47,7 @@ pub enum Change {
     StashApply { s: bloodline.core.Stash, drop: bool }
     StashDrop { s: bloodline.core.Stash }
     /// The second half of a pull, after the fetch.
-    PullIn { how: bloodline.repo.PullHow }
+    PullIn { branch: str, how: bloodline.repo.PullHow }
 }
 
 /// Whether it can change branches, HEAD or stashes, and not just files.
@@ -167,7 +167,7 @@ priv fn make(place: bloodline.repo.Place, change: Change) needs { bloodline.repo
         .StashSave { message, untracked } => bloodline.repo.Repo.stash_save(place, message, untracked)?
         .StashApply { s, drop } => bloodline.repo.Repo.stash_apply(place, s, drop)?
         .StashDrop { s } => bloodline.repo.Repo.stash_drop(place, s)?
-        .PullIn { how } => bloodline.repo.Repo.pull_in(place, how)?
+        .PullIn { branch, how } => bloodline.repo.Repo.pull_in(place, branch, how)?
     }
 }
 

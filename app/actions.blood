@@ -273,7 +273,7 @@ fn try_again(mut s: State, seq: u64, fault: bloodline.repo.Fault) -> bool {
     if form is .Some(_) { s.sent = .None }
     // Somebody may be about to click on what is there already.
     if s.is_asking() { return false }
-    if fault is .Diverged { return ask_how(mut s) }
+    if fault is .Diverged { branch, upstream } { return ask_how(mut s, branch, upstream) }
     if fault is .Unmerged { branch } {
         let _ = change_after(mut s, "Delete ${visible(branch)} anyway?", "It has commits that aren't merged. Without the branch they are hard to find again.", "Delete anyway", .DeleteBranch { name: branch.clone(), force: true })
         return true

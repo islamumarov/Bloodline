@@ -17,7 +17,9 @@ fn why_not_network(s: State, act: Act) -> str {
     if s.is_busy() { return "Git is still at work." }
     if act == .Push { return nowhere }
     let r = s.refs[at]
-    let .Some(upstream) = r.upstream else { return "This branch follows no remote branch yet. Push does that." }
+    let .Some(upstream) = r.upstream else {
+        return if r.target is .Some(_) { "Git keeps no copy here of a remote branch for this one." } else { "This branch follows no remote branch yet. Push does that." }
+    }
     if r.gone { return "${visible(upstream)}, which this branch follows, doesn't exist any more." }
     if s.unfinished is .Some(kind) { return "Finish the ${noun(kind)} first." }
     if s.conflicts > 0 { "There are conflicts" } else { "" }
@@ -42,7 +44,8 @@ fn perform_network(mut s: State, act: Act) -> Vec<Do> {
     }
     let branch = if current_branch(s) is .Some(at) { s.refs[at].name.clone() } else { "" }
     if act == .Pull { return go(mut s, fetch_for(place.clone(), branch)) }
-    let follows = current_branch(s) is .Some(at) && s.refs[at].upstream is .Some(_)
+    // Without an upstream, the settings can still say where it goes.
+    let follows = current_branch(s) is .Some(at) && (s.refs[at].upstream is .Some(_) || s.refs[at].target is .Some(_))
     if act == .Push && follows { return go(mut s, .Net(.Push { seq: 0, place: place.clone(), remote: .None, branch })) }
     let ways: Vec<Choice> = []
     // The usual name comes first.
@@ -73,6 +76,13 @@ fn answer_question(mut s: State, branch: str, move then: Do) -> Vec<Do> {
     go(mut s, move then)
 }
 
+/// The other side takes the commits before its own scripts run, and that is when a push seems to hang.
+fn maybe_arrived(mut s: State) {
+    s.failure = .Some(Notice { output: "The push was stopped, but it may have arrived already. Fetch to see." })
+    s.failed = .Some(.Network)
+    s.fit()
+}
+
 /// Somebody has switched in a terminal meanwhile, and Git goes by what is checked out.
 priv fn left_behind(mut s: State, branch: str) {
     s.failure = .Some(Notice { output: "${visible(branch)} isn't checked out any more, so nothing was done." })
@@ -89,7 +99,7 @@ fn take_net(mut s: State, seq: u64) -> Option<Net> {
 fn go_on_pulling(mut s: State, n: Net) -> Vec<Do> {
     if n.act != .Pull || n.stopping { return [] }
     if !s.is_on(n.branch) { left_behind(mut s, n.branch); return [] }
-    change(mut s, .PullIn { how: .Configured })
+    change(mut s, .PullIn { branch: n.branch.clone(), how: .Configured })
 }
 
 /// Whether a question is open, or anything else somebody may be about to click on.
@@ -107,15 +117,13 @@ fn offer_pull(mut s: State, branch: str) -> bool {
 }
 
 /// Both sides have commits, and the user's settings don't say what to do about it.
-fn ask_how(mut s: State) -> bool {
+fn ask_how(mut s: State, branch: str, upstream: str) -> bool {
     let .Some(place) = s.place else { return false }
-    let .Some(at) = current_branch(s) else { return false }
-    let branch = s.refs[at].name.clone()
     s.confirm = .Some(Confirm {
-        title: "Merge or rebase?", verb: "Merge", then: pull_as(place, .Merge), more: [Choice { verb: "Rebase", then: pull_as(place, .Rebase) }], branch: branch.clone()
-        body: "${visible(branch)} and ${visible(s.refs[at].upstream.clone() ?? "")} both have new commits. Merge joins them with a commit of its own. Rebase makes your commits again on top of the others."
+        title: "Merge or rebase?", verb: "Merge", then: pull_as(place, branch, .Merge), more: [Choice { verb: "Rebase", then: pull_as(place, branch, .Rebase) }], branch: branch.clone()
+        body: "${visible(branch)} and ${visible(upstream)} both have new commits. Merge joins them with a commit of its own. Rebase makes your commits again on top of the others."
     })
     true
 }
 
-priv fn pull_as(place: bloodline.repo.Place, how: bloodline.repo.PullHow) -> Do { .Write(.Change { seq: 0, place: place.clone(), change: .PullIn { how } }) }
+priv fn pull_as(place: bloodline.repo.Place, branch: str, how: bloodline.repo.PullHow) -> Do { .Write(.Change { seq: 0, place: place.clone(), change: .PullIn { branch: branch.clone(), how } }) }

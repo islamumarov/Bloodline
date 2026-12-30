@@ -74,9 +74,10 @@ pub shareable service Repo {
     /// Gets what is new in `remote`, or in the one Git would take by itself. Changes no branch and no
     /// file. This and `push` wait for the network, and end with `Cancelled` when `halt` says so.
     fn fetch(place: Place, remote: Option<str>, halt: Halt) fails { Fault }
-    /// Brings the current branch up to its upstream, as far as that has been fetched. Fails with
-    /// `Diverged`, and changes nothing, when both have commits and the settings don't say what to do.
-    fn pull_in(place: Place, how: PullHow) fails { Fault }
+    /// Brings the current branch, which has to be `branch`, up to its upstream, as far as that has been
+    /// fetched. Fails with `Diverged`, and changes nothing, when both have commits and the settings don't
+    /// say what to do.
+    fn pull_in(place: Place, branch: str, how: PullHow) fails { Fault }
     /// Sends the current branch, which has to be `branch`. With `set_upstream` it goes to that remote
     /// and follows it from then on. Fails with `Rejected` when the other side has commits this one lacks.
     fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault }

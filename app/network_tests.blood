@@ -72,7 +72,7 @@ test "pull is fetch, then pull_in" {
     // Git knows which remote the branch follows.
     assert net_of(mut s, .Pull) is .Some(.Fetch { remote: .None, into: .Some("main"), .. })
     let work = synced(mut s)
-    assert change_in(work) is .Some(.PullIn { how: .Configured }) && asks_refs(work) && s.net is .None
+    assert change_in(work) is .Some(.PullIn { branch: "main", how: .Configured }) && asks_refs(work) && s.net is .None
     assert s.is_busy() && why(s, .Pull) != "" && why(s, .Push) != ""
     let _ = made(mut s)
     assert why(s, .Pull) == "" && why(s, .Push) == ""
@@ -123,7 +123,7 @@ test "Rejected offers Pull" {
     assert asks_refs(unreached(mut s, .Rejected { output: "! [rejected]" }))
     assert s.failure is .None && s.confirm is .Some(c) && c.verb == "Pull"
     assert the_net(update(mut s, .Confirm)) is .Some(.Fetch { remote: .None, into: .Some("main"), .. }) && s.net is .Some(n) && n.act == .Pull
-    assert change_in(synced(mut s)) is .Some(.PullIn { how: .Configured })
+    assert change_in(synced(mut s)) is .Some(.PullIn { branch: "main", how: .Configured })
 }
 
 test "without a way to pull, a rejected push shows Git's words" {
@@ -151,7 +151,7 @@ test "without a way to pull, a rejected push shows Git's words" {
 priv fn split_up(mut s: State) {
     let _ = update(mut s, .Run { act: .Pull })
     let _ = synced(mut s)
-    let _ = failed(mut s, .Diverged)
+    let _ = failed(mut s, .Diverged { branch: "main", upstream: "origin/main" })
 }
 
 test "Diverged asks Merge or Rebase, then runs that one" {
@@ -163,12 +163,12 @@ test "Diverged asks Merge or Rebase, then runs that one" {
     assert s.confirm is .None && s.is_busy()
     let _ = made(mut s)
     split_up(mut s)
-    assert the_change(update(mut s, .Choose { at: 0 })) is .Some(.PullIn { how: .Rebase })
+    assert the_change(update(mut s, .Choose { at: 0 })) is .Some(.PullIn { branch: "main", how: .Rebase })
     let _ = made(mut s)
     split_up(mut s)
     // There is only one other way, and nothing else counts meanwhile.
     assert update(mut s, .Choose { at: 1 }).len() == 0 && update(mut s, .Run { act: .Fetch }).len() == 0 && s.confirm is .Some(_)
-    assert the_change(update(mut s, .Confirm)) is .Some(.PullIn { how: .Merge })
+    assert the_change(update(mut s, .Confirm)) is .Some(.PullIn { branch: "main", how: .Merge })
     let _ = made(mut s)
     split_up(mut s)
     let _ = update(mut s, .Cancel)
@@ -307,4 +307,47 @@ test "in a narrow window the search makes room for the buttons and the branch" {
     assert near(only(w, "Stash")?.x - only(w, "New branch")?.x, full)
     // The branch has its place between the repository and how far it is from its upstream.
     assert only(w, "↑0 ↓0")?.x - only(w, "r")?.x > 60.0
+}
+
+test "a branch with a place of its own is pushed there without a question" {
+    let s = working([])
+    known(mut s, "", ["fork", "origin"], "fix")
+    let at = current_branch(s) ?? 0
+    s.refs[at].target = .Some("https://example.com/ann/x.git")
+    // Git knows where, and making the branch follow something else would change what the user has set.
+    assert net_of(mut s, .Push) is .Some(.Push { remote: .None, branch: "fix", .. })
+    let _ = synced(mut s)
+    known(mut s, "", ["fork", "origin"], "fix")
+    s.refs[at].target = .Some("https://example.com/ann/x.git")
+    // Pushing doesn't change that, so it isn't the advice.
+    assert why(s, .Pull) != "" && !why(s, .Pull).contains("Push does that")
+}
+
+test "a cancelled push says that it may have arrived" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Push })
+    let _ = update(mut s, .Run { act: .Cancel })
+    let _ = unreached(mut s, .Cancelled)
+    assert s.net is .None && s.failure is .Some(n) && n.text().contains("may have arrived")
+    // The next one that works takes it back.
+    known(mut s, "origin/main", ["origin"])
+    let _ = update(mut s, .Run { act: .Fetch })
+    let _ = synced(mut s)
+    assert s.failure is .None
+    known(mut s, "origin/main", ["origin"])
+    let _ = update(mut s, .Run { act: .Fetch })
+    let _ = update(mut s, .Run { act: .Cancel })
+    let _ = unreached(mut s, .Cancelled)
+    assert s.failure is .None
+}
+
+test "the question about diverged branches is about the one that was pulled" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Pull })
+    let _ = synced(mut s)
+    // Somebody switches in a terminal, and the window sees that before the pull is over.
+    known(mut s, "origin/other", ["origin"], "other")
+    let _ = failed(mut s, .Diverged { branch: "main", upstream: "origin/main" })
+    assert s.confirm is .Some(c) && c.body.contains("main and origin/main") && !c.body.contains("other and")
+    assert update(mut s, .Confirm).len() == 0 && s.failure is .Some(n) && n.text().contains("main")
 }

@@ -2,7 +2,7 @@
 namespace bloodline.core
 
 /// Seven fields split by 0x1f, one ref per line. A ref name can't hold either.
-pub const REF_FORMAT: str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(symref)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)"
+pub const REF_FORMAT: str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(symref)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f%(push:remotename)"
 /// Five fields split by 0x1f. The message comes last because it may hold any text.
 pub const STASH_FORMAT: str = "%gd%x1f%H%x1f%P%x1f%at%x1f%gs"
 
@@ -21,6 +21,9 @@ pub struct Ref {
     /// The upstream was deleted.
     gone: bool = false
     current: bool = false
+    /// Where the settings send a push of this branch: the name of a remote, or an address. A branch can
+    /// have this without an upstream, for example one from somebody's fork.
+    target: Option<str> = .None
 }
 
 /// `name` is "stash@{0}" and so on. The numbers shift when a stash is dropped, `commit` doesn't.
@@ -33,12 +36,13 @@ pub fn parse_refs(bytes: [u8]) -> Vec<Ref> fails { std.Malformed } {
         if line.is_empty() { continue }
         let f: Vec<str> = []
         for part in line.split("\u{1f}") { f.push(part.clone()) }
-        if f.len() != 7 { fail std.Malformed { at: 0 } }
+        if f.len() != 8 { fail std.Malformed { at: 0 } }
         // origin/HEAD only repeats another ref.
         if !f[3].is_empty() { continue }
         let (kind, name) = kind_of(f[0])?
         let r = Ref { full: f[0].clone(), name, kind, commit: if f[2].is_empty() { f[1].clone() } else { f[2].clone() }, current: f[6] == "*" }
         if !f[4].is_empty() { r.upstream = .Some(f[4].clone()) }
+        if !f[7].is_empty() { r.target = .Some(f[7].clone()) }
         for part in f[5].split(", ") {
             if part == "gone" { r.gone = true }
             if part.starts_with("ahead ") { r.ahead = std.num.parse_u64(part[6..part.len()]) ?? 0 }

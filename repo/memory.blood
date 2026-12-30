@@ -93,7 +93,7 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault } { act(script, "drop ${place.root} ${s.name}")? }
     fn remotes(place: Place) -> Vec<str> fails { Fault } { script.remotes.clone() }
     fn fetch(place: Place, remote: Option<str>, halt: Halt) fails { Fault } { reach(script, "fetch ${place.root} ${remote ?? "-"}", halt)? }
-    fn pull_in(place: Place, how: PullHow) fails { Fault } { act(script, "pull_in ${place.root} $how")? }
+    fn pull_in(place: Place, branch: str, how: PullHow) fails { Fault } { act(script, "pull_in ${place.root} $branch $how")? }
     fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault } { reach(script, "push ${place.root} ${set_upstream ?? "-"} $branch", halt)? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { act(script, "commit ${place.root} $message $amend")? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { script.amend_block.clone() }

@@ -9,7 +9,7 @@ pub enum Fault {
     Io { message: str }
     Blocked { reason: str }
     Unmerged { branch: str }
-    Diverged
+    Diverged { branch: str, upstream: str }
     Rejected { output: str }
     Stale
     Cancelled

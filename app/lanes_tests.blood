@@ -341,7 +341,7 @@ test "each change is what was asked for" { provide { Pipe } {
     let changes: Vec<Change> = [
         .Stage { paths: ["p"] }, .Unstage { paths: ["p"] }, .Discard { paths: ["p"] }, .StageHunks { d: d.clone(), chosen: [0] }, .UnstageHunks { d, chosen: [0, 1] },
         .Switch { r: some_branch("x", "1") }, .CreateBranch { name: "n", at: "1", switch: true }, .DeleteBranch { name: "n", force: false }, .Merge { from: "refs/heads/x" },
-        .Resume { kind: .Rebase }, .Abort { kind: .Merge }, .StashSave { message: "m", untracked: true }, .StashApply { s: stash.clone(), drop: false }, .StashApply { s: stash.clone(), drop: true }, .StashDrop { s: stash }, .PullIn { how: .Rebase },
+        .Resume { kind: .Rebase }, .Abort { kind: .Merge }, .StashSave { message: "m", untracked: true }, .StashApply { s: stash.clone(), drop: false }, .StashApply { s: stash.clone(), drop: true }, .StashDrop { s: stash }, .PullIn { branch: "main", how: .Rebase },
     ]
     for i in 0..changes.len() { assert changes[i].moves() == (i >= 5) }
     for c in move changes { asks.push(.Change { seq: 1, place: some_place("/r"), change: move c }) }
@@ -349,7 +349,7 @@ test "each change is what was asked for" { provide { Pipe } {
     let want: Vec<str> = [
         "shell /bin/x", "stage /r p", "unstage /r p", "discard /r p", "stage_hunks /r f 1", "unstage_hunks /r f 2",
         "switch /r refs/heads/x", "create /r n 1 true", "delete /r n false", "merge /r refs/heads/x",
-        "resume /r UnfinishedKind.Rebase", "abort /r UnfinishedKind.Merge", "stash /r m true", "apply /r stash@{1} false", "apply /r stash@{1} true", "drop /r stash@{1}", "pull_in /r PullHow.Rebase",
+        "resume /r UnfinishedKind.Rebase", "abort /r UnfinishedKind.Merge", "stash /r m true", "apply /r stash@{1} false", "apply /r stash@{1} true", "drop /r stash@{1}", "pull_in /r main PullHow.Rebase",
     ]
     assert got.len() == want.len()
     for i in 0..want.len() { assert got[i] is .Failed { fault: .Io { message }, .. } && message == want[i] }

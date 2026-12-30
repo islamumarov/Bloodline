@@ -4,16 +4,16 @@ priv const ID_ONE: str = "1111111111111111111111111111111111111111"
 priv const ID_TWO: str = "2222222222222222222222222222222222222222"
 
 test "branches, remotes and tags" {
-    let text = "refs/heads/main\u{1f}$ID_ONE\u{1f}\u{1f}\u{1f}origin/main\u{1f}ahead 2, behind 1\u{1f}*\nrefs/remotes/origin/feature/x\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f}\u{1f} \nrefs/tags/v1\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f}\u{1f} \n"
+    let text = "refs/heads/main\u{1f}$ID_ONE\u{1f}\u{1f}\u{1f}origin/main\u{1f}ahead 2, behind 1\u{1f}*\u{1f}origin\nrefs/remotes/origin/feature/x\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f}\u{1f} \u{1f}\nrefs/tags/v1\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f}\u{1f} \u{1f}\n"
     let r = parse_refs(std.bytes.of_str(text))?
     assert r.len() == 3
     assert r[0].full == "refs/heads/main" && r[0].name == "main" && r[0].kind == .Branch && r[0].commit == ID_ONE && r[0].current
-    assert r[0].upstream == .Some("origin/main") && r[0].ahead == 2 && r[0].behind == 1 && !r[0].gone
-    assert r[1].name == "origin/feature/x" && r[1].kind == .Remote && !r[1].current && r[1].upstream is .None
+    assert r[0].upstream == .Some("origin/main") && r[0].ahead == 2 && r[0].behind == 1 && !r[0].gone && r[0].target == .Some("origin")
+    assert r[1].name == "origin/feature/x" && r[1].kind == .Remote && !r[1].current && r[1].upstream is .None && r[1].target is .None
     assert r[2].name == "v1" && r[2].kind == .Tag && r[2].commit == ID_TWO
 }
 
-priv fn tracked(track: str) -> str { "refs/heads/a\u{1f}$ID_ONE\u{1f}\u{1f}\u{1f}origin/a\u{1f}$track\u{1f} \n" }
+priv fn tracked(track: str) -> str { "refs/heads/a\u{1f}$ID_ONE\u{1f}\u{1f}\u{1f}origin/a\u{1f}$track\u{1f} \u{1f}\n" }
 
 test "tracking text comes in four forms" {
     let r = parse_refs(std.bytes.of_str("${tracked("ahead 12")}${tracked("behind 3")}${tracked("gone")}${tracked("")}"))?
@@ -22,12 +22,12 @@ test "tracking text comes in four forms" {
 }
 
 test "an annotated tag stands for its commit" {
-    let r = parse_refs(std.bytes.of_str("refs/tags/v2\u{1f}$ID_ONE\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f} \n"))?
+    let r = parse_refs(std.bytes.of_str("refs/tags/v2\u{1f}$ID_ONE\u{1f}$ID_TWO\u{1f}\u{1f}\u{1f}\u{1f} \u{1f}\n"))?
     assert r[0].commit == ID_TWO
 }
 
 test "a ref that only points at another ref is skipped" {
-    let r = parse_refs(std.bytes.of_str("refs/remotes/origin/HEAD\u{1f}$ID_ONE\u{1f}\u{1f}refs/remotes/origin/main\u{1f}\u{1f}\u{1f} \n"))?
+    let r = parse_refs(std.bytes.of_str("refs/remotes/origin/HEAD\u{1f}$ID_ONE\u{1f}\u{1f}refs/remotes/origin/main\u{1f}\u{1f}\u{1f} \u{1f}\n"))?
     assert r.len() == 0
 }
 

@@ -17,12 +17,14 @@ priv fn fetch_from(g: Git, place: Place, remote: Option<str>, halt: Halt) needs 
     g.stream(place.root, args, halt, { _ => () })?
 }
 
-priv fn pull_upstream(g: Git, place: Place, how: PullHow) needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+priv fn pull_upstream(g: Git, place: Place, branch: str, how: PullHow) needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    still_on(g, place, branch, "nothing was changed")?
     // The full name, because a tag can have the short one too.
     let from = one_line(g.run(place.root, ["rev-parse", "--symbolic-full-name", "@{upstream}"])?)
-    if how == .Configured && must_ask(g, place)? { fail .Diverged }
-    if first_in_the_way(g, place, from)? is .Some(path) {
-        fail .Blocked { reason: "$path is in the way. Git ignores this file and would replace it with the one from the other side. Move it somewhere else, then pull again." }
+    let way = way_to_join(g, place, branch, how)?
+    if way == .Ask { fail .Diverged { branch: branch.clone(), upstream: short_name(from) } }
+    if first_in_the_way(g, place, arriving(g, place, from, way)?)? is .Some(path) {
+        fail .Blocked { reason: "$path is in the way. Git ignores it here, and this pull would delete or replace it. Move it somewhere else, then pull again." }
     }
     let args: Vec<str> = ["pull"]
     if how != .Configured { args.push(if how == .Merge { "--no-rebase" } else { "--rebase" }) }
@@ -33,71 +35,180 @@ priv fn pull_upstream(g: Git, place: Place, how: PullHow) needs { std.sys.Proces
 
 priv fn one_line(move bytes: Vec<u8>) -> str { std.sys.decode_utf8_lossy(bytes).trim().clone() }
 
-/// The branch that is checked out, or nothing.
-priv fn branch_now(g: Git, place: Place) -> str needs { std.sys.Process } fails { Fault } {
-    let full = match try g.run(place.root, ["symbolic-ref", "-q", "HEAD"]) {
-        .Ok(out) => std.sys.decode_utf8_lossy(out)
-        // There is none.
-        .Err(.Git { code: 1, .. }) => return ""
-        .Err(e) => fail e
-    }
-    full.trim()[std.num.min("refs/heads/".len(), full.trim().len())..].clone()
+priv fn short_name(full: str) -> str {
+    for start in ["refs/heads/", "refs/remotes/"] { if full.starts_with(start) { return full[start.len()..].clone() } }
+    full.clone()
 }
 
-/// Whether both sides have commits of their own and Git would refuse to choose between merging and
-/// rebasing.
-priv fn must_ask(g: Git, place: Place) -> bool needs { std.sys.Process } fails { Fault } {
-    let counts = one_line(g.run(place.root, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])?)
-    if counts.starts_with("0\t") || counts.ends_with("\t0") { return false }
-    let branch = branch_now(g, place)?
-    let out = match try g.run(place.root, ["config", "-z", "--get-regexp", r"^(pull\.(rebase|ff)|branch\..*\.rebase)$"]) {
+/// Git goes by whatever is checked out by now, and somebody may have switched in a terminal.
+priv fn still_on(g: Git, place: Place, branch: str, so: str) needs { std.sys.Process } fails { Fault } {
+    let out: Vec<u8> = match try g.run(place.root, ["symbolic-ref", "-q", "HEAD"]) {
         .Ok(out) => out
-        .Err(.Git { code: 1, .. }) => return true
+        // No branch is checked out.
+        .Err(.Git { code: 1, .. }) => []
         .Err(e) => fail e
     }
-    let known = false
-    let ff = ""
-    // Each is a key, a line break and the value. The last one of several counts.
-    for entry in std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}") {
-        let end = std.text.find(entry, "\n") catch { _ => entry.len() }
-        let key = entry[0..end].clone()
-        if key == "pull.ff" { ff = entry[std.num.min(end + 1, entry.len())..].clone() }
-        if key == "pull.ff" || key == "pull.rebase" || key == "branch.$branch.rebase" { known = true }
-    }
-    !known || ff == "only"
+    let now = short_name(one_line(out.clone()))
+    if now == branch { return }
+    fail .Blocked { reason: if now.is_empty() { "$branch isn't checked out any more, so $so." } else { "$now is checked out now, not $branch, so $so." } }
 }
 
-/// A file that Git ignores and that `from` would replace. Git does that without a word, and such files
-/// are often settings with no other copy.
-priv fn first_in_the_way(g: Git, place: Place, from: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { Fault } {
-    let added = g.run(place.root, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD...$from"])?
+/// A setting, or none if it isn't there.
+priv fn setting(g: Git, place: Place, key: str) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    let out = match try g.run(place.root, ["config", "--get", key.clone()]) {
+        .Ok(out) => out
+        .Err(.Git { code: 1, .. }) => return .None
+        .Err(e) => fail e
+    }
+    .Some(one_line(out.clone()))
+}
+
+/// Whether a setting is on. One such as `merges`, which is neither yes nor no, counts as on.
+priv fn is_set(g: Git, place: Place, key: str) -> Option<bool> needs { std.sys.Process } fails { Fault } {
+    let out = match try g.run(place.root, ["config", "--type=bool", "--get", key.clone()]) {
+        .Ok(out) => out
+        .Err(.Git { code: 1, .. }) => return .None
+        .Err(.Git { .. }) => return .Some(true)
+        .Err(e) => fail e
+    }
+    .Some(one_line(out.clone()) == "true")
+}
+
+/// What a pull comes down to. `Ask` means that Git would refuse to choose.
+@derive(Copy, Eq)
+priv enum Way { Forward, Merge, Rebase, Ask }
+
+priv fn way_to_join(g: Git, place: Place, branch: str, how: PullHow) -> Way needs { std.sys.Process } fails { Fault } {
+    let counts = one_line(g.run(place.root, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])?)
+    if counts.starts_with("0\t") || counts.ends_with("\t0") { return .Forward }
+    if how != .Configured { return if how == .Merge { .Merge } else { .Rebase } }
+    let ff = setting(g, place, "pull.ff")?
+    if ff is .Some(it) && it == "only" { return .Ask }
+    let rebase = is_set(g, place, "branch.$branch.rebase")?
+    if rebase is .None { rebase = is_set(g, place, "pull.rebase")? }
+    match rebase {
+        .Some(on) => if on { .Rebase } else { .Merge }
+        .None => if ff is .Some(_) { .Merge } else { .Ask }
+    }
+}
+
+/// The files a pull writes that aren't in the last commit. Git replaces a file it ignores without a
+/// word, and such files are often settings with no other copy.
+priv fn arriving(g: Git, place: Place, from: str, way: Way) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    let to = from.clone()
+    if way == .Merge {
+        // Git makes the merge without touching any file. It gives the result also after a conflict.
+        let made = match try g.run(place.root, ["merge-tree", "--write-tree", "--no-messages", "HEAD", from.clone()]) {
+            .Ok(out) => std.sys.decode_utf8_lossy(out)
+            .Err(.Git { code: 1, output, .. }) => output
+            // It can't be merged at all. The pull will say why.
+            .Err(.Git { .. }) => return []
+            .Err(e) => fail e
+        }
+        to = made.lines()[0].clone()
+    }
+    let paths = names_in(g.run(place.root, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", to])?)
+    if way == .Rebase {
+        // It goes through each commit of one's own, and one of them may have a file the last one hasn't.
+        paths.append_move(names_in(g.run(place.root, ["log", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=AMT", "$from..HEAD"])?))
+    }
+    paths
+}
+
+priv fn names_in(move bytes: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in std.text.split(std.sys.decode_utf8_lossy(bytes), "\u{0}") { if !path.is_empty() { out.push(path.clone()) } }
+    out
+}
+
+/// The first of these places where something stands that Git ignores. That can be the path itself, a
+/// file where a folder has to go, or a folder where a file has to go.
+priv fn first_in_the_way(g: Git, place: Place, paths: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { Fault } {
     let input: Vec<u8> = []
-    for path in std.text.split(std.sys.decode_utf8_lossy(added), "\u{0}") {
-        if !path.is_empty() && there("${place.root}/$path") { input.push_str(path); input.push(0) }
+    // Files of one folder come after each other, so its path is walked once.
+    let last = ""
+    let walled = false
+    for path in paths {
+        let folder = folder_of(path)
+        if folder != last {
+            let wall = no_folder(place, folder)
+            walled = wall is .Some(_)
+            if wall is .Some(file) { input.push_str(file); input.push(0) }
+            last = folder
+        }
+        if walled { continue }
+        let .Ok(st) = try std.sys.Fs.lstat("${place.root}/$path") else { continue }
+        if st.kind != .Dir { input.push_str(path); input.push(0); continue }
+        let args = AS_THEY_ARE.to_vec()
+        for a in ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", path.clone()] { args.push(a.clone()) }
+        let inside = names_in(g.run(place.root, args)?)
+        if inside.len() > 0 { return .Some(inside[0].clone()) }
     }
     if input.len() == 0 { return .None }
     match try g.run_input(place.root, ["check-ignore", "-z", "--stdin"], input) {
-        .Ok(out) => .Some(std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")[0].clone())
+        .Ok(out) => .Some(names_in(out.clone())[0].clone())
         .Err(.Git { code: 1, .. }) => .None
         .Err(e) => fail e
     }
 }
 
+/// The part of the path `folder` that is something else, if there is one.
+priv fn no_folder(place: Place, folder: str) -> Option<str> needs { std.sys.Fs } {
+    let up = folder.clone()
+    while !up.is_empty() {
+        if (try std.sys.Fs.lstat("${place.root}/$up")) is .Ok(st) && st.kind != .Dir { return .Some(up) }
+        up = folder_of(up)
+    }
+    .None
+}
+
+/// Where a push goes. `first` means that the branch follows none yet.
+priv struct Target { remote: str, to: str, first: bool }
+
+/// Where Git would send this branch. Only the one: with some settings, a bare `git push` sends others
+/// too, or replaces what is there.
+priv fn target_of(g: Git, place: Place, branch: str) -> Target needs { std.sys.Process } fails { Fault } {
+    let own = "refs/heads/$branch"
+    let known = std.text.split(one_line(g.run(place.root, ["for-each-ref", "--format=%(push:remotename)%1f%(push:remoteref)", own.clone()])?), "\u{1f}")
+    let remote = known[0].clone()
+    if remote.is_empty() { fail .Blocked { reason: "$branch follows no remote branch yet, so nothing was pushed." } }
+    let merge = setting(g, place, "branch.$branch.merge")? ?? ""
+    if remote == "." { fail .Blocked { reason: "$branch follows ${short_name(merge)}, a branch of this repository, so nothing was pushed." } }
+    let first = merge.is_empty()
+    if known.len() > 1 && !known[1].is_empty() { return Target { remote, to: known[1].clone(), first } }
+    let default = setting(g, place, "push.default")? ?? ""
+    let same = merge == own || first || default == "current"
+    // Pushing to one repository and pulling from another: the names are the same then.
+    if same || (setting(g, place, "branch.$branch.remote")? ?? "") != remote { return Target { remote, to: own, first } }
+    if default == "upstream" || default == "tracking" { return Target { remote, to: merge, first } }
+    fail .Blocked { reason: "$branch follows ${short_name(merge)} of ${without_password(remote)}, which has another name, so nothing was pushed. To send it under its own name, use this in a terminal: git push -u ${without_password(remote)} $branch" }
+}
+
+/// An address can have a name and a password in it.
+priv fn without_password(remote: str) -> str {
+    let start = std.text.find(remote, "://") catch { _ => return remote.clone() }
+    let host = start + 3
+    let at = std.text.find(remote[host..], "@") catch { _ => return remote.clone() }
+    "${remote[0..host]}${remote[host + at + 1..]}"
+}
+
 priv fn push_branch(g: Git, place: Place, set_upstream: Option<str>, branch: str, halt: Halt) needs { std.sys.Process } fails { Fault } {
-    // Git sends whatever is checked out by now, and that can't be taken back.
-    let now = branch_now(g, place)?
-    if now != branch { fail .Blocked { reason: if now.is_empty() { "$branch isn't checked out any more, so nothing was pushed." } else { "$now is checked out now, not $branch, so nothing was pushed." } } }
+    // This can't be taken back.
+    still_on(g, place, branch, "nothing was pushed")?
+    let own = "refs/heads/$branch"
+    let t = if set_upstream is .Some(remote) { Target { remote: remote.clone(), to: own.clone(), first: true } } else { target_of(g, place, branch)? }
     let args: Vec<str> = ["push", "--porcelain"]
-    if set_upstream is .Some(remote) { args.push("--set-upstream"); args.push("--"); args.push(remote.clone()); args.push("refs/heads/$branch") }
+    if t.first { args.push("--set-upstream") }
+    for a in ["--", t.remote.clone(), "$own:${t.to}"] { args.push(a.clone()) }
     let out: Vec<u8> = []
     match try g.stream(place.root, args, halt, { bytes => out.push_bytes(bytes) }) {
         .Ok(_) => {}
         // The reason for each branch is on stdout.
         .Err(.Git { command, output, code }) => {
             let lines = std.sys.decode_utf8_lossy(out)
-            let words = "$output$lines"
-            for line in lines.lines() { if line.starts_with("!") && line.contains("[rejected]") { fail .Rejected { output: words } } }
-            fail .Git { command, output: words, code }
+            let words = std.text.replace("$output$lines", t.remote, without_password(t.remote))
+            for line in lines.lines() { if line.starts_with("!\t$own:") && line.contains("[rejected]") { fail .Rejected { output: words } } }
+            fail .Git { command: std.text.replace(command, t.remote, without_password(t.remote)), output: words, code }
         }
         .Err(e) => fail e
     }
