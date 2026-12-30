@@ -17,6 +17,11 @@ pub shareable service Repo {
     fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault }
     /// One of the files a commit touched, before and after. `force` shows it even when it is large.
     fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault }
+    /// The branch and every file that differs from HEAD or the index.
+    fn status(place: Place, halt: Halt) -> bloodline.core.Status fails { Fault }
+    /// One of those files: HEAD against the index if `staged`, else the index against the file. The
+    /// new side holds what Git would store, so Windows endings don't show up as changes.
+    fn work_diff(place: Place, entry: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault }
     /// Ends everything that only reads, now and from now on. For closing the window.
     fn stop()
 }

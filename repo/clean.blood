@@ -1,0 +1,115 @@
+/// Works out what Git would store for a file in the working folder. Never changes the repository.
+namespace bloodline.repo
+
+priv const MOST_FILE: u64 = 256 * 1024 * 1024
+priv const FILE: u32 = 0o100644
+priv const PROGRAM: u32 = 0o100755
+priv const SYMLINK: u32 = 0o120000
+
+/// The bytes Git would store for a working file, with their blob id. `Stale` when the file is gone.
+pub fn clean_side(g: Git, place: Place, path: str, halt: Halt) -> bloodline.core.Side needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let full = "${place.root}/$path"
+    let st = std.sys.Fs.lstat(full) catch { e => fail file_fault(e) }
+    if st.kind == .Symlink {
+        let target = std.sys.Fs.read_link(full) catch { e => fail file_fault(e) }
+        return plain_side(place, path, SYMLINK, std.bytes.of_str(target))?
+    }
+    // Opening a pipe would wait for a writer that never comes.
+    if st.kind != .File { fail .Io { message: "$path is neither a file nor a link" } }
+    let mode = if st.mode & 0o100 != 0 { PROGRAM } else { FILE }
+    if may_convert(g, place, path, halt)? {
+        let folder = scratch_folder(g)?
+        let got = try converted(g, place, path, folder, halt)
+        let _ = try std.sys.Fs.remove_tree(folder)
+        let (id, bytes) = got?
+        return bloodline.core.Side { path: path.clone(), id, mode, bytes }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(full, MOST_FILE) catch { e => fail file_fault(e) }
+    plain_side(place, path, mode, bytes.view_of().to_vec())?
+}
+
+priv fn plain_side(place: Place, path: str, mode: u32, move bytes: Vec<u8>) -> bloodline.core.Side needs { std.sys.Fs } fails { Fault } {
+    let format = opened(place).object_format() catch { _ => fail .Io { message: "The repository's own settings can't be read" } }
+    bloodline.core.Side { path: path.clone(), id: git.Oid.hash_object(format, .Blob, bytes).to_hex(), mode, bytes }
+}
+
+priv fn file_fault(e: std.sys.IoError) -> Fault {
+    if e.kind == .NotFound || e.kind == .NotDir { .Stale } else { .Io { message: "$e" } }
+}
+
+/// Whether the settings or attributes could make Git store other bytes than the file holds.
+priv fn may_convert(g: Git, place: Place, path: str, halt: Halt) -> bool needs { std.sys.Process } fails { Fault } {
+    // `crlf` is the old name of `text`.
+    let out = g.read_while(place.root, ["check-attr", "-z", "text", "crlf", "eol", "filter", "ident", "working-tree-encoding", "--", path.clone()], halt)?
+    let parts = std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")
+    let binary = false
+    // Path, attribute and value, again and again.
+    for i in 0..parts.len() / 3 {
+        let value = parts[i * 3 + 2]
+        if value == "unset" { if i < 2 { binary = true } } else if value != "unspecified" { return true }
+    }
+    if binary { return false }
+    let setting = match try g.read_while(place.root, ["config", "--get", "core.autocrlf"], halt) {
+        .Ok(text) => std.text.lower(std.sys.decode_utf8_lossy(text).trim())
+        .Err(.Git { code: 1, .. }) => return false
+        .Err(e) => fail e
+    }
+    !(setting == "false" || setting == "no" || setting == "off" || setting == "0")
+}
+
+/// Lets Git convert the file by adding it to a copy of the index. New objects go to `folder` too.
+priv fn converted(g: Git, place: Place, path: str, folder: str, halt: Halt) -> (str, Vec<u8>) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    std.sys.Fs.create_dir_mode("$folder/objects", 0o700) catch { e => fail .Io { message: "$e" } }
+    // Before the first `git add` there is no index.
+    if (try std.sys.Fs.copy_file("${place.git_dir}/index", "$folder/index")) is .Err(e) && e.kind != .NotFound { fail .Io { message: "$e" } }
+    let shared = "${place.common_dir}/objects".replace("\\", "\\\\").replace("\"", "\\\"")
+    let env: Vec<str> = ["GIT_INDEX_FILE=$folder/index", "GIT_OBJECT_DIRECTORY=$folder/objects", "GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$shared\""]
+    // No hooks, no shared half of the index in the real folder, and no refusal because of line endings.
+    let base: Vec<str> = ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", "-c", "core.fsmonitor=false"]
+    let add = base.clone()
+    for a in ["add", "-f", "--sparse", "--", path.clone()] { add.push(a.clone()) }
+    let _ = g.read_with(place.root, add, env, halt)?
+    let list = base
+    for a in ["ls-files", "-s", "-z", "--", path.clone()] { list.push(a.clone()) }
+    // "100644 <id> 0<tab><path>"
+    let fields = std.text.split(std.sys.decode_utf8_lossy(g.read_with(place.root, list, env, halt)?), " ")
+    if fields.len() < 3 { fail .Stale }
+    (fields[1].clone(), g.read_with(place.root, ["cat-file", "blob", fields[1].clone()], env, halt)?)
+}
+
+/// A new folder that only this user can open.
+priv fn scratch_folder(g: Git) -> str needs { std.sys.Fs } fails { Fault } {
+    let base = "/tmp"
+    for entry in g.env { if entry.starts_with("TMPDIR=") && entry.len() > 7 { base = entry[7..entry.len()].clone() } }
+    let (_, seed) = std.sys.Fs.temp_seed("bloodline")
+    let folder = "$base/bloodline-$seed"
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail .Io { message: "$e" } }
+    folder
+}
+
+/// One half of a change in the working tree: HEAD against the index, or the index against the file.
+priv fn read_work_diff(g: Git, mut r: Reader, place: Place, e: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    if e.path.ends_with("/") { fail .Blocked { reason: "Untracked folder. Stage it to see its files." } }
+    if staged {
+        if e.conflict { fail .Blocked { reason: "A file in conflict has no staged version." } }
+        let old_path: Option<str> = if e.staged is .Renamed | .Copied { e.old_path.clone() } else { .None }
+        let change = bloodline.core.FileChange { path: e.path.clone(), old_path, kind: e.staged, old_id: e.head_id.clone(), new_id: e.index_id.clone(), old_mode: e.head_mode, new_mode: e.index_mode }
+        return read_diff(g, mut r, place, change, force, halt)?
+    }
+    let old = bloodline.core.Side { path: e.path.clone(), id: e.index_id.clone(), mode: e.index_mode, bytes: [] }
+    if e.unstaged is .Renamed | .Copied && e.old_path is .Some(from) { old.path = from.clone() }
+    let new = bloodline.core.Side { path: e.path.clone(), id: bloodline.core.NO_ID, mode: 0, bytes: [] }
+    let there = e.unstaged == .Untracked || e.work_mode != 0
+    if e.work_mode == SUBMODULE {
+        new.mode = SUBMODULE
+        new.id = std.sys.decode_utf8_lossy(g.read_while(place.root, ["--git-dir=${place.root}/${e.path}/.git", "rev-parse", "HEAD"], halt)?).trim().clone()
+    } else if there {
+        if !e.readable { fail .Blocked { reason: "Its name isn't valid UTF-8, so this app can't open it." } }
+        new = clean_side(g, place, e.path, halt)?
+        // Git knows better on a disk that marks every file as a program.
+        if e.work_mode is FILE | PROGRAM && new.mode != SYMLINK { new.mode = e.work_mode }
+    }
+    if old.mode != SUBMODULE { old.bytes = r.blob(g, place, old.id, halt)? }
+    if halt.stopped() { fail .Cancelled }
+    bloodline.core.build(e.unstaged, move old, move new, force)
+}

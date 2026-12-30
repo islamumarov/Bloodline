@@ -33,9 +33,13 @@ priv fn Reader.stored(mut r: Reader, place: Place, oid: git.Oid) -> Option<Vec<u
 }
 
 priv fn open_store(place: Place) -> Option<git.object.Store> needs { std.sys.Fs } {
-    let found = git.Repo { root: place.root.clone(), git_dir: place.git_dir.clone(), common_dir: place.common_dir.clone(), prefix: "" }
-    let store: Option<git.object.Store> = try git.object.Store.open(found)
+    let store: Option<git.object.Store> = try git.object.Store.open(opened(place))
     store
+}
+
+/// The place, as the `git` package names it.
+priv fn opened(place: Place) -> git.Repo {
+    git.Repo { root: place.root.clone(), git_dir: place.git_dir.clone(), common_dir: place.common_dir.clone(), prefix: "" }
 }
 
 /// Both versions of a file, compared.

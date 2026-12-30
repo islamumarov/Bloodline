@@ -1,0 +1,287 @@
+namespace bloodline.repo
+
+/// What `clean_side` gives. Fails the test if the repository changed meanwhile, or if Git then
+/// stores something else.
+priv fn checked_side(mut t: TestRepo, path: str) -> bloodline.core.Side needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault, std.sys.IoError } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let index = std.sys.Fs.read("${t.root}/.git/index") ?? []
+    let objects = t.git(["count-objects", "-v"])?
+    let left = temporary(t)?
+    let side = clean_side(some_git(t), t.place(), path, Halt { latest, mine: 1 })?
+    assert (std.sys.Fs.read("${t.root}/.git/index") ?? []) == index
+    assert t.git(["count-objects", "-v"])? == objects
+    assert temporary(t)? == left
+    let _ = t.git(["--literal-pathspecs", "add", "-f", "--", path.clone()])?
+    let stored = t.git(["--literal-pathspecs", "ls-files", "-s", "--", path.clone()])?
+    assert stored.contains(side.id)
+    assert stored.starts_with(if side.mode == 0o100755 { "100755" } else if side.mode == 0o120000 { "120000" } else { "100644" })
+    let latest_bytes = some_git(t).run(t.root, ["cat-file", "blob", side.id.clone()])?
+    assert latest_bytes == side.bytes && side.path == path
+    side
+}
+
+/// How many things are in the folder for temporary files.
+priv fn temporary(t: TestRepo) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list("${t.base}/tmp")?.len() }
+
+test "a file that needs no conversion is read as it is" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "one\r\ntwo", "one")?
+    t.write("a", "one\r\ntwo\r\n\u{0}")?
+    assert checked_side(mut t, "a")?.bytes == std.bytes.of_str("one\r\ntwo\r\n\u{0}")
+    // A new file, and one whose name is a pattern.
+    t.write("[a].t", "")?
+    assert checked_side(mut t, "[a].t")?.id == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+} }
+
+test "autocrlf leaves a file alone that is stored with Windows endings" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("dos", "a\r\nb\r\n", "one")?
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    t.write("dos", "a\r\nB\r\n")?
+    assert checked_side(mut t, "dos")?.bytes == std.bytes.of_str("a\r\nB\r\n")
+    // A new one is converted, with either of the two settings that do.
+    t.write("new", "a\r\nb\r\n")?
+    assert checked_side(mut t, "new")?.bytes == std.bytes.of_str("a\nb\n")
+    let _ = t.git(["config", "core.autocrlf", "input"])?
+    t.write("other", "a\r\n")?
+    assert checked_side(mut t, "other")?.bytes == std.bytes.of_str("a\n")
+    // As a pattern, this name stands for the other file, which Git lists first.
+    t.write("0.t", "wrong\r\n")?
+    t.write("[0].t", "right\r\n")?
+    let _ = t.git(["add", "0.t"])?
+    assert checked_side(mut t, "[0].t")?.bytes == std.bytes.of_str("right\n")
+} }
+
+test "attributes convert, and can forbid it" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write(".gitattributes", "*.win eol=crlf\n*.old crlf\n*.raw -text\n*.id ident\n*.up filter=up\n*.wide working-tree-encoding=UTF-16LE\n")?
+    let _ = t.git(["config", "filter.up.clean", "tr a-z A-Z"])?
+    t.write("a.win", "a\r\n")?
+    assert checked_side(mut t, "a.win")?.bytes == std.bytes.of_str("a\n")
+    t.write("a.old", "a\r\n")?
+    assert checked_side(mut t, "a.old")?.bytes == std.bytes.of_str("a\n")
+    t.write("a.id", "$$Id: what$$\n")?
+    assert checked_side(mut t, "a.id")?.bytes == std.bytes.of_str("$$Id$$\n")
+    t.write("a.up", "loud\n")?
+    assert checked_side(mut t, "a.up")?.bytes == std.bytes.of_str("LOUD\n")
+    t.write("a.wide", "h\u{0}i\u{0}")?
+    assert checked_side(mut t, "a.wide")?.bytes == std.bytes.of_str("hi")
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    t.write("a.raw", "a\r\n")?
+    assert checked_side(mut t, "a.raw")?.bytes == std.bytes.of_str("a\r\n")
+} }
+
+test "a conversion that Git would refuse is still shown" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let _ = t.git(["config", "core.autocrlf", "input"])?
+    let _ = t.git(["config", "core.safecrlf", "true"])?
+    t.write("mixed", "a\r\nb\n")?
+    assert clean_side(some_git(t), t.place(), "mixed", Halt { latest, mine: 1 })?.bytes == std.bytes.of_str("a\nb\n")
+} }
+
+test "the conversion runs none of the user's hooks and works with a split index" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    let _ = t.git(["config", "core.splitIndex", "true"])?
+    let _ = t.git(["update-index", "--split-index"])?
+    std.sys.Fs.make_dir_all("${t.root}/.git/hooks")?
+    t.write(".git/hooks/post-index-change", "#!/bin/sh\ntouch hooked\n")?
+    let _ = t.run("chmod", ["+x", "${t.root}/.git/hooks/post-index-change"])?
+    let before = std.sys.Fs.list("${t.root}/.git")?.len()
+    let latest = std.sync.Atomic.new<u64>(1)
+    t.write("a", "2\r\n")?
+    assert clean_side(some_git(t), t.place(), "a", Halt { latest, mine: 1 })?.bytes == std.bytes.of_str("2\n")
+    assert !std.sys.Fs.exists("${t.root}/hooked")? && std.sys.Fs.list("${t.root}/.git")?.len() == before
+} }
+
+test "a link is its target, and running is a mode" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.symlink("no/where", "${t.root}/link")?
+    let link = checked_side(mut t, "link")?
+    assert link.mode == 0o120000 && link.bytes == std.bytes.of_str("no/where")
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    std.sys.Fs.symlink("a\r\nb", "${t.root}/odd")?
+    assert checked_side(mut t, "odd")?.bytes == std.bytes.of_str("a\r\nb")
+    t.write("run", "#!/bin/sh\r\n")?
+    let _ = t.run("chmod", ["+x", "${t.root}/run"])?
+    assert checked_side(mut t, "run")?.mode == 0o100755
+} }
+
+test "a repository whose path holds a colon and quotes works too" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let root = "${t.base}/a:b \"c\" \\d"
+    std.sys.Fs.rename(t.root, root)?
+    t.root = root
+    let _ = t.commit("dos", "a\r\n", "one")?
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    t.write("dos", "b\r\n")?
+    assert checked_side(mut t, "dos")?.bytes == std.bytes.of_str("b\r\n")
+} }
+
+test "a file that is gone or can't be read says so" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    assert (try clean_side(some_git(t), t.place(), "nothing", halt)) is .Err(.Stale)
+    let _ = t.run("mkfifo", ["${t.root}/pipe"])?
+    // Opening it would wait for ever.
+    assert (try clean_side(some_git(t), t.place(), "pipe", halt)) is .Err(.Io { .. })
+    // Git would take the files in it instead.
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    std.sys.Fs.make_dir_all("${t.root}/was_a_file")?
+    t.write("was_a_file/in", "1")?
+    assert (try clean_side(some_git(t), t.place(), "was_a_file", halt)) is .Err(.Io { .. })
+} }
+
+/// The change in one file, as the window asks for it.
+priv fn work(t: TestRepo, path: str, staged: bool) -> bloodline.core.FileDiff needs { Repo } fails { Fault } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    let s = Repo.status(t.place(), halt)?
+    for e in s.entries { if e.path == path { return Repo.work_diff(t.place(), e, staged, false, halt)? } }
+    fail .Io { message: "$path isn't in the status" }
+}
+
+priv fn holds(side: bloodline.core.Side, text: str) -> bool { side.bytes == std.bytes.of_str(text) }
+
+test "staged compares HEAD with the index, unstaged the index with the file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "head\n", "one")?
+    t.write("a", "index\n")?
+    let _ = t.git(["add", "a"])?
+    t.write("a", "file\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let staged = work(t, "a", true)?
+        assert holds(staged.old, "head\n") && holds(staged.new, "index\n") && staged.kind == .Modified && !staged.whole_only
+        let unstaged = work(t, "a", false)?
+        assert holds(unstaged.old, "index\n") && holds(unstaged.new, "file\n") && unstaged.old.id == staged.new.id && !unstaged.whole_only
+    }
+} }
+
+test "modes come from Git, which may be told to ignore them" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.git(["config", "core.fileMode", "false"])?
+    t.write("a", "2\n")?
+    let _ = t.run("chmod", ["+x", "${t.root}/a"])?
+    provide { Repo.Live("git", t.live_env()) } { assert work(t, "a", false)?.new.mode == 0o100644 }
+} }
+
+test "a file whose name isn't UTF-8 can't be opened, and says why" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let e = bloodline.core.Entry { path: "J\u{fffd}rg", unstaged: .Untracked, readable: false }
+    provide { Repo.Live("git", t.live_env()) } { assert (try Repo.work_diff(t.place(), e, false, false, Halt { latest, mine: 1 })) is .Err(.Blocked { .. }) }
+} }
+
+test "new, deleted and renamed files" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("long", "line one\nline two\nline three\n")?
+    let _ = t.commit("gone", "bye\n", "one")?
+    let _ = t.git(["mv", "long", "longer"])?
+    t.write("longer", "line one\nline two\nline 3\n")?
+    std.sys.Fs.remove("${t.root}/gone")?
+    t.write("new", "hello\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let new = work(t, "new", false)?
+        assert new.kind == .Untracked && new.old.bytes.is_empty() && holds(new.new, "hello\n") && new.whole_only && new.new.mode == 0o100644
+        let gone = work(t, "gone", false)?
+        assert gone.kind == .Deleted && holds(gone.old, "bye\n") && gone.new.bytes.is_empty() && gone.new.mode == 0
+        let renamed = work(t, "longer", true)?
+        assert renamed.kind == .Renamed && renamed.old.path == "long" && renamed.new.path == "longer" && renamed.old.id == renamed.new.id
+        // Only the staged half was renamed.
+        let edited = work(t, "longer", false)?
+        assert edited.kind == .Modified && edited.old.path == "longer" && holds(edited.new, "line one\nline two\nline 3\n")
+    }
+} }
+
+test "a file only announced with add -N compares with nothing" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("old", "same text\nin two lines\n", "one")?
+    t.write("later", "x\n")?
+    std.sys.Fs.rename("${t.root}/old", "${t.root}/moved")?
+    let _ = t.git(["add", "-N", "later", "moved"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let later = work(t, "later", false)?
+        assert later.kind == .Added && later.old.bytes.is_empty() && holds(later.new, "x\n")
+        let moved = work(t, "moved", false)?
+        assert moved.kind == .Renamed && moved.old.path == "old" && moved.old.id == moved.new.id
+    }
+} }
+
+test "a conflict compares our version with the file, as a whole" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "base\n", "one")?
+    let _ = t.git(["switch", "-q", "-c", "side"])?
+    let _ = t.commit("a", "theirs\n", "two")?
+    let _ = t.git(["switch", "-q", "main"])?
+    let _ = t.commit("a", "ours\n", "three")?
+    assert (try t.git(["merge", "-q", "side"])) is .Err(_)
+    provide { Repo.Live("git", t.live_env()) } {
+        let d = work(t, "a", false)?
+        assert d.kind == .Unmerged && d.whole_only && holds(d.old, "ours\n") && d.new.bytes.len() > 20
+        // There is no staged version to show.
+        assert (try work(t, "a", true)) is .Err(.Blocked { .. })
+    }
+} }
+
+test "a submodule shows both commits" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.git(["init", "-q", "sub"])?
+    let _ = t.git(["-C", "sub", "commit", "-q", "--allow-empty", "-m", "s"])?
+    let before = t.git(["-C", "sub", "rev-parse", "HEAD"])?
+    let _ = t.git(["-c", "advice.addEmbeddedRepo=false", "add", "sub"])?
+    let _ = t.git(["commit", "-q", "-m", "one"])?
+    let _ = t.git(["-C", "sub", "commit", "-q", "--allow-empty", "-m", "t"])?
+    let after = t.git(["-C", "sub", "rev-parse", "HEAD"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let d = work(t, "sub", false)?
+        assert d.body is .Submodule && d.old.id == before && d.new.id == after
+    }
+} }
+
+test "an untracked folder asks to be staged first" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/dir")?
+    t.write("dir/a", "1")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try work(t, "dir/", false)) is .Err(.Blocked { reason }) && reason == "Untracked folder. Stage it to see its files."
+    }
+} }
+
+test "status says where HEAD is and leaves the index alone" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.status(t.place(), halt)?.head is .None
+        let one = t.commit("a", "1", "one")?
+        // Same content, newer time: a plain `git status` would now write the index.
+        t.write("a", "1")?
+        let index = std.sys.Fs.read("${t.root}/.git/index")?
+        let s = Repo.status(t.place(), halt)?
+        assert s.head == .Some(one) && s.branch == .Some("main") && s.entries.len() == 0
+        assert std.sys.Fs.read("${t.root}/.git/index")? == index
+        latest.store(2, .Release)
+        assert (try Repo.status(t.place(), halt)) is .Err(.Cancelled)
+    }
+} }

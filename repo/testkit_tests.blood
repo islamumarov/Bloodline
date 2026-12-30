@@ -8,6 +8,7 @@ pub fn TestRepo.new() -> TestRepo needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let base = std.r#test.TempDir.keep(std.r#test.TempDir.new()?)
     std.sys.Fs.make_dir_all("$base/home")?
     std.sys.Fs.make_dir_all("$base/repo")?
+    std.sys.Fs.make_dir_all("$base/tmp")?
     let t = TestRepo { root: "$base/repo", base }
     let _ = t.git(["init", "-q", "-b", "main"])?
     t
@@ -20,7 +21,16 @@ pub fn TestRepo.git(mut t: TestRepo, args: [str]) -> str needs { std.sys.Env, st
     let env = t.live_env()
     env.push("GIT_AUTHOR_DATE=${t.tick} +0000")
     env.push("GIT_COMMITTER_DATE=${t.tick} +0000")
-    let cmd = std.sys.command("git")
+    t.start("git", args, move env)?
+}
+
+/// Runs another program in the repository.
+pub fn TestRepo.run(t: TestRepo, program: str, args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    t.start(program, args, t.live_env())?
+}
+
+priv fn TestRepo.start(t: TestRepo, program: str, args: [str], move env: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
     cmd.cwd = t.root.clone()
     cmd.env = .Some(move env)
     for a in args { std.sys.arg(mut cmd, a) }
@@ -28,7 +38,7 @@ pub fn TestRepo.git(mut t: TestRepo, args: [str]) -> str needs { std.sys.Env, st
     let text = std.sys.decode_utf8_lossy(out.stdout)
     let words = std.sys.decode_utf8_lossy(out.stderr)
     let ok = out.status == .Code { code: 0 }
-    if !ok { fail std.sys.IoError { kind: .Invalid, path: "git ${args[0]} failed: $words" } }
+    if !ok { fail std.sys.IoError { kind: .Invalid, path: "$program ${args[0]} failed: $words" } }
     text.trim().clone()
 }
 
@@ -55,7 +65,7 @@ pub fn TestRepo.place(t: TestRepo) -> Place {
 pub fn TestRepo.live_env(t: TestRepo) -> Vec<str> needs { std.sys.Env } {
     let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     [
-        "PATH=$path", "HOME=${t.base}/home", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+        "PATH=$path", "HOME=${t.base}/home", "TMPDIR=${t.base}/tmp", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
         "GIT_AUTHOR_NAME=Ann", "GIT_AUTHOR_EMAIL=ann@example.com",
         "GIT_COMMITTER_NAME=Ann", "GIT_COMMITTER_EMAIL=ann@example.com",
     ]

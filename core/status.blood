@@ -1,0 +1,100 @@
+/// Reads `git status --porcelain=v2 --branch -z`.
+namespace bloodline.core
+
+/// The id Git gives where there is no file.
+pub const NO_ID: str = "0000000000000000000000000000000000000000"
+
+/// One file that differs. `staged` is the change from HEAD to the index, `unstaged` the one from the
+/// index to the working file. In a conflict, HEAD and the index both stand for our side.
+pub struct Entry {
+    path: str
+    /// Where a renamed file came from, in whichever half says `Renamed`.
+    old_path: Option<str> = .None
+    staged: Change = .Same
+    unstaged: Change = .Same
+    conflict: bool = false
+    submodule: bool = false
+    head_mode: u32 = 0
+    index_mode: u32 = 0
+    work_mode: u32 = 0
+    head_id: str = NO_ID
+    index_id: str = NO_ID
+    /// False when a path isn't valid UTF-8. The file can be shown, but its real name is lost.
+    readable: bool = true
+}
+
+/// `head` is none before the first commit, `branch` none while HEAD is detached.
+pub struct Status {
+    head: Option<str> = .None
+    branch: Option<str> = .None
+    upstream: Option<str> = .None
+    ahead: u64 = 0
+    behind: u64 = 0
+    entries: Vec<Entry> = []
+}
+
+pub fn parse_status(bytes: [u8]) -> Status fails { std.Malformed } {
+    let out = Status {}
+    let at: u64 = 0
+    while at < bytes.len {
+        let start = at
+        let record = next_part(bytes, mut at)?
+        if record.len() < 3 || record[1] != ' ' { fail std.Malformed { at: start } }
+        if record[0] == '#' { read_header(mut out, std.sys.decode_utf8_lossy(record))?; continue }
+        let e = Entry { path: "" }
+        let name: u64 = 2
+        if record[0] == '?' {
+            e.unstaged = .Untracked
+        } else {
+            // "1 XY sub mH mI mW hH hI", "2 XY sub mH mI mW hH hI R100" or
+            // "u XY sub m1 m2 m3 mW h1 h2 h3", then the path.
+            let fields: u64 = match record[0] { '1' => 7, '2' => 8, 'u' => 9, _ => fail std.Malformed { at: start } }
+            let f: Vec<str> = []
+            for _ in 0..fields {
+                let end = std.bytes.find_byte(record, name, record.len(), ' ')
+                if end == record.len() { fail std.Malformed { at: start } }
+                f.push(std.sys.decode_utf8_lossy(record[name..end].to_vec()))
+                name = end + 1
+            }
+            e.submodule = f[1].starts_with("S")
+            e.conflict = record[0] == 'u'
+            // The second stage of a conflict is our side.
+            let (head, work, head_id, index_id): (u64, u64, u64, u64) = if e.conflict { (3, 5, 7, 7) } else { (2, 4, 5, 6) }
+            e.head_mode = mode_of(f[head])?
+            e.index_mode = mode_of(f[3])?
+            e.work_mode = mode_of(f[work])?
+            e.head_id = f[head_id].clone()
+            e.index_id = f[index_id].clone()
+            if f[0].len() != 2 { fail std.Malformed { at: start } }
+            e.staged = if e.conflict { .Unmerged } else { half(f[0][0..1])? }
+            e.unstaged = if e.conflict { .Unmerged } else { half(f[0][1..2])? }
+        }
+        e.path = read_name(mut e.readable, record[name..record.len()].to_vec())
+        if e.path.is_empty() { fail std.Malformed { at: start } }
+        // The new path comes first here. `git diff-tree` does it the other way round.
+        if record[0] == '2' { e.old_path = .Some(read_name(mut e.readable, next_part(bytes, mut at)?)) }
+        out.entries.push(move e)
+    }
+    out
+}
+
+/// Headers this app doesn't know are left out, as Git's manual asks.
+priv fn read_header(mut s: Status, line: str) fails { std.Malformed } {
+    if line.starts_with("# branch.oid ") && line != "# branch.oid (initial)" { s.head = .Some(line[13..line.len()].clone()) }
+    if line.starts_with("# branch.head ") && line != "# branch.head (detached)" { s.branch = .Some(line[14..line.len()].clone()) }
+    if line.starts_with("# branch.upstream ") { s.upstream = .Some(line[18..line.len()].clone()) }
+    if line.starts_with("# branch.ab ") {
+        let counts = line[12..line.len()].clone()
+        for part in counts.split(" ") {
+            let n = std.num.parse_u64(part[1..part.len()]) catch { _ => fail std.Malformed { at: 0 } }
+            if part.starts_with("+") { s.ahead = n } else { s.behind = n }
+        }
+    }
+}
+
+priv fn half(letter: str) -> Change fails { std.Malformed } { if letter == "." { .Same } else { change_of(letter)? } }
+
+priv fn read_name(mut readable: bool, move bytes: Vec<u8>) -> str {
+    if (try std.bytes.validate_utf8(bytes)) is .Err(_) { readable = false }
+    std.sys.decode_utf8_lossy(bytes)
+}

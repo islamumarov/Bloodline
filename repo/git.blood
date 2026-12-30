@@ -38,21 +38,26 @@ pub fn Git.run(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Proces
 /// Like `run`, for commands that change nothing. `stop` ends these.
 pub fn Git.read(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let out: Vec<u8> = []
-    g.follow(root, args, { => g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
+    g.follow(root, args, [], { => g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
     out
 }
 
 /// Like `read`, but also ends, with `Cancelled`, once `halt` says that nobody waits for it.
 pub fn Git.read_while(g: Git, root: str, args: [str], halt: Halt) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    g.read_with(root, args, [], halt)?
+}
+
+/// Like `read_while`, with more in Git's environment. These win over the variables Git never gets.
+fn Git.read_with(g: Git, root: str, args: [str], extra: [str], halt: Halt) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let out: Vec<u8> = []
-    g.follow(root, args, { => halt.stopped() || g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
+    g.follow(root, args, extra, { => halt.stopped() || g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
     out
 }
 
 /// Ends every `read` and `stream`, running or still to come. Changes to a repository go on.
 pub fn Git.stop(g: Git) { g.stopping.store(true, .Release) }
 
-priv fn Git.stopped(g: Git) -> bool { g.stopping.load(.Acquire) }
+fn Git.stopped(g: Git) -> bool { g.stopping.load(.Acquire) }
 
 /// Like `run`, with `input` on Git's stdin.
 pub fn Git.run_input(g: Git, root: str, args: [str], input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
@@ -74,13 +79,13 @@ pub fn Git.run_paths(g: Git, root: str, args: [str], paths: [str]) -> Vec<u8> ne
 
 /// Hands over stdout as it arrives. Stops Git and fails `Cancelled` when `halt` says so.
 pub fn Git.stream(g: Git, root: str, args: [str], halt: Halt, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
-    g.follow(root, args, { => halt.stopped() || g.stopped() }, std.u64.MAX, on_bytes)?
+    g.follow(root, args, [], { => halt.stopped() || g.stopped() }, std.u64.MAX, on_bytes)?
 }
 
 /// Hands over stdout until Git is done, `stopped` says so, or there are more than `most` bytes.
-priv fn Git.follow(g: Git, root: str, args: [str], stopped: () -> bool, most: u64, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
+priv fn Git.follow(g: Git, root: str, args: [str], extra: [str], stopped: () -> bool, most: u64, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
     if stopped() { fail .Cancelled }
-    let child = start(command(g, root, args, []), .Null)?
+    let child = start(command(g, root, args, extra), .Null)?
     let (status, words) = pump(move child, stopped, most, on_bytes)?
     check(g, args, status, words, [])?
 }

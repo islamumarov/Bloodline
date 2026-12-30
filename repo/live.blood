@@ -38,6 +38,17 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         reader.with({ mut kept => kept = move r })
         got?
     }
+    fn status(place: Place, halt: Halt) -> bloodline.core.Status fails { Fault } {
+        // Without the flag, Git would write the index to remember what it looked at.
+        let out = git.read_while(place.root, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"], halt)?
+        bloodline.core.parse_status(out) catch { _ => fail unreadable("a status") }
+    }
+    fn work_diff(place: Place, entry: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
+        let r = reader.with({ mut r => std.mem.replace(mut r, Reader.new()) })
+        let got = try read_work_diff(git, mut r, place, entry, staged, force, halt)
+        reader.with({ mut kept => kept = move r })
+        got?
+    }
     fn stop() { git.stop() }
 }
 

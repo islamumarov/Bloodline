@@ -1,0 +1,83 @@
+namespace bloodline.core
+
+priv const ID_A: str = "4cb29ea38f70d7c61b2a3a25b02e3bdf44905402"
+priv const ID_B: str = "0505b3b1df17e3fedbe98668cf073a5649215560"
+priv const ID_C: str = "23dc3bcee1e0e06b160f33c7004f9b4e5972abfa"
+priv const ID_D: str = "efee9ee820f29eafbdfecc00cc34db4ff158d992"
+priv const NONE: str = "0000000000000000000000000000000000000000"
+
+/// Records as Git writes them, but with `@` for NUL.
+priv fn status_of(text: str) -> Status fails { std.Malformed } { parse_status(std.bytes.of_str(text.replace("@", "\u{0}")))? }
+
+test "a repository without commits has no head" {
+    let s = status_of("# branch.oid (initial)@# branch.head main@? notes.md@")?
+    assert s.head is .None && s.branch == .Some("main") && s.upstream is .None && s.entries.len() == 1
+    let e = s.entries[0]
+    assert e.path == "notes.md" && e.staged == .Same && e.unstaged == .Untracked && !e.conflict && e.readable
+}
+
+test "a detached HEAD has no branch" {
+    let s = status_of("# branch.oid $ID_A@# branch.head (detached)@")?
+    assert s.head == .Some(ID_A) && s.branch is .None && s.entries.len() == 0
+}
+
+test "an upstream comes with how far apart the two are" {
+    let s = status_of("# branch.oid $ID_A@# branch.head side@# branch.upstream origin/side@# branch.ab +12 -3@")?
+    assert s.upstream == .Some("origin/side") && s.ahead == 12 && s.behind == 3
+    // Without the second line, the upstream was deleted.
+    let gone = status_of("# branch.oid $ID_A@# branch.head side@# branch.upstream origin/side@")?
+    assert gone.upstream == .Some("origin/side") && gone.ahead == 0 && gone.behind == 0
+}
+
+test "a staged rename gives the new path first" {
+    let s = status_of("2 R. N... 100644 100644 100644 $ID_A $ID_A R100 b c@a@1 .M N... 100644 100644 100755 $ID_B $ID_B z@")?
+    assert s.entries.len() == 2
+    let e = s.entries[0]
+    assert e.path == "b c" && e.old_path == .Some("a") && e.staged == .Renamed && e.unstaged == .Same && e.head_id == ID_A && e.index_id == ID_A
+    let z = s.entries[1]
+    assert z.path == "z" && z.old_path is .None && z.staged == .Same && z.unstaged == .Modified
+    assert z.head_mode == 0o100644 && z.index_mode == 0o100644 && z.work_mode == 0o100755
+}
+
+test "both halves of a change are kept apart" {
+    let s = status_of("1 AM N... 000000 100644 100644 $NONE $ID_A new@1 .D N... 100644 100644 000000 $ID_B $ID_B gone@1 T. N... 100644 120000 120000 $ID_A $ID_B link@1 .A N... 000000 000000 100644 $NONE $NONE later@")?
+    assert s.entries[0].staged == .Added && s.entries[0].unstaged == .Modified && s.entries[0].head_id == NONE
+    assert s.entries[1].staged == .Same && s.entries[1].unstaged == .Deleted && s.entries[1].work_mode == 0
+    assert s.entries[2].staged == .TypeChanged && s.entries[2].index_mode == 0o120000
+    assert s.entries[3].staged == .Same && s.entries[3].unstaged == .Added
+}
+
+test "a conflict gives our side as what is staged" {
+    let s = status_of("u UU N... 100644 100755 100644 100600 $ID_B $ID_C $ID_D bb b@u DU N... 100644 000000 100644 100644 $ID_B $NONE $ID_D x@")?
+    let e = s.entries[0]
+    assert e.conflict && e.path == "bb b" && e.index_id == ID_C && e.index_mode == 0o100755 && e.work_mode == 0o100600 && e.staged == .Unmerged && e.unstaged == .Unmerged
+    assert s.entries[1].index_id == NONE && s.entries[1].index_mode == 0
+}
+
+test "submodules are marked" {
+    let s = status_of("1 .M SC.. 160000 160000 160000 $ID_A $ID_A sub@1 .M N... 100644 100644 100644 $ID_A $ID_A file@")?
+    assert s.entries[0].submodule && !s.entries[1].submodule
+}
+
+test "names may hold quotes, line breaks and letters outside ASCII" {
+    let s = status_of("? Grüße \"x\".txt@? new\nline@? dir/@1 .M N... 100644 100644 100644 $ID_A $ID_A  two  spaces @")?
+    assert s.entries[0].path == "Grüße \"x\".txt" && s.entries[1].path == "new\nline" && s.entries[2].path == "dir/" && s.entries[3].path == " two  spaces "
+}
+
+test "a name that isn't UTF-8 is shown but marked, also the old one of a rename" {
+    let bytes = std.bytes.of_str("? J?rg\u{0}")
+    bytes[3] = 0xf6u8
+    let s = parse_status(bytes)?
+    assert s.entries[0].path == "J\u{fffd}rg" && !s.entries[0].readable
+    let more = std.bytes.of_str("2 R. N... 100644 100644 100644 $ID_A $ID_A R100 plain\u{0}J?rg\u{0}")
+    more[more.len() - 4] = 0xf6u8
+    assert !parse_status(more)?.entries[0].readable
+}
+
+test "headers this app doesn't know are skipped, other records are not" {
+    // `status.showStash` adds the first one.
+    assert status_of("# stash 3@# branch.oid $ID_A@")?.head == .Some(ID_A)
+    for bad in ["x what@", "1 .M N... 100644 100644 100644 $ID_A@", "1 .M N... 100644 100644 100644 $ID_A $ID_A cut off", "2 R. N... 100644 100644 100644 $ID_A $ID_A R100 b@", "1 .Q N... 100644 100644 100644 $ID_A $ID_A a@", "?@"] {
+        assert (try status_of(bad)) is .Err(_)
+    }
+}
