@@ -30,10 +30,21 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Live refresh.** Commits and branches made in a terminal or an editor show up by themselves.
 - **Resizable layout.** Drag the gaps between the panels.
 - **Start screen.** Lists the repositories you opened last. Click the repository's name at the top left to get there and open another one.
-- **Settings.** Choose the editor that Edit opens, and which Git to run. Panel sizes and the window size are remembered.
+- **Settings.** Choose the look, the editor that Edit opens, and which Git to run. Panel sizes and the window size are remembered.
 
 <div align="center">
 <img src="assets/search.jpg" width="900" alt="Searching for the word ship leaves 5 of 18 commits">
+</div>
+
+## Two looks
+
+Pick one in the settings, under Appearance. A click shows it right away, Save keeps it.
+
+- **Classic.** Grey and compact, as in the other pictures. This is what you start with.
+- **Vein.** Dark red with larger text. Commits are drops, and the line of the checked-out branch runs through the graph as a thick red vein. Push turns red and says how many commits it would send.
+
+<div align="center">
+<img src="assets/vein.jpg" width="900" alt="The Vein look: a thick red line for the checked-out branch, drops for commits, and a red button that says Push 5, over the working tree and a diff">
 </div>
 
 ## The working tree
@@ -159,3 +170,7 @@ Measure a repository, on a copy of it, with:
 ```bash
 scripts/speed.sh path/to/a/repository
 ```
+
+Add `Vein` at the end to measure it in that look.
+
+After changing `assets/logo.svg`, make the app's icon again with `scripts/icon.sh`.
