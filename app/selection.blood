@@ -1,0 +1,69 @@
+/// Which lines of a diff are selected, and what copying them gives.
+namespace bloodline
+
+@derive(Copy, Eq, Show)
+pub enum DiffMode { Unified, Split }
+
+/// The line clicked first and the one clicked last, in any order.
+@derive(Eq, Show)
+pub struct LineSelection { from: bloodline.core.LineAddr, to: bloodline.core.LineAddr }
+
+/// The selected lines, by number. Exactly these are marked on screen and copied. Without any, the
+/// last is before the first.
+@derive(Copy, Eq, Show)
+pub struct Chosen { old_first: u64 = 1, old_last: u64 = 0, new_first: u64 = 1, new_last: u64 = 0 }
+
+pub fn Chosen.old(c: Chosen, line: u64) -> bool { line >= c.old_first && line <= c.old_last }
+pub fn Chosen.new(c: Chosen, line: u64) -> bool { line >= c.new_first && line <= c.new_last }
+
+/// True when `a` is in one of the two versions compared.
+pub fn holds(d: bloodline.core.FileDiff, a: bloodline.core.LineAddr) -> bool { in_new(d, a) || in_old(d, a) }
+
+priv fn in_old(d: bloodline.core.FileDiff, a: bloodline.core.LineAddr) -> bool { a.content == d.old.id && a.path == d.old.path }
+priv fn in_new(d: bloodline.core.FileDiff, a: bloodline.core.LineAddr) -> bool { a.content == d.new.id && a.path == d.new.path }
+
+/// Two lines of the same version select what is between them in that version. A removed and an
+/// added line select everything between them on screen, of both.
+/// `rows` are those of the unified view.
+pub fn chosen(d: bloodline.core.FileDiff, rows: Vec<bloodline.core.Row>, sel: LineSelection) -> Chosen {
+    if !holds(d, sel.from) || !holds(d, sel.to) { return Chosen {} }
+    let first = std.num.min(sel.from.line, sel.to.line)
+    let last = std.num.max(sel.from.line, sel.to.line)
+    if in_new(d, sel.from) && in_new(d, sel.to) { return Chosen { new_first: first, new_last: last } }
+    if in_old(d, sel.from) && in_old(d, sel.to) { return Chosen { old_first: first, old_last: last } }
+    let (old, new) = if in_old(d, sel.from) { (sel.from.line, sel.to.line) } else { (sel.to.line, sel.from.line) }
+    between(rows, old, new)
+}
+
+/// Everything on screen from line `old` of the old file to line `new` of the new one.
+priv fn between(rows: Vec<bloodline.core.Row>, old: u64, new: u64) -> Chosen {
+    let c = Chosen {}
+    let ends: u64 = 0
+    for r in rows {
+        let .Line { op, old_line, new_line, .. } = r else { continue }
+        if op != .Added && old_line == .Some(old) { ends += 1 }
+        if op != .Removed && new_line == .Some(new) { ends += 1 }
+        if ends == 0 { continue }
+        if op == .Removed && old_line is .Some(n) { c = Chosen { old_first: if c.old_last == 0 { n } else { c.old_first }, old_last: n, ..c } }
+        if op != .Removed && new_line is .Some(n) { c = Chosen { new_first: if c.new_last == 0 { n } else { c.new_first }, new_last: n, ..c } }
+        if ends == 2 { return c }
+    }
+    // One of them isn't on screen.
+    Chosen {}
+}
+
+/// The selected lines with their endings, in the order of the unified view.
+pub fn copied_text(d: bloodline.core.FileDiff, sel: LineSelection) -> str {
+    let rows = d.unified()
+    let c = chosen(d, rows, sel)
+    let out: Vec<u8> = []
+    for r in rows {
+        let .Line { op, old_line, new_line, .. } = r else { continue }
+        if op != .Removed && new_line is .Some(n) && c.new(n) {
+            out.push_bytes(d.new_line(n) ?? [])
+        } else if op != .Added && old_line is .Some(n) && c.old(n) {
+            out.push_bytes(d.old_line(n) ?? [])
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}

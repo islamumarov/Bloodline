@@ -1,0 +1,262 @@
+/// The lower right: what changed in the picked file.
+namespace bloodline
+
+/// Code is drawn at this size. One column is close to `COLUMN` wide, and measured for drawing.
+priv const CODE_PT: f32 = 12.0
+pub const COLUMN: f32 = 7.4
+priv const SIGN: f32 = 16.0
+priv const MODE_BUTTON: f32 = 62.0
+/// The line between the two halves.
+priv const SEAM: f32 = 1.0
+
+/// How wide a line number is, for a file with this many lines.
+priv fn number_width(p: Painted) -> f32 {
+    let digits: u64 = 1
+    let n = std.num.max(p.diff.old_count(), p.diff.new_count())
+    while n >= 10 { digits += 1; n /= 10 }
+    digits.to_f32() * 7.0 + 14.0
+}
+
+/// The room for one version side by side, or for both in one column.
+priv fn half_width(s: State) -> f32 {
+    let all = s.layout().diff - 2.0 * CARD_PAD
+    std.num.max(if s.mode == .Unified { all } else { ((all - SEAM) / 2.0).floor() }, 0.0)
+}
+
+/// What the numbers and the sign leave of it for the code.
+priv fn code_width(s: State, p: Painted) -> f32 {
+    let numbers = number_width(p) * (if s.mode == .Unified { 2.0 } else { 1.0 })
+    std.num.max(half_width(s) - numbers - SIGN, 0.0)
+}
+
+/// Keeps the end of the longest line from leaving the right edge.
+pub fn State.hold_left(mut s: State) {
+    let most: f32 = if s.painted is .Some(p) { p.widest.to_f32() + 2.0 - (code_width(s, p) / COLUMN).floor() } else { 0.0 }
+    s.left = std.num.max(std.num.min(s.left, most), 0.0)
+}
+
+/// Styles and sizes for the lines, made once per frame.
+priv struct Code {
+    column: f32
+    number: f32
+    code: f32
+    half: f32
+    font: ui.Font
+    /// One for each colour of code.
+    inks: Vec<ui.StyleId>
+    /// Behind a changed word.
+    gone: ui.StyleId
+    came: ui.StyleId
+    minus: ui.StyleId
+    plus: ui.StyleId
+    digits: ui.StyleId
+    /// Behind a line: unchanged, removed, added, then the same three when selected.
+    grounds: Vec<ui.StyleId>
+    /// Behind a half without a line, and behind a gap.
+    empty: ui.StyleId
+    clip: ui.StyleId
+}
+
+priv const TOKS: [ui.tokens.Tok; 6] = [.Plain, .Keyword, .Type, .Literal, .Str, .Comment]
+
+priv fn ink(i: ui.tokens.Ink) -> ui.Color { ui.Color.from_rgb(ui.tokens.Theme.Dark.ink(i).rgb, 1.0) }
+
+priv fn Code.new(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) -> Code {
+    let font = ui.Font.sized(CODE_PT, ui.FACE_MONO)
+    let green = ink(.Ok)
+    let coral = ink(.Danger)
+    let blue = ink(.Link)
+    let inks: Vec<ui.StyleId> = []
+    for tok in TOKS { inks.push(v.style(ui.Style { color: .Some(ink(tok.ink())), font })) }
+    let grounds: Vec<ui.StyleId> = []
+    let lines = [k.theme.bg, ui.Color.over_srgb(k.theme.bg, coral, 0.13), ui.Color.over_srgb(k.theme.bg, green, 0.13)]
+    for c in lines { grounds.push(v.style(ui.Style { bg: .Some(c) })) }
+    for c in lines { grounds.push(v.style(ui.Style { bg: .Some(ui.Color.over_srgb(c, blue, 0.26)) })) }
+    Code {
+        column: v.measure_text("0000000000", font) / 10.0
+        number: number_width(p)
+        code: code_width(s, p)
+        half: half_width(s)
+        font
+        inks
+        gone: v.style(ui.Style { bg: .Some(coral.with_alpha(0.11)), radius: 2.0 })
+        came: v.style(ui.Style { bg: .Some(green.with_alpha(0.11)), radius: 2.0 })
+        minus: v.style(ui.Style { color: .Some(coral), font })
+        plus: v.style(ui.Style { color: .Some(green), font })
+        digits: v.style(ui.Style { color: .Some(k.theme.subtle), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right), pad: ui.Insets { right: 8.0 } })
+        grounds
+        empty: v.style(ui.Style { bg: .Some(k.theme.surface) })
+        clip: v.style(ui.Style { clip_children: true })
+    }
+}
+
+pub fn draw_diff(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(at) = s.file else { return }
+    let has_lines = s.painted is .Some(p) && p.unified.len() > 0
+    v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+        k.name(mut v, "file", file_text(s.files[at]), s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON, k.plain)
+        if has_lines {
+            mode_button(s, k, mut v, "Unified", .Unified)
+            mode_button(s, k, mut v, "Split", .Split)
+        }
+    }
+    let .Some(p) = s.painted else {
+        note(k, mut v, if s.diff_failed { "Couldn't read the file. Click it again to retry" } else { "Reading the file" })
+        return
+    }
+    if has_lines { draw_lines(s, p, k, mut v); return }
+    note(k, mut v, summary(p.diff))
+    if p.diff.body is .TooLarge {
+        let face = v.style(ui.Style { bg: .Some(k.theme.border), hover_bg: .Some(ui.Color.from_rgb(0x3f3f46, 1.0)), color: .Some(k.theme.text), radius: 6.0, font: ui.Font.aligned(12.0, 0, .Center) })
+        v.row("load", ui.Box { h: .Hug, pad: ui.Insets { left: 8.0 } }) { mut v => v.button_box("button", "Load anyway", .Fixed { pt: 104.0 }, .Fixed { pt: 26.0 }, face, .LoadAnyway) }
+    }
+}
+
+priv fn mode_button(s: State, k: Look, mut v: ui.View<Msg>, name: str, mode: DiffMode) {
+    let on = s.mode == mode
+    v.row(name, ui.Box { w: .Fixed { pt: MODE_BUTTON }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: if on { k.picked } else { k.row } }) { mut v => v.text("name", name, k.quiet) }
+    v.on_click(.Mode { mode })
+}
+
+priv fn note(k: Look, mut v: ui.View<Msg>, text: str) {
+    v.col("note", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 8.0) }) { mut v => v.text_box("text", text, .Fill, .Hug, k.quiet) }
+}
+
+/// What to say about a change that has no lines to show.
+priv fn summary(d: bloodline.core.FileDiff) -> str {
+    let before = size_text(d.old.bytes.len())
+    let after = size_text(d.new.bytes.len())
+    let sizes = match d.kind { .Added | .Untracked => after, .Deleted => before, _ => "$before before, $after after" }
+    match d.body {
+        .Binary => return "Binary file, $sizes"
+        .TooLarge => return "This file is large: $sizes"
+        .Submodule => return "Submodule, ${version(d.old)} before, ${version(d.new)} after"
+        .Text { .. } => {}
+    }
+    if d.kind == .Added || d.kind == .Untracked { return "The new file is empty" }
+    if d.kind == .Deleted { return "The deleted file was empty" }
+    if d.old.mode != d.new.mode { return "Only the file mode changed, from ${octal(d.old.mode)} to ${octal(d.new.mode)}" }
+    if d.kind == .Renamed || d.kind == .Copied { "Only the name changed" } else { "The text is the same" }
+}
+
+/// The commit a submodule is at. Without one, the id is all zeros.
+priv fn version(side: bloodline.core.Side) -> str { if side.mode == 0 { "none" } else { short(side.id) } }
+
+priv fn octal(mode: u32) -> str {
+    let out = ""
+    let shift: u32 = 18
+    while shift > 0 { shift -= 3; let digit = (mode >> shift) & 7; if !out.is_empty() || digit > 0 { out.push("$digit") } }
+    if out.is_empty() { "0" } else { out }
+}
+
+pub fn size_text(bytes: u64) -> str {
+    if bytes < 1024 { return if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
+    let unit = "KB"
+    let tenths = bytes * 10 / 1024
+    if tenths >= 10_240 { unit = "MB"; tenths /= 1024 }
+    "${tenths / 10}.${tenths % 10} $unit"
+}
+
+priv fn draw_lines(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) {
+    let c = Code.new(s, p, k, mut v)
+    let marked = if s.selection is .Some(sel) { chosen(p.diff, p.unified, sel) } else { Chosen {} }
+    let at = s.diff_rows.shown()
+    let left = s.left.to_u64()
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+    v.list("lines", ui.Box { h: .Fill, style: c.grounds[0] }, at) { mut v =>
+        for row in at.first..at.end {
+            if s.mode == .Unified {
+                match p.unified[row] {
+                    .Gap { skipped, .. } => gap(k, c, mut v, row, skipped)
+                    .Line { op, old_line, new_line, .. } => {
+                        let on = (op != .Removed && new_line is .Some(n) && marked.new(n)) || (op != .Added && old_line is .Some(n) && marked.old(n))
+                        v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT }, style: c.ground(op, on) }) { mut v =>
+                            number(c, mut v, "old", old_line)
+                            number(c, mut v, "new", new_line)
+                            line(p, c, mut v, op, op == .Removed, if op == .Removed { old_line } else { new_line }, left)
+                        }
+                        clicks(mut v, row, false)
+                    }
+                }
+            } else {
+                match p.split[row] {
+                    .Gap { skipped, .. } => gap(k, c, mut v, row, skipped)
+                    .Pair { left: old, right: new, changed, .. } => v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT } }) { mut v =>
+                        // An unchanged line is selected in both halves, in whichever it was clicked.
+                        let both = !changed && ((old is .Some(n) && marked.old(n)) || (new is .Some(n) && marked.new(n)))
+                        side_line(p, c, mut v, "left", row, false, if changed { .Removed } else { .Same }, old, both || (old is .Some(n) && marked.old(n)), left)
+                        v.rect("seam", ui.Box { w: .Fixed { pt: SEAM }, h: .Fixed { pt: LINE_HEIGHT }, style: c.empty })
+                        side_line(p, c, mut v, "right", row, true, if changed { .Added } else { .Same }, new, both || (new is .Some(n) && marked.new(n)), left)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Code.ground(c: Code, op: bloodline.core.LineOp, on: bool) -> ui.StyleId {
+    let at: u64 = match op { .Same => 0, .Removed => 1, .Added => 2 }
+    c.grounds[if on { at + 3 } else { at }]
+}
+
+/// The wheel too: it goes to the innermost handler only, so the one of the whole pane never sees it.
+priv fn clicks(mut v: ui.View<Msg>, row: u64, right: bool) {
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(.Line { row, right, extend: e.mods.shift })
+        .Wheel { dx, dy, .. } => .Send(.DiffWheel { dx, dy })
+        _ => .Pass
+    } }
+}
+
+/// Stands above each hunk.
+priv fn gap(k: Look, c: Code, mut v: ui.View<Msg>, row: u64, skipped: u64) {
+    v.row_ix(row, ui.Box { h: .Fixed { pt: LINE_HEIGHT }, pad: ui.Insets { left: 12.0 }, align: .Center, style: c.empty }) { mut v =>
+        if skipped > 0 { v.text("skipped", if skipped == 1 { "1 unchanged line" } else { "$skipped unchanged lines" }, k.title) }
+    }
+    clicks(mut v, row, false)
+}
+
+priv fn side_line(p: Painted, c: Code, mut v: ui.View<Msg>, key: str, row: u64, right: bool, op: bloodline.core.LineOp, at: Option<u64>, on: bool, left: u64) {
+    v.row(key, ui.Box { w: .Fixed { pt: c.half }, h: .Fixed { pt: LINE_HEIGHT }, style: if at is .Some(_) { c.ground(op, on) } else { c.empty } }) { mut v =>
+        if at is .Some(_) {
+            number(c, mut v, "number", at)
+            line(p, c, mut v, op, !right, at, left)
+        }
+    }
+    clicks(mut v, row, right)
+}
+
+priv fn number(c: Code, mut v: ui.View<Msg>, key: str, line: Option<u64>) {
+    v.text_box(key, match line { .Some(n) => "$n", .None => "" }, .Fixed { pt: c.number }, .Fixed { pt: LINE_HEIGHT }, c.digits)
+}
+
+/// The sign and the code of a line. `at` counts in the old file when `old` is true.
+priv fn line(p: Painted, c: Code, mut v: ui.View<Msg>, op: bloodline.core.LineOp, old: bool, at: Option<u64>, left: u64) {
+    let .Some(n) = at else { return }
+    let sign = match op { .Same => "", .Removed => "−", .Added => "+" }
+    v.text_box("sign", sign, .Fixed { pt: SIGN }, .Fixed { pt: LINE_HEIGHT }, if op == .Removed { c.minus } else { c.plus })
+    let bytes = (if old { p.diff.old_line(n) } else { p.diff.new_line(n) }) ?? return
+    let spans = if old { p.old[n - 1].view_of() } else { p.new[n - 1].view_of() }
+    let marks = if old { p.old_marks[n - 1].view_of() } else { p.new_marks[n - 1].view_of() }
+    let room = (c.code / std.num.max(c.column, 1.0)).to_u64() + 1
+    v.row("code", ui.Box { w: .Fixed { pt: c.code }, h: .Fixed { pt: LINE_HEIGHT }, style: c.clip }) { mut v =>
+        let i: u64 = 0
+        for piece in pieces(line_text(bytes), spans, marks, left, room) {
+            let width = if piece.simple { piece.columns.to_f32() * c.column } else { v.measure_text(piece.text, c.font) }
+            let color = c.inks[tok_index(piece.tok)]
+            if piece.marked {
+                // A text draws no background of its own.
+                v.row("m$i", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: LINE_HEIGHT }, style: if old { c.gone } else { c.came } }) { mut v =>
+                    v.text_box("text", piece.text, .Fixed { pt: width }, .Fixed { pt: LINE_HEIGHT }, color)
+                }
+            } else {
+                v.text_box("p$i", piece.text, .Fixed { pt: width }, .Fixed { pt: LINE_HEIGHT }, color)
+            }
+            i += 1
+        }
+    }
+}
+
+priv fn tok_index(tok: ui.tokens.Tok) -> u64 {
+    match tok { .Plain => 0, .Keyword => 1, .Type => 2, .Literal => 3, .Str => 4, .Comment => 5 }
+}

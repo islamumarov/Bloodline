@@ -1,0 +1,381 @@
+/// The lower right: picking a file, its diff on screen, selecting and copying lines.
+namespace bloodline
+
+/// A window with two files, the first one picked and its diff on screen.
+priv fn with_diff(move p: Painted) -> State {
+    let s = filled()
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("a.rs"), some_file("b.rs")] })
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: move p })
+    s
+}
+
+priv fn with_text(old: str, new: str) -> State { with_diff(painted("a.rs", old, new)) }
+
+priv fn lines(n: u64) -> str {
+    let out = ""
+    for i in 1..=n { out.push("line $i\n") }
+    out
+}
+
+/// Where a row of the diff is, for the mouse. `along` is how far right in the pane, from 0 to 1.
+priv fn diff_x(s: State, along: f32) -> f32 { let l = s.layout(); l.sidebar + l.files + 3.0 * GAP + l.diff * along }
+priv fn diff_y(s: State, row: u64) -> f32 { HEADER_HEIGHT + s.layout().history + GAP + CARD_PAD + TITLE_HEIGHT + LINE_HEIGHT * (row.to_f32() + 0.5) }
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    mouse(mut w, mut s, .Down { x, y })
+    mouse(mut w, mut s, .Up { x, y })
+}
+
+/// Presses the button with Shift held. `Scene.input_with` has no way to say that a key is down.
+priv fn shift_press(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    let (driver, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, .Down { x, y }, 0, ui.engine.InputMeta { mods: ui.Mods { shift: true } })
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => { draw(s, mut w.draft); pump = driver.after_draw(mut w) }
+            .On { msg } => { let _ = update(mut s, move msg); pump = .Draw }
+        }
+    }
+    settle(mut w, s)
+}
+
+test "the first file of a commit is shown by itself, others with a click" {
+    let s = filled()
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let first = apply(mut s, .Files { seq: s.files_seq, files: [some_file("a"), some_file("b")] })
+    assert first.len() == 1 && first[0] is .Read(.Diff { seq, change, force: false, .. }) && change.path == "a" && seq == s.diff_seq && s.file == .Some(0)
+    let old = s.diff_seq
+    let second = update(mut s, .Row { part: .Files, row: 1 })
+    assert second[0] is .Read(.Diff { change, .. }) && change.path == "b" && s.diff_seq > old && s.file == .Some(1)
+    // It is being read already.
+    assert update(mut s, .Row { part: .Files, row: 1 }).len() == 0
+    assert update(mut s, .Row { part: .Files, row: 9 }).len() == 0
+    let empty = filled()
+    let _ = update(mut empty, .Row { part: .History, row: 0 })
+    assert apply(mut empty, .Files { seq: empty.files_seq, files: [] }).len() == 0 && empty.file is .None
+}
+
+test "a diff for an earlier pick is ignored" {
+    let s = with_text("a\n", "b\n")
+    let before = s.diff_seq
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    assert s.painted is .None
+    let _ = apply(mut s, .Diff { seq: before, painted: painted("a.rs", "a\n", "b\n") })
+    assert s.painted is .None
+    let _ = apply(mut s, .Failed { seq: before, kind: .Diff, fault: .Io { message: "old trouble" } })
+    assert s.failure is .None && !s.diff_failed
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("b.rs", "a\n", "b\n") })
+    assert s.painted is .Some(_)
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    assert s.painted is .None && s.file is .None
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert s.diff_seq > before + 1
+}
+
+test "a failed diff says so and can be asked for again" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    assert says(scene(s), "Reading the file")
+    let _ = apply(mut s, .Failed { seq: s.diff_seq, kind: .Diff, fault: .Io { message: "trouble" } })
+    assert says(scene(s), "trouble") && says(scene(s), "Couldn't read the file")
+    assert update(mut s, .Row { part: .Files, row: 1 }).len() == 1 && s.failure is .None && !s.diff_failed
+}
+
+test "the diff shows signs, line numbers and the lines" {
+    let s = with_text("one\ntwo\nthree\n", "one\nTWO\nthree\n")
+    let w = scene(s)
+    let gone = only(w, "two")?
+    let came = only(w, "TWO")?
+    assert near(gone.y, diff_y(s, 2)) && near(came.y, diff_y(s, 3)) && near(gone.x, came.x)
+    let minus = only(w, "−")?
+    let plus = only(w, "+")?
+    assert near(minus.y, gone.y) && near(plus.y, came.y) && minus.x < gone.x
+    let numbers: u64 = 0
+    for t in seen(w) { if t.text == "3" && near(t.y, diff_y(s, 4)) { numbers += 1 } }
+    assert numbers == 2 && says(w, "Unified") && says(w, "Split")
+}
+
+/// The colour drawn right behind a text, and how wide it is. The toolkit draws none for the
+/// background of a text itself, only for a box around it.
+priv fn behind(w: ui.Scene<Msg>, text: str) -> (Option<ui.Color>, f32) {
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() {
+        let at = d.text_at[i].to_u64()
+        if d.text_len[i].to_u64() != text.len() || std.sys.decode_utf8_lossy(d.bytes[at..at + text.len()].to_vec()) != text { continue }
+        let up = d.parent[i]
+        while up != ui.NO_NODE {
+            if w.slab.shown.style[up.to_u64()].bg is .Some(c) { return (.Some(c), w.slab.shown.presented[up.to_u64()].w) }
+            up = d.parent[up.to_u64()]
+        }
+    }
+    (.None, 0.0)
+}
+
+test "changed words stand on a stronger tint than the rest of their line" {
+    let s = with_text("let width = 1\nz\n", "let height = 1\nz\n")
+    for mode in [DiffMode.Unified, DiffMode.Split] {
+        let _ = update(mut s, .Mode { mode })
+        let w = scene(s)
+        let (gone, gone_wide) = behind(w, "width")
+        let (came, came_wide) = behind(w, "height")
+        assert gone is .Some(g) && came is .Some(c) && g.r > g.g && c.g > c.r
+        // Only as wide as the word. The line's own tint reaches across the pane.
+        assert gone_wide > 25.0 && gone_wide < 60.0 && came_wide > gone_wide && came_wide < 60.0
+        let (line, line_wide) = behind(w, "let ")
+        assert line_wide > 150.0 && line != gone
+    }
+}
+
+test "side by side, both versions of a line share a row" {
+    let s = with_text("one\ntwo\nthree\n", "one\nTWO\nthree\nfour\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let w = scene(s)
+    let gone = only(w, "two")?
+    let came = only(w, "TWO")?
+    assert near(gone.y, came.y) && near(gone.y, diff_y(s, 2)) && came.x > gone.x + 100.0
+    assert near(only(w, "four")?.x, came.x)
+}
+
+test "side by side, unchanged lines below an insertion read the same in both halves" {
+    let s = with_text("one\ntwo\nthree\n", "one\nNEW\ntwo\nthree\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let w = scene(s)
+    // Rows: gap, one, NEW, two, three. The numbers differ by one from here on.
+    for (text, row) in [("two", 3u64), ("three", 4)] {
+        let found: Vec<f32> = []
+        for t in seen(w) { if t.text == text { assert near(t.y, diff_y(s, row)); found.push(t.x) } }
+        assert found.len() == 2 && found[1] - found[0] > 100.0
+    }
+    let _ = only(w, "NEW")?
+}
+
+test "what is left out is counted above each hunk" {
+    let old = lines(100)
+    let s = with_text(old, old.replace("line 50\n", "changed\n"))
+    assert says(scene(s), "46 unchanged lines")
+    let one = with_text("a\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n")
+    assert says(scene(one), "1 unchanged line") && !says(scene(one), "1 unchanged lines")
+    let none = with_text("a\n", "b\n")
+    assert !says(scene(none), "unchanged")
+}
+
+test "a selection from another version is cleared" {
+    let s = with_text("a\nb\n", "a\nc\n")
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    assert s.selection is .Some(_)
+    // The same versions again, as after "Load anyway" or a refresh.
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a.rs", "a\nb\n", "a\nc\n") })
+    assert s.selection is .Some(_)
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a.rs", "a\nb\n", "a\nd\n") })
+    assert s.selection is .None
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("b.rs", "a\nb\n", "a\nd\n") })
+    assert s.selection is .None
+}
+
+test "clicking selects a line, shift-clicking more of them, copying takes them" {
+    let s = with_text("a\nb\nc\n", "a\nB\nc\n")
+    // Rows: gap, a, -b, +B, c
+    let _ = update(mut s, .Copy)
+    assert s.clip is .None
+    let _ = update(mut s, .Line { row: 2, right: false, extend: false })
+    let _ = update(mut s, .Copy)
+    assert s.clip == .Some("b\n")
+    let _ = update(mut s, .Line { row: 4, right: false, extend: true })
+    let _ = update(mut s, .Copy)
+    assert s.clip == .Some("b\nB\nc\n")
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    let _ = update(mut s, .Copy)
+    assert s.clip == .Some("a\n")
+    // Nothing to select there.
+    let _ = update(mut s, .Line { row: 0, right: false, extend: false })
+    assert s.selection is .None
+    let _ = update(mut s, .Line { row: 3, right: false, extend: true })
+    assert s.selection is .Some(sel) && sel.from == sel.to
+}
+
+test "side by side, each half selects its own version" {
+    let s = with_text("a\nb\nc\n", "a\nB\nc\nd\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let w = scene(s)
+    click(mut w, mut s, diff_x(s, 0.25), diff_y(s, 2))
+    let _ = update(mut s, .Copy)
+    assert s.clip == .Some("b\n")
+    click(mut w, mut s, diff_x(s, 0.75), diff_y(s, 2))
+    let _ = update(mut s, .Copy)
+    assert s.clip == .Some("B\n")
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    let _ = update(mut s, .Line { row: 3, right: false, extend: true })
+    let _ = update(mut s, .Copy)
+    assert s.clip == .Some("a\nb\nc\n")
+    // The left half has no fourth line.
+    click(mut w, mut s, diff_x(s, 0.25), diff_y(s, 4))
+    assert s.selection is .None
+}
+
+test "side by side, only the half that is copied looks selected" {
+    let s = with_text("a\nb\nc\nd\ne\n", "a\nB\nc\nD\ne\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let _ = update(mut s, .Line { row: 2, right: true, extend: false })
+    let w = scene(s)
+    // "d" and "D" show how a line looks that isn't selected.
+    assert behind(w, "b").0 == behind(w, "d").0 && behind(w, "B").0 != behind(w, "D").0
+    let _ = update(mut s, .Line { row: 2, right: false, extend: false })
+    let other = scene(s)
+    assert behind(other, "b").0 != behind(other, "d").0 && behind(other, "B").0 == behind(other, "D").0
+}
+
+test "a click selects the line under the pointer, and cmd-C copies it" {
+    let s = with_text(lines(200), lines(200).replace("line ", "row "))
+    let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 10.0 * LINE_HEIGHT })
+    let w = scene(s)
+    click(mut w, mut s, diff_x(s, 0.6), diff_y(s, 3))
+    // Row 0 is the gap, so row 13 is the thirteenth line.
+    assert s.selection is .Some(sel) && sel.from.line == 13
+    mouse(mut w, mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    assert s.clip == .Some("line 13\n")
+    shift_press(mut w, mut s, diff_x(s, 0.6), diff_y(s, 5))
+    assert s.selection is .Some(sel) && sel.from.line == 13 && sel.to.line == 15
+}
+
+test "switching mode keeps the top line in view" {
+    let old = lines(400)
+    let new = old.clone()
+    for i in [20u64, 100, 200, 300] { new = new.replace("line $i\n", "x $i\ny $i\nz $i\n") }
+    let s = with_text(old, new)
+    for step in 0..12u64 {
+        let _ = update(mut s, .Mode { mode: .Unified })
+        let _ = update(mut s, .DiffWheel { dx: 0.0, dy: -100_000.0 })
+        let _ = update(mut s, .DiffWheel { dx: 0.0, dy: step.to_f32() * LINE_HEIGHT + 5.0 })
+        let unified = if s.painted is .Some(p) { p.unified.clone() } else { [] }
+        let split = if s.painted is .Some(p) { p.split.clone() } else { [] }
+        let top = unified[s.diff_rows.shown().anchor]
+        let _ = update(mut s, .Mode { mode: .Split })
+        let at = s.diff_rows.shown()
+        assert at.count == split.len()
+        let found = false
+        for row in at.anchor..at.end {
+            match (top, split[row]) {
+                (.Gap { hunk: a, .. }, .Gap { hunk: b, .. }) => if a == b { found = true }
+                (.Line { op: .Added, new_line, .. }, .Pair { right, .. }) => if new_line == right { found = true }
+                (.Line { old_line: .Some(a), .. }, .Pair { left: .Some(b), .. }) => if a == b { found = true }
+                _ => {}
+            }
+        }
+        assert found
+        let _ = update(mut s, .Mode { mode: .Unified })
+        assert s.diff_rows.count == unified.len()
+    }
+}
+
+test "the same row stays first when both modes have it" {
+    let old = lines(400)
+    let new = old.clone()
+    for i in [20u64, 100, 200, 300] { new = new.replace("line $i\n", "x $i\ny $i\nz $i\n") }
+    let s = with_text(old, new)
+    // The second hunk begins at row 11 here, after one changed line fewer side by side.
+    let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 11.0 * LINE_HEIGHT + 5.0 })
+    let _ = update(mut s, .Mode { mode: .Split })
+    // Also half a row stays where it was.
+    assert s.diff_rows.shown().anchor == 10 && s.diff_rows.shown().top == -5.0
+    let _ = update(mut s, .Mode { mode: .Unified })
+    assert s.diff_rows.shown().anchor == 11
+}
+
+test "TooLarge shows Load anyway, which asks again with force" {
+    let text = lines(50_001)
+    let s = with_diff(paint(bloodline.core.build(.Modified, some_side("a.rs", "1", text), some_side("a.rs", "2", "x\n"), false)))
+    let w = scene(s)
+    assert says(w, "Load anyway") && says(w, "large")
+    let before = s.diff_seq
+    let work = update(mut s, .LoadAnyway)
+    assert work.len() == 1 && work[0] is .Read(.Diff { force: true, change, seq, .. }) && change.path == "a.rs" && seq > before && s.painted is .None
+}
+
+test "Binary shows both sizes" {
+    let old = bloodline.core.Side { path: "a.rs", id: "1", mode: 0o100644, bytes: b"\0ab".to_vec() }
+    let big: Vec<u8> = []
+    for _ in 0..1536 { big.push(0) }
+    let new = bloodline.core.Side { path: "a.rs", id: "2", mode: 0o100644, bytes: big }
+    let w = scene(with_diff(paint(bloodline.core.build(.Modified, move old, move new, false))))
+    assert says(w, "Binary file") && says(w, "3 bytes") && says(w, "1.5 KB") && !says(w, "Load anyway")
+}
+
+test "a diff without lines says what did change" {
+    let same = scene(with_diff(paint(bloodline.core.build(.Renamed, some_side("old.rs", "1", "a\n"), some_side("a.rs", "1", "a\n"), false))))
+    assert says(same, "Only the name changed")
+    let run = bloodline.core.Side { mode: 0o100755, ..some_side("a.rs", "1", "a\n") }
+    let mode = scene(with_diff(paint(bloodline.core.build(.Modified, some_side("a.rs", "1", "a\n"), move run, false))))
+    assert says(mode, "100644") && says(mode, "100755")
+    let empty = scene(with_diff(paint(bloodline.core.build(.Added, some_side("a.rs", "0", ""), some_side("a.rs", "1", ""), false))))
+    assert says(empty, "empty")
+    let module = bloodline.core.Side { path: "lib", id: "1234567890", mode: 0o160000, bytes: [] }
+    let next = bloodline.core.Side { path: "lib", id: "abcdefabcd", mode: 0o160000, bytes: [] }
+    let moved = scene(with_diff(paint(bloodline.core.build(.Modified, move module, move next, false))))
+    assert says(moved, "Submodule") && says(moved, "1234567") && says(moved, "abcdefa")
+}
+
+test "a 50,000-line diff draws under 120 rows" {
+    let s = with_diff(paint(bloodline.core.build(.Added, some_side("a.rs", "0", ""), some_side("a.rs", "1", lines(50_000)), true)))
+    let _ = update(mut s, .Resized { w: 1600.0, h: 1200.0 })
+    for mode in [DiffMode.Unified, DiffMode.Split] {
+        let _ = update(mut s, .Mode { mode })
+        let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 300_000.0 })
+        let rows: u64 = 0
+        for t in seen(scene(s)) { if t.text.starts_with("line ") { rows += 1 } }
+        assert rows > 20 && rows < 120
+    }
+}
+
+test "sideways, both halves move together and stop at the longest line" {
+    let long = ""
+    for i in 0..60u64 { long.push("word$i ") }
+    let s = with_text("a $long\nb\n", "A $long\nb\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let start = scene(s)
+    assert !says(start, "word55")
+    let _ = update(mut s, .DiffWheel { dx: 100_000.0, dy: 0.0 })
+    let end = scene(s)
+    let last: u64 = 0
+    for t in seen(end) { if t.text.contains("word59") { last += 1 } }
+    assert last == 2 && !says(end, "word0 ")
+    // A finger never moves exactly down. Only the larger part counts.
+    let at = s.left
+    let _ = update(mut s, .DiffWheel { dx: -5.0, dy: 20.0 })
+    assert s.left == at
+    let _ = update(mut s, .DiffWheel { dx: -100_000.0, dy: 0.0 })
+    assert s.left == 0.0
+    let _ = update(mut s, .DiffWheel { dx: 300.0, dy: 0.0 })
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    assert s.left == 0.0
+}
+
+test "the wheel over the diff scrolls the diff" {
+    let s = with_text(lines(200), lines(200).replace("line ", "row "))
+    let w = scene(s)
+    mouse(mut w, mut s, .Wheel { x: diff_x(s, 0.5), y: diff_y(s, 2), dy: 5.0 * LINE_HEIGHT })
+    assert s.diff_rows.shown().anchor == 5 && s.rows.shown().anchor == 0 && s.file_rows.shown().anchor == 0
+}
+
+test "the message stands below the files" {
+    let s = with_text("a\n", "b\n")
+    let w = scene(s)
+    let l = s.layout()
+    let below: u64 = 0
+    for t in seen(w) { if t.text.contains("ann@example.com") && t.x < l.sidebar + l.files + 2.0 * GAP && t.y > HEADER_HEIGHT + l.history + GAP + l.details - l.message { below += 1 } }
+    assert below == 1
+}
+
+test "the title names the file, and both names after a rename" {
+    let s = with_text("a\n", "b\n")
+    let title = false
+    for t in seen(scene(s)) { if t.text == "a.rs" && t.x > diff_x(s, 0.0) { title = true } }
+    assert title
+    s.files[0].kind = .Renamed
+    s.files[0].old_path = .Some("b.rs")
+    let both = false
+    for t in seen(scene(s)) { if t.text.contains("b.rs") && t.text.contains("a.rs") && t.x > diff_x(s, 0.0) { both = true } }
+    assert both
+}

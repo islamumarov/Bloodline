@@ -1,0 +1,230 @@
+/// Gets a diff ready to draw: colours, changed words and rows. A lane does this, not the window.
+namespace bloodline
+
+/// Lines are drawn up to this many columns. Finding the part in view starts at the first one.
+priv const MAX_COLUMNS: u64 = 4_000
+
+/// Everything about a diff that doesn't change while it is on screen.
+pub struct Painted {
+    diff: bloodline.core.FileDiff
+    /// The colours of each line, first line first. Lines that aren't shown have none.
+    old: Vec<Vec<syntax.Span>>
+    new: Vec<Vec<syntax.Span>>
+    /// The words of each line that its other version doesn't have.
+    old_marks: Vec<Vec<bloodline.core.Range>>
+    new_marks: Vec<Vec<bloodline.core.Range>>
+    unified: Vec<bloodline.core.Row>
+    split: Vec<bloodline.core.SplitRow>
+    /// The length of the longest line shown, in columns.
+    widest: u64
+}
+
+pub fn paint(move d: bloodline.core.FileDiff) -> Painted {
+    let unified = d.unified()
+    let split = d.split()
+    let old_lines: Vec<str> = []
+    let new_lines: Vec<str> = []
+    // Which lines are shown. The others take room only until the colours are known.
+    let old_shown = no_flags(d.old_count())
+    let new_shown = no_flags(d.new_count())
+    for r in unified {
+        if r is .Line { old_line, new_line, .. } {
+            if old_line is .Some(n) { old_shown[n - 1] = true }
+            if new_line is .Some(n) { new_shown[n - 1] = true }
+        }
+    }
+    for n in 1..=d.old_count() { old_lines.push(line_text(d.old_line(n) ?? [])) }
+    for n in 1..=d.new_count() { new_lines.push(line_text(d.new_line(n) ?? [])) }
+    let widest: u64 = 0
+    for n in 0..old_lines.len() { if old_shown[n] { widest = std.num.max(widest, columns_of(old_lines[n])) } }
+    for n in 0..new_lines.len() { if new_shown[n] { widest = std.num.max(widest, columns_of(new_lines[n])) } }
+    let old_marks = no_ranges(old_lines.len())
+    let new_marks = no_ranges(new_lines.len())
+    // Colours need many times the room of the text, too much for a file of this size.
+    let large = d.old.bytes.len() > bloodline.core.MAX_BYTES || d.new.bytes.len() > bloodline.core.MAX_BYTES
+    if !large {
+        for r in split {
+            if r is .Pair { left: .Some(a), right: .Some(b), changed: true, .. } {
+                let (gone, came) = bloodline.core.word_marks(old_lines[a - 1], new_lines[b - 1])
+                old_marks[a - 1] = gone
+                new_marks[b - 1] = came
+            }
+        }
+    }
+    let old = colours(lexer_for(d.old.path), old_lines, old_shown, large)
+    let new = colours(lexer_for(d.new.path), new_lines, new_shown, large)
+    Painted { diff: move d, old: move old, new: move new, old_marks: move old_marks, new_marks: move new_marks, unified: move unified, split: move split, widest }
+}
+
+/// How many rows there are in a mode.
+pub fn Painted.rows(p: Painted, mode: DiffMode) -> u64 { if mode == .Unified { p.unified.len() } else { p.split.len() } }
+
+/// The line in a row. Side by side, `right` says in which half.
+pub fn Painted.address(p: Painted, mode: DiffMode, row: u64, right: bool) -> Option<bloodline.core.LineAddr> {
+    if row >= p.rows(mode) { return .None }
+    if mode == .Unified { return p.diff.address(p.unified[row]) }
+    let .Pair { left: old, right: new, .. } = p.split[row] else { return .None }
+    let line = (if right { new } else { old }) ?? return .None
+    .Some(if right {
+        bloodline.core.LineAddr { path: p.diff.new.path.clone(), content: p.diff.new.id.clone(), line }
+    } else {
+        bloodline.core.LineAddr { path: p.diff.old.path.clone(), content: p.diff.old.id.clone(), line }
+    })
+}
+
+/// The row in `mode` that shows what `row` shows in the other mode.
+pub fn Painted.same_row(p: Painted, row: u64, mode: DiffMode) -> u64 {
+    if mode == .Split && row < p.unified.len() {
+        for i in 0..p.split.len() { if is_same(p.unified[row], p.split[i]) { return i } }
+    }
+    if mode == .Unified && row < p.split.len() {
+        for i in 0..p.unified.len() { if is_same(p.unified[i], p.split[row]) { return i } }
+    }
+    0
+}
+
+/// Side by side, a changed row shows two rows of the unified view.
+priv fn is_same(u: bloodline.core.Row, t: bloodline.core.SplitRow) -> bool {
+    match u {
+        .Gap { hunk, .. } => t is .Gap { hunk: other, .. } && other == hunk
+        .Line { op, old_line, new_line, .. } => t is .Pair { left, right, .. } && (if op == .Added { right == new_line } else { left == old_line })
+    }
+}
+
+priv fn no_flags(n: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _ in 0..n { out.push(false) }
+    out
+}
+
+priv fn no_ranges(n: u64) -> Vec<Vec<bloodline.core.Range>> {
+    let out: Vec<Vec<bloodline.core.Range>> = []
+    for _ in 0..n { out.push([]) }
+    out
+}
+
+/// Goes through the whole file, since a comment or a string can begin far above the lines shown.
+priv fn colours(move lexer: syntax.Lexer, lines: Vec<str>, shown: Vec<bool>, large: bool) -> Vec<Vec<syntax.Span>> {
+    let out: Vec<Vec<syntax.Span>> = []
+    let spans: Vec<syntax.Span> = []
+    for n in 0..lines.len() {
+        if !large { syntax.lex_line(mut lexer, lines[n][0..ending(lines[n])], mut spans) }
+        out.push(if shown[n] && !large { spans.clone() } else { [] })
+    }
+    out
+}
+
+priv fn lexer_for(path: str) -> syntax.Lexer {
+    let lexer = syntax.start(extension(path))
+    lexer.language = language(path)
+    lexer
+}
+
+priv fn file_name(path: str) -> str {
+    let slash = std.text.rfind(path, "/") catch { _ => return path.clone() }
+    path[slash + 1..].clone()
+}
+
+/// What follows the last dot of a file's name, in small letters.
+priv fn extension(path: str) -> str {
+    let name = file_name(path)
+    let dot = std.text.rfind(name, ".") catch { _ => return "" }
+    std.text.lower(name[dot + 1..])
+}
+
+/// The language of a file, by its extension. Unknown ones get colours for code in general, but
+/// not texts, where every apostrophe would begin a string.
+pub fn language(path: str) -> syntax.Lang {
+    let known = syntax.lang_from_name(extension(path))
+    if known != .Plain { return known }
+    let name = file_name(path)
+    for text in ["LICENSE", "COPYING", "AUTHORS", "README", "CHANGELOG"] { if name == text { return .Plain } }
+    let last = extension(path)
+    for text in ["md", "markdown", "txt", "rst", "adoc", "csv", "tsv", "log", "po"] { if last == text { return .Plain } }
+    .Generic
+}
+
+/// A line as text, with its ending. Bytes that aren't UTF-8 become `\u{FFFD}`.
+pub fn line_text(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Where the ending of a line begins.
+priv fn ending(line: str) -> u64 {
+    if line.ends_with("\r\n") { return line.len() - 2 }
+    if line.ends_with("\n") { line.len() - 1 } else { line.len() }
+}
+
+priv fn columns_of(line: str) -> u64 {
+    let n: u64 = 0
+    for c in std.text.chars(line[0..ending(line)]) { n += if c == '\t' { TAB } else { 1 } }
+    std.num.min(n, MAX_COLUMNS)
+}
+
+priv const TAB: u64 = 4
+
+/// Text in one colour. `simple` means that each character is one column wide.
+@derive(Eq, Show)
+pub struct Piece { text: str, columns: u64, tok: ui.tokens.Tok, marked: bool, simple: bool }
+
+/// Cuts the part of a line between two columns, `left` and `left + room`, into pieces. An ending
+/// is drawn only where it is marked, or a change of nothing else would look like none.
+pub fn pieces(text: str, spans: [syntax.Span], marks: [bloodline.core.Range], left: u64, room: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let end = ending(text)
+    let last = std.num.min(left + room, MAX_COLUMNS)
+    let at: u64 = 0
+    let column: u64 = 0
+    let span: u64 = 0
+    let mark: u64 = 0
+    while at < text.len() && column < last {
+        let d = std.text.decode_char(text, at)
+        while span < spans.len && spans[span].end <= at { span += 1 }
+        while mark < marks.len && marks[mark].end <= at { mark += 1 }
+        let tok = if span < spans.len && spans[span].start <= at { tok_of(spans[span].tone) } else { ui.tokens.Tok.Plain }
+        let marked = mark < marks.len && marks[mark].start <= at
+        let shown = if at < end { visible_char(d.c) } else if !marked { "" } else if d.c == '\r' { "␍" } else { "↵" }
+        for c in std.text.chars(shown) {
+            if column >= left && column < last { add(mut out, c, tok, marked) }
+            column += 1
+        }
+        at += d.len
+    }
+    out
+}
+
+/// Adds a character to the last piece, or begins another. Blanks have no colour of their own.
+priv fn add(mut out: Vec<Piece>, c: std.text.Char, tok: ui.tokens.Tok, marked: bool) {
+    let n = out.len()
+    if n > 0 && out[n - 1].marked == marked {
+        let blank = out[n - 1].text.trim().is_empty()
+        if c == ' ' || blank || out[n - 1].tok == tok {
+            if blank && c != ' ' { out[n - 1].tok = tok }
+            out[n - 1].text.push_char(c)
+            out[n - 1].columns += 1
+            out[n - 1].simple = out[n - 1].simple && c < 0x7f
+            return
+        }
+    }
+    let text = ""
+    text.push_char(c)
+    out.push(Piece { text, columns: 1, tok, marked, simple: c < 0x7f })
+}
+
+priv fn visible_char(c: std.text.Char) -> str {
+    if c == '\t' { return "    " }
+    if c < 0x20 || (c >= 0x7f && c <= 0x9f) { return "\u{FFFD}" }
+    let one = ""
+    one.push_char(c)
+    visible(one)
+}
+
+/// The theme has six colours for code, fewer than there are kinds of words.
+priv fn tok_of(tone: syntax.Tone) -> ui.tokens.Tok {
+    match tone {
+        .Keyword | .Info => .Keyword
+        .StringLit | .Addition => .Str
+        .Comment => .Comment
+        .Number | .Constant | .Deletion => .Literal
+        .Type => .Type
+        _ => .Plain
+    }
+}

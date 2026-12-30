@@ -47,10 +47,23 @@ pub struct State {
     files_failed: bool = false
     file_rows: RowList = RowList {}
 
+    /// The picked file, as a place in `files`, and what changed in it once that is ready.
+    file: Option<u64> = .None
+    painted: Option<Painted> = .None
+    diff_failed: bool = false
+    mode: DiffMode = .Unified
+    diff_rows: RowList = RowList { height: LINE_HEIGHT }
+    /// How far the lines are scrolled sideways, in columns.
+    left: f32 = 0.0
+    selection: Option<LineSelection> = .None
+    /// Text on its way to the clipboard, which only `main` can reach.
+    clip: Option<str> = .None
+
     /// The number of the newest request of each kind. Answers with an older one are ignored.
     seq: u64 = 0
     refs_seq: u64 = 0
     files_seq: u64 = 0
+    diff_seq: u64 = 0
     loading: bool = false
     /// What went wrong last, ready to show.
     failure: Option<str> = .None
@@ -77,9 +90,17 @@ pub enum Msg {
     /// Answers are waiting in the channel.
     Wake
     Wheel { part: Part, dy: f32 }
+    DiffWheel { dx: f32, dy: f32 }
     Resized { w: f32, h: f32 }
     /// A click on a row of a list.
     Row { part: Part, row: u64 }
+    /// A click on a row of the diff. Side by side, `right` is the half it was in. With `extend` the
+    /// selection grows to here.
+    Line { row: u64, right: bool, extend: bool }
+    Mode { mode: DiffMode }
+    /// Shows a diff that was held back for its size.
+    LoadAnyway
+    Copy
     Search { text: str }
     Drag { part: Part, kind: ui.DragKind, by: f32 }
     /// The pointer moved onto a divider or off it.

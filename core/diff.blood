@@ -207,10 +207,18 @@ pub fn FileDiff.address(d: FileDiff, row: Row) -> Option<LineAddr> {
     .Some(LineAddr { path, content, line })
 }
 
+/// How many lines the old file has, or 0 when the body isn't text. `new_count` is for the new file.
+pub fn FileDiff.old_count(d: FileDiff) -> u64 { d.old_lines.len().saturating_sub(1) }
+pub fn FileDiff.new_count(d: FileDiff) -> u64 { d.new_lines.len().saturating_sub(1) }
+
+/// A line of the old or the new file, with its ending.
+pub fn FileDiff.old_line(d: FileDiff, line: u64) -> Option<[u8]> from { d } { line_at(d.old.bytes, d.old_lines, line) }
+pub fn FileDiff.new_line(d: FileDiff, line: u64) -> Option<[u8]> from { d } { line_at(d.new.bytes, d.new_lines, line) }
+
 /// The line at an address, with its ending. `None` when the address is for another version.
 pub fn FileDiff.line(d: FileDiff, a: LineAddr) -> Option<[u8]> from { d } {
-    if a.content == d.new.id { return line_at(d.new.bytes, d.new_lines, a.line) }
-    if a.content == d.old.id { return line_at(d.old.bytes, d.old_lines, a.line) }
+    if a.content == d.new.id { return d.new_line(a.line) }
+    if a.content == d.old.id { return d.old_line(a.line) }
     .None
 }
 

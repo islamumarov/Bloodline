@@ -17,7 +17,7 @@
 Bloodline starts from the everyday parts of a Git client. The goal is what comes after them: our own diff view, with AI features.
 
 > [!NOTE]
-> Bloodline is at an early stage. Today it shows a repository and never changes it. Staging, committing and diffs are still to come.
+> Bloodline is at an early stage. Today it shows a repository and never changes it. Staging and committing are still to come.
 
 ## What works today
 
@@ -25,6 +25,7 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Sidebar.** Branches, remotes, tags and stashes in groups that fold. Click a branch to jump to its commit.
 - **Search.** Filter by message, author or the start of a commit id as you type.
 - **Commit details.** The changed files, renames included, and the full message.
+- **Diffs.** One column or side by side, with coloured code and changed words marked. Click and Shift-click select lines, Cmd-C copies them.
 - **Resizable layout.** Drag the gaps between the panels.
 
 <div align="center">
@@ -59,7 +60,7 @@ Without a path, it opens the repository you are in.
 ## Roadmap
 
 - [x] Commit graph, search, branches, tags and stashes
-- [ ] Diff view
+- [x] Diff view
 - [ ] Working tree: status, staging by file and hunk, committing
 - [ ] Branches, merging, stashing, fetch, pull and push
 - [ ] A proper `Bloodline.app` with settings and shortcuts

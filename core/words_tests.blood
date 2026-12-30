@@ -34,6 +34,21 @@ test "words are whole names, runs of spaces, or one other byte" {
     assert marked("return a == b", "return a != b") == ("return a [=]= b", "return a [!]= b")
 }
 
+test "a mark never cuts a character apart" {
+    // The two dashes differ only in their last byte.
+    assert marked("one — two three", "one – two three") == ("one [—] two three", "one [–] two three")
+}
+
+test "a tab is a word of its own" {
+    assert marked("\t  return a + b", "\t return a + b") == ("\t[  ]return a + b", "\t[ ]return a + b")
+}
+
+test "tabs and endings don't make two lines alike" {
+    let tabs = "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t"
+    assert marked("${tabs}return total", "${tabs}items.clear()") == ("${tabs}return total", "${tabs}items.clear()")
+    assert marked("x\r\n", "y\r\n") == ("x\r\n", "y\r\n")
+}
+
 test "marks that touch are one" {
     assert marked("return value", "return value.next()") == ("return value", "return value[.next()]")
 }

@@ -136,3 +136,29 @@ priv fn waiting(wake: Wake) -> bool needs { Pipe } {
     if more { let _ = Pipe.write(wake.write, [1u8]) ?? 0 }
     more
 }
+
+priv fn diff_of(seq: u64, force: bool) -> Ask { .Diff { seq, place: some_place("/r"), change: some_file("a.rs"), force } }
+
+test "read_lane compares and paints a file" { provide { Pipe } {
+    let script = bloodline.repo.Script { old_text: "let a = 1\n", new_text: "let b = 1\n" }
+    let got = read(move script, [diff_of(1, false), files_of(1), diff_of(2, false)])
+    assert got.len() == 2 && got[0] is .Files { .. }
+    assert got[1] is .Diff { seq: 2, painted } && painted.unified.len() == 3 && painted.new[0].len() > 0 && painted.diff.new.path == "a.rs"
+} }
+
+test "read_lane passes force on" { provide { Pipe } {
+    let text = ""
+    for _ in 0..50_001u64 { text.push("x\n") }
+    let held = read(bloodline.repo.Script { new_text: text.clone() }, [diff_of(1, false)])
+    assert held[0] is .Diff { painted, .. } && painted.diff.body is .TooLarge
+    let shown = read(bloodline.repo.Script { new_text: text }, [diff_of(1, true)])
+    assert shown[0] is .Diff { painted, .. } && painted.diff.body is .Text { .. }
+} }
+
+test "diffs don't wait for branches either" {
+    let q = Queues.new()
+    let _ = hand_out([.Read(diff_of(1, false))], q)
+    assert q.files.try_recv() is .Ok(.Diff { .. }) && q.reads.try_recv() is .Err(_)
+    q.close()
+    q.release()
+}

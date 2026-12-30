@@ -7,9 +7,10 @@ pub const GAP: f32 = 8.0
 /// Space above and below the rows inside a card.
 pub const CARD_PAD: f32 = 6.0
 pub const FAILURE_HEIGHT: f32 = 64.0
-/// The line above the list of files.
-pub const FILES_TITLE: f32 = 28.0
-priv const LEAST_MESSAGE: f32 = 160.0
+/// The line above the list of files, and above a diff.
+pub const TITLE_HEIGHT: f32 = 28.0
+priv const LEAST_DIFF: f32 = 160.0
+priv const MOST_MESSAGE: f32 = 220.0
 
 /// The three parts that can be resized. Each has a list of its own.
 @derive(Copy, Eq, Show)
@@ -28,7 +29,10 @@ pub struct Layout {
     history: f32
     details: f32
     files: f32
+    /// How high the message below the files is.
     message: f32
+    /// How wide the rest is, where the diff goes.
+    diff: f32
 }
 
 pub fn State.layout(s: State) -> Layout {
@@ -36,10 +40,12 @@ pub fn State.layout(s: State) -> Layout {
     let body = std.num.max(s.size.h - HEADER_HEIGHT - failure - GAP, 0.0)
     let sidebar = std.num.min(s.panes.sidebar, std.num.max(s.size.w * 0.35, 140.0))
     let right = std.num.max(s.size.w - sidebar - 3.0 * GAP, 0.0)
-    let files = std.num.max(std.num.min(s.panes.files, right - GAP - LEAST_MESSAGE), 0.0)
+    let files = std.num.max(std.num.min(s.panes.files, right - GAP - LEAST_DIFF), 0.0)
     let rows = std.num.max(body - GAP, 0.0)
     let history = (rows * s.panes.history).round()
-    Layout { body, sidebar, history, details: rows - history, files, message: std.num.max(right - GAP - files, 0.0) }
+    let details = rows - history
+    let message = std.num.min((details * 0.4).round(), MOST_MESSAGE)
+    Layout { body, sidebar, history, details, files, message, diff: std.num.max(right - GAP - files, 0.0) }
 }
 
 /// Tells the lists how high they are. Call it after anything that changes the layout.
@@ -47,7 +53,9 @@ pub fn State.fit(mut s: State) {
     let l = s.layout()
     s.side_rows.resize(std.num.max(l.body - 2.0 * CARD_PAD, 0.0))
     s.rows.resize(std.num.max(l.history - 2.0 * CARD_PAD, 0.0))
-    s.file_rows.resize(std.num.max(l.details - 2.0 * CARD_PAD - FILES_TITLE, 0.0))
+    s.file_rows.resize(std.num.max(l.details - l.message - GAP - 2.0 * CARD_PAD - TITLE_HEIGHT, 0.0))
+    s.diff_rows.resize(std.num.max(l.details - 2.0 * CARD_PAD - TITLE_HEIGHT, 0.0))
+    s.hold_left()
 }
 
 /// Moves a divider. `by` counts from where the drag began.

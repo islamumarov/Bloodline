@@ -83,6 +83,10 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
                 over = s.over
                 let _ = r.with_window(.Main, { mut w => let _ = w.set_cursor(pointer(over)) })
             }
+            if s.clip is .Some(text) {
+                let _ = r.with_window(.Main, { mut w => let _ = w.clipboard_write(text) })
+                s.clip = .None
+            }
             // A turn draws before it takes answers, so rows show up one turn after they arrive.
             if first_rows == 0 && arrived { first_rows = now - started; first_rows_frame = turns }
             arrived = s.commits.len() > 0

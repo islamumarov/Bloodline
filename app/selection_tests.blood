@@ -1,0 +1,56 @@
+/// Selecting and copying lines of a diff.
+namespace bloodline
+
+priv fn compared(old: str, new: str) -> bloodline.core.FileDiff {
+    bloodline.core.build(.Modified, some_side("a", "1", old), some_side("a", "2", new), false)
+}
+
+priv fn old_at(line: u64) -> bloodline.core.LineAddr { bloodline.core.LineAddr { path: "a", content: "1", line } }
+priv fn new_at(line: u64) -> bloodline.core.LineAddr { bloodline.core.LineAddr { path: "a", content: "2", line } }
+
+priv fn copied(d: bloodline.core.FileDiff, move from: bloodline.core.LineAddr, move to: bloodline.core.LineAddr) -> str { copied_text(d, LineSelection { from, to }) }
+
+test "copy gives whole lines with their endings" {
+    let d = compared("a\r\nb\r\nc", "a\r\nB\r\nc")
+    assert copied(d, new_at(1), new_at(1)) == "a\r\n"
+    assert copied(d, new_at(1), new_at(3)) == "a\r\nB\r\nc"
+    assert copied(d, old_at(1), old_at(3)) == "a\r\nb\r\nc"
+    // Shift-clicking further up selects the same lines.
+    assert copied(d, new_at(3), new_at(2)) == "B\r\nc"
+}
+
+test "a selection from a removed to an added line takes everything between" {
+    let d = compared("a\nb\nc\nd\n", "a\nB\nB2\nc\nD\n")
+    // On screen: a, -b, +B, +B2, c, -d, +D
+    assert copied(d, old_at(2), new_at(3)) == "b\nB\nB2\n"
+    assert copied(d, new_at(2), old_at(4)) == "B\nB2\nc\nd\n"
+    assert copied(d, old_at(4), new_at(2)) == "B\nB2\nc\nd\n"
+    // Side by side, an unchanged line can be clicked in both versions.
+    assert copied(d, old_at(3), new_at(4)) == "c\n"
+}
+
+test "only lines on screen are copied" {
+    let old = ""
+    for i in 1..=100 { old.push("$i\n") }
+    let d = compared(old, old.replace("10\n11\n", "10\nx\n").replace("90\n", "y\n"))
+    // Lines 15 to 86 are left out of the diff.
+    let got = copied(d, new_at(13), new_at(88))
+    assert got == "13\n14\n87\n88\n"
+}
+
+test "exactly the lines that are marked are copied" {
+    let d = compared("a\nb\nc\nd\n", "a\nB\nB2\nc\nD\n")
+    let c = chosen(d, d.unified(), LineSelection { from: old_at(2), to: new_at(3) })
+    assert c.old(2) && c.new(2) && c.new(3) && !c.old(4) && !c.new(4) && !c.new(1)
+    let n = chosen(d, d.unified(), LineSelection { from: new_at(1), to: new_at(4) })
+    assert n.new(1) && n.new(4) && !n.new(5) && !n.old(1) && !n.old(2)
+    let gone = LineSelection { from: old_at(9), to: new_at(1) }
+    assert copied_text(d, gone) == ""
+}
+
+test "a line of another version or file is recognised" {
+    let d = compared("a\n", "b\n")
+    assert holds(d, old_at(1)) && holds(d, new_at(1))
+    assert !holds(d, bloodline.core.LineAddr { path: "a", content: "3", line: 1 })
+    assert !holds(d, bloodline.core.LineAddr { path: "b", content: "1", line: 1 })
+}

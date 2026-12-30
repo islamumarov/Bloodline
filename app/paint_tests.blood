@@ -1,0 +1,136 @@
+/// Colours, changed words and cutting lines into pieces.
+namespace bloodline
+
+pub fn some_side(path: str, id: str, text: str) -> bloodline.core.Side {
+    bloodline.core.Side { path: path.clone(), id: id.clone(), mode: 0o100644, bytes: std.bytes.of_str(text) }
+}
+
+/// The two versions of a file, compared and painted.
+pub fn painted(path: str, old: str, new: str) -> Painted {
+    paint(bloodline.core.build(.Modified, some_side(path, "old $old", old), some_side(path, "new $new", new), true))
+}
+
+priv fn numbered(n: u64) -> str {
+    let out = ""
+    for i in 1..=n { out.push("let a$i = $i\n") }
+    out
+}
+
+/// The tone that covers a byte of a line.
+priv fn tone_at(spans: Vec<syntax.Span>, at: u64) -> syntax.Tone {
+    for s in spans { if at >= s.start && at < s.end { return s.tone } }
+    .Plain
+}
+
+test "a block comment keeps its colour across lines" {
+    let p = painted("a.c", "/* one\nint two\nthree */\nint x;\n", "/* one\nint two\nthree */\nint y;\n")
+    assert tone_at(p.old[1], 0) == .Comment && tone_at(p.new[1], 5) == .Comment && tone_at(p.new[2], 7) == .Comment
+    assert tone_at(p.new[3], 0) != .Comment
+}
+
+test "a comment that begins far above the lines shown still has its colour" {
+    let lines = ""
+    for i in 1..=50 { lines.push("line $i\n") }
+    let text = "/*\n$lines*/\n"
+    let p = painted("a.c", text, text.replace("line 40\n", "changed\n"))
+    assert p.new[0].is_empty() && tone_at(p.new[40], 0) == .Comment && tone_at(p.old[38], 0) == .Comment
+}
+
+test "cs, go and java are Generic" {
+    assert language("src/A.cs") == .Generic && language("main.go") == .Generic && language("A.java") == .Generic && language("Makefile") == .Generic
+    assert language("a.rs") == .Rust && language("deep/er.d/B.TSX") == .WebScript && language("x.blood") == .Blood && language("a.d/x.py") == .Python
+    // Colours for code would take every apostrophe in a text for the start of a string.
+    assert language("README.md") == .Plain && language("notes.txt") == .Plain && language("LICENSE") == .Plain
+}
+
+test "only lines that are shown are coloured" {
+    let text = numbered(1000)
+    let p = painted("a.rs", text, text.replace("a500 =", "b500 ="))
+    assert p.old.len() == 1000 && p.new.len() == 1000
+    assert p.old[499].len() > 0 && p.old[496].len() > 0 && p.old[502].len() > 0 && p.new[499].len() > 0
+    assert p.old[495].is_empty() && p.old[503].is_empty() && p.new[0].is_empty()
+    assert p.unified.len() == 9 && p.split.len() == 8 && p.widest == 14
+}
+
+test "changed words are marked in both versions" {
+    let p = painted("a.rs", "same\nlet width = 1\nsame\n", "same\nlet height = 1\nsame\n")
+    assert p.old_marks[1] == [bloodline.core.Range { start: 4, end: 9 }] && p.new_marks[1] == [bloodline.core.Range { start: 4, end: 10 }]
+    assert p.old_marks[0].is_empty() && p.new_marks[2].is_empty()
+}
+
+test "a very large file is shown without colours" {
+    let line = "let a = 1 // twenty bytes or more in this line\n"
+    let text = ""
+    for _ in 0..bloodline.core.MAX_BYTES / line.len() + 10 { text.push(line) }
+    let p = painted("a.rs", text, "let b = 1\n$text")
+    assert p.unified.len() == 5 && p.new[0].is_empty() && p.new_marks[0].is_empty()
+}
+
+test "a line that isn't UTF-8 can be shown" {
+    let old = bloodline.core.Side { path: "a", id: "1", mode: 0o100644, bytes: b"a long caf\xe9 one\n".to_vec() }
+    let p = paint(bloodline.core.build(.Modified, move old, some_side("a", "2", "a long caf\u{e9} two\n"), false))
+    let .Some(bytes) = p.diff.old_line(1) else { assert false; return }
+    let text = line_text(bytes)
+    assert text == "a long caf\u{FFFD} one\n"
+    // The marks fit the text that is drawn, not the bytes it came from.
+    let m = p.old_marks[0]
+    assert text[m[m.len() - 1].start..m[m.len() - 1].end] == "one"
+}
+
+/// All pieces of a line without colours, written one after another.
+priv fn drawn(text: str, left: u64, room: u64) -> str {
+    let out = ""
+    for p in pieces(text, [], [], left, room) { out.push(p.text) }
+    out
+}
+
+test "tabs are four spaces, and nothing hidden stays hidden" {
+    assert drawn("\tif a\tb\n", 0, 100) == "    if a    b"
+    assert drawn("a\u{1}b\u{7f}", 0, 100) == "a\u{FFFD}b\u{FFFD}"
+    // These would let code read differently from what it does.
+    assert drawn("a\u{202e}b", 0, 100) == r"a\u{202e}b" && drawn("a\u{200b}b", 0, 100) == r"a\u{200b}b"
+    assert drawn("a\r\n", 0, 100) == "a" && drawn("a\n", 0, 100) == "a" && drawn("", 0, 100) == ""
+    // A carriage return in the middle of a line isn't an ending.
+    assert drawn("a\rb\n", 0, 100) == "a\u{FFFD}b"
+}
+
+test "only the part of a line in view is drawn" {
+    assert drawn("0123456789", 3, 4) == "3456" && drawn("0123456789", 0, 4) == "0123" && drawn("0123456789", 20, 4) == ""
+    assert drawn("\tab", 2, 10) == "  ab" && drawn("0\t9", 0, 3) == "0  "
+    assert drawn("äöü€x", 1, 3) == "öü€"
+    let long = ""
+    for _ in 0..100_000u64 { long.push("x") }
+    assert drawn(long, 0, 200).len() == 200
+    assert drawn(long, 99_000, 200).len() == 0
+}
+
+test "pieces are cut where the colour or the mark changes" {
+    let line = "let ab = 1\n"
+    let spans = [
+        syntax.Span { start: 0, end: 3, tone: .Keyword }, syntax.Span { start: 3, end: 4, tone: .Space },
+        syntax.Span { start: 4, end: 6, tone: .Variable }, syntax.Span { start: 6, end: 9, tone: .Operator },
+        syntax.Span { start: 9, end: 10, tone: .Number },
+    ]
+    let got = pieces(line, spans, [bloodline.core.Range { start: 4, end: 6 }], 0, 100)
+    assert got == [
+        Piece { text: "let ", columns: 4, tok: .Keyword, marked: false, simple: true },
+        Piece { text: "ab", columns: 2, tok: .Plain, marked: true, simple: true },
+        Piece { text: " = ", columns: 3, tok: .Plain, marked: false, simple: true },
+        Piece { text: "1", columns: 1, tok: .Literal, marked: false, simple: true },
+    ]
+    // Indentation has no colour to give to the word after it.
+    let indented = pieces("  let", [syntax.Span { start: 0, end: 2, tone: .Space }, syntax.Span { start: 2, end: 5, tone: .Keyword }], [], 0, 100)
+    assert indented == [Piece { text: "  let", columns: 5, tok: .Keyword, marked: false, simple: true }]
+    let wide = pieces("a 日本", [], [], 0, 100)
+    assert wide.len() == 1 && !wide[0].simple
+}
+
+test "a change of nothing but the line ending can be seen" {
+    let p = painted("a", "one\r\ntwo", "one\ntwo\n")
+    let .Some(first) = p.diff.old_line(1) else { assert false; return }
+    let cr = pieces(line_text(first), p.old[0], p.old_marks[0], 0, 100)
+    assert cr.len() == 2 && cr[0].text == "one" && cr[1].text == "␍" && cr[1].marked
+    let .Some(second) = p.diff.new_line(2) else { assert false; return }
+    let lf = pieces(line_text(second), p.new[1], p.new_marks[1], 0, 100)
+    assert lf.len() == 2 && lf[1].text == "↵" && lf[1].marked
+}

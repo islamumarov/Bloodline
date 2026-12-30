@@ -9,11 +9,19 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             .History => s.rows.scroll_by(dy)
             .Files => s.file_rows.scroll_by(dy)
         }
+        .DiffWheel { dx, dy } => {
+            // A finger never moves exactly straight. Only the larger part counts.
+            if dx.abs() > dy.abs() { s.left += dx / COLUMN; s.hold_left() } else { s.diff_rows.scroll_by(dy) }
+        }
+        .Line { row, right, extend } => select_line(mut s, row, right, extend)
+        .Mode { mode } => switch_mode(mut s, mode)
+        .LoadAnyway => return if s.file is .Some(at) { ask_diff(mut s, at, true) } else { [] }
+        .Copy => { if s.painted is .Some(p) && s.selection is .Some(sel) { s.clip = .Some(copied_text(p.diff, sel)) } }
         .Resized { w, h } => { s.size = ui.Size { w, h }; s.fit() }
         .Row { part, row } => return match part {
             .Sidebar => side_click(mut s, row)
             .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone(), .None) } else { [] }
-            .Files => []
+            .Files => pick_file(mut s, row)
         }
         .Search { text } => search(mut s, text)
         .Drag { part, kind, by } => s.drag(part, kind, by)
@@ -45,8 +53,49 @@ priv fn select(mut s: State, id: str) {
     s.files_ready = false
     s.files_failed = false
     s.file_rows.restart(0)
+    s.file = .None
+    drop_diff(mut s)
     s.failure = .None
     s.fit()
+}
+
+priv fn pick_file(mut s: State, row: u64) -> Vec<Do> {
+    // After a failure, a second click tries again.
+    if row >= s.files.len() || (s.file == .Some(row) && !s.diff_failed) { return [] }
+    s.left = 0.0
+    if s.diff_failed { s.failure = .None; s.fit() }
+    ask_diff(mut s, row, false)
+}
+
+priv fn ask_diff(mut s: State, at: u64, force: bool) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    s.file = .Some(at)
+    drop_diff(mut s)
+    [.Read(.Diff { seq: s.diff_seq, place: place.clone(), change: s.files[at].clone(), force })]
+}
+
+/// Forgets the diff on screen, and any still on its way. The selection stays until it is known
+/// whether the next one has the same lines.
+priv fn drop_diff(mut s: State) {
+    s.diff_seq += 1
+    s.painted = .None
+    s.diff_failed = false
+    s.diff_rows.restart(0)
+}
+
+priv fn select_line(mut s: State, row: u64, right: bool, extend: bool) {
+    let .Some(p) = s.painted else { return }
+    let .Some(to) = p.address(s.mode, row, right) else { s.selection = .None; return }
+    let from = if extend && s.selection is .Some(sel) { sel.from.clone() } else { to.clone() }
+    s.selection = .Some(LineSelection { from, to })
+}
+
+/// Shows the same lines the other way, with the first one on screen still first.
+priv fn switch_mode(mut s: State, mode: DiffMode) {
+    if s.mode == mode { return }
+    s.mode = mode
+    if s.painted is .Some(p) { s.diff_rows.replace(p.rows(mode), p.same_row(s.diff_rows.shown().anchor, mode)) }
+    s.hold_left()
 }
 
 priv fn side_click(mut s: State, row: u64) -> Vec<Do> {
@@ -128,7 +177,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             // Only the window and the numbers live on, so late answers are still recognised.
             let seq = s.seq + 1
             let refs_seq = s.refs_seq + 1
-            s = State { screen: .Main, size: s.size, panes: s.panes, now: s.now, seq, refs_seq, files_seq: s.files_seq + 1, loading: true }
+            s = State { screen: .Main, size: s.size, panes: s.panes, now: s.now, seq, refs_seq, files_seq: s.files_seq + 1, diff_seq: s.diff_seq + 1, mode: s.mode, loading: true }
             s.fit()
             let history = Ask.History { seq, place: place.clone() }
             let refs = Ask.Refs { seq: refs_seq, place: place.clone() }
@@ -169,6 +218,13 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.file_rows.restart(files.len())
             s.files = files
             s.files_ready = true
+            return pick_file(mut s, 0)
+        }
+        .Diff { seq, painted } => {
+            if seq != s.diff_seq { return [] }
+            if s.selection is .Some(sel) && !(holds(painted.diff, sel.from) && holds(painted.diff, sel.to)) { s.selection = .None }
+            s.diff_rows.restart(painted.rows(s.mode))
+            s.painted = .Some(painted)
         }
         .Failed { seq, kind, fault } => {
             // Opening isn't numbered, so its failure always counts.
@@ -177,6 +233,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .History => { if seq != s.seq { return [] }; s.loading = false }
                 .Refs => { if seq != s.refs_seq { return [] } }
                 .Files => { if seq != s.files_seq { return [] }; s.files_ready = true; s.files_failed = true }
+                .Diff => { if seq != s.diff_seq { return [] }; s.diff_failed = true }
             }
             s.failure = .Some(explain(fault))
             s.fit()

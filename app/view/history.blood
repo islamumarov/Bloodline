@@ -19,7 +19,7 @@ pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
     let at = s.rows.shown()
     let l = s.layout()
     // What labels and subject share, but for the graph.
-    let shared = l.files + GAP + l.message - 2.0 * CARD_PAD - 16.0 - AUTHOR - AGE - 3.0 * ROW_GAP
+    let shared = l.files + GAP + l.diff - 2.0 * CARD_PAD - 16.0 - AUTHOR - AGE - 3.0 * ROW_GAP
     v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
         for row in at.first..at.end {
             let .Some(i) = s.commit_at(row) else { continue }

@@ -205,7 +205,7 @@ test "wide panes leave room for the rest in a small window" {
     s.panes = Panes { sidebar: 480.0, history: 0.5, files: 640.0 }
     let _ = update(mut s, .Resized { w: 900.0, h: 600.0 })
     let l = s.layout()
-    assert l.sidebar >= 140.0 && l.files >= 160.0 && l.sidebar + l.files + l.message + 4.0 * GAP == 900.0 && l.message >= 160.0
+    assert l.sidebar >= 140.0 && l.files >= 160.0 && l.sidebar + l.files + l.diff + 4.0 * GAP == 900.0 && l.diff >= 160.0
     // What was chosen comes back with the room for it.
     let _ = update(mut s, .Resized { w: 2400.0, h: 600.0 })
     assert s.layout().sidebar == 480.0 && s.layout().files == 640.0
@@ -250,7 +250,7 @@ test "the wheel scrolls the list under the pointer" {
     let _ = apply(mut s, .Files { seq: 2, files })
     let w = scene(s)
     let l = s.layout()
-    mouse(mut w, mut s, .Wheel { x: l.sidebar + 60.0, y: 700.0, dy: 240.0 })
+    mouse(mut w, mut s, .Wheel { x: l.sidebar + 60.0, y: HEADER_HEIGHT + l.history + GAP + 60.0, dy: 240.0 })
     assert s.file_rows.shown().anchor == 10 && s.rows.shown().anchor == 0
 }
 
@@ -280,6 +280,7 @@ test "draws at 900×600 and 1600×1000" {
         let l = s.layout()
         assert HEADER_HEIGHT + l.history + GAP + l.details + GAP == size.h
         assert s.rows.view == l.history - 2.0 * CARD_PAD && s.side_rows.view == l.body - 2.0 * CARD_PAD
+        assert s.file_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT + GAP + l.message == l.details && s.diff_rows.view + 2.0 * CARD_PAD + TITLE_HEIGHT == l.details
     }
 }
 

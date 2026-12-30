@@ -5,7 +5,7 @@ namespace bloodline
 priv const MAX_MESSAGE: u64 = 20_000
 
 pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.row("title", ui.Box { h: .Fixed { pt: FILES_TITLE }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
+    v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
     let room = s.layout().files - 2.0 * CARD_PAD - 36.0
     let at = s.file_rows.shown()
     v.list("files", ui.Box { h: .Fill }, at) { mut v =>
@@ -13,10 +13,11 @@ pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
             let f = s.files[row]
             let (letter, ink) = mark(f.kind)
             let sign = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(12.0, 0) })
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: if s.file == .Some(row) { k.picked } else { k.row } }) { mut v =>
                 v.text_box("kind", letter, .Fixed { pt: 12.0 }, .Hug, sign)
                 k.name(mut v, "path", file_text(f), room, k.plain)
             }
+            v.on_click(.Row { part: .Files, row })
         }
     }
 }
@@ -30,7 +31,7 @@ priv fn files_title(s: State) -> str {
     if s.files.len() == 1 { "1 file" } else { "${s.files.len()} files" }
 }
 
-priv fn file_text(f: bloodline.core.FileChange) -> str {
+pub fn file_text(f: bloodline.core.FileChange) -> str {
     match f.old_path { .Some(old) => "$old → ${f.path}", .None => f.path.clone() }
 }
 

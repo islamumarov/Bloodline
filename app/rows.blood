@@ -1,16 +1,19 @@
 namespace bloodline
 
 pub const ROW_HEIGHT: f32 = 24.0
+/// The same for a line of a diff.
+pub const LINE_HEIGHT: f32 = 18.0
 
 /// Lengths are whole 1/64 pt, so positions stay exact however long the list gets.
 priv const UNIT: f32 = 64.0
-priv const ROW: i64 = 24 * 64
 /// Rows drawn beyond each edge, so a fast flick never shows a gap.
 priv const SPARE: u64 = 4
 
 /// Which rows of equal height are on screen. Unlike `ui.VList` it has no fixed capacity.
 @derive(Copy)
-pub struct RowList { count: u64 = 0, view: f32 = 0.0, priv offset: i64 = 0 }
+pub struct RowList { count: u64 = 0, view: f32 = 0.0, height: f32 = ROW_HEIGHT, priv offset: i64 = 0 }
+
+priv fn RowList.unit(l: RowList) -> i64 { (l.height * UNIT).to_i64() }
 
 pub fn RowList.scroll_by(mut l: RowList, dy: f32) { l.move_to(l.offset.saturating_add((dy * UNIT).to_i64())) }
 
@@ -27,20 +30,26 @@ pub fn RowList.restart(mut l: RowList, count: u64) {
 
 /// Scrolls no further than it takes to see all of `row`.
 pub fn RowList.reveal(mut l: RowList, row: u64) {
-    let top = row.to_i64() * ROW
-    let bottom = top + ROW - (l.view * UNIT).to_i64()
+    let top = row.to_i64() * l.unit()
+    let bottom = top + l.unit() - (l.view * UNIT).to_i64()
     if l.offset < bottom { l.move_to(bottom) }
     if l.offset > top { l.move_to(top) }
 }
 
+/// Another list of the same height, with `row` where the first row on screen was.
+pub fn RowList.replace(mut l: RowList, count: u64, row: u64) {
+    l.count = count
+    l.move_to(row.to_i64() * l.unit() + l.offset % l.unit())
+}
+
 priv fn RowList.move_to(mut l: RowList, offset: i64) {
-    let end = l.count.to_i64() * ROW - (l.view * UNIT).to_i64()
+    let end = l.count.to_i64() * l.unit() - (l.view * UNIT).to_i64()
     l.offset = std.num.max(std.num.min(offset, end), 0)
 }
 
 pub fn RowList.shown(l: RowList) -> ui.ListAt {
-    let anchor = (l.offset / ROW).to_u64()
-    let last = ((l.offset + (l.view * UNIT).to_i64() + ROW - 1) / ROW).to_u64()
-    let within = (l.offset % ROW).to_f32() / UNIT
+    let anchor = (l.offset / l.unit()).to_u64()
+    let last = ((l.offset + (l.view * UNIT).to_i64() + l.unit() - 1) / l.unit()).to_u64()
+    let within = (l.offset % l.unit()).to_f32() / UNIT
     ui.ListAt { first: anchor.saturating_sub(SPARE), end: std.num.min(last + SPARE, l.count), anchor, top: 0.0 - within, sticky: .None, count: l.count }
 }

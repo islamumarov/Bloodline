@@ -433,3 +433,13 @@ test "without a text body no pick changes anything" {
     assert d.with_hunks([0]) == d.old.bytes && d.with_lines(Picked { removed: [1], added: [1] }) == d.old.bytes
     assert d.unified().len() == 0 && d.split().len() == 0 && d.picked([0]).added.len() == 0
 }
+
+test "each file's lines can be read by number" {
+    let d = between("a\r\nb\n", "a\r\nb\nc")
+    assert d.old_count() == 2 && d.new_count() == 3
+    assert d.old_line(1) is .Some(a) && std.bytes.eq(a, "a\r\n")
+    assert d.new_line(3) is .Some(c) && std.bytes.eq(c, "c")
+    assert d.old_line(0) is .None && d.old_line(3) is .None && d.new_line(4) is .None
+    let empty = between("", "x\n")
+    assert empty.old_count() == 0 && empty.old_line(1) is .None && empty.new_count() == 1
+}
