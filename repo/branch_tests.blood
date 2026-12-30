@@ -163,9 +163,97 @@ test "switching and merging leave an ignored file alone" { provide { std.sys.Hos
         // Git would replace it without a word.
         assert (try Repo.switch_to(t.place(), ref_of(t, "refs/heads/other")?)) is .Err(.Git { output, .. }) && output.contains(".env")
         assert (try Repo.create_branch(t.place(), "third", "other", true)) is .Err(.Git { .. })
-        assert (try Repo.merge(t.place(), "refs/heads/other")) is .Err(.Git { .. })
+        assert (try Repo.merge(t.place(), "refs/heads/other")) is .Err(.Blocked { reason }) && reason.contains(".env")
     }
     assert on_branch(mut t)? == "main" && t.read(".env")? == "mine\n"
+} }
+
+test "merging branches that both have commits never replaces an ignored file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    let _ = t.commit("secret", "theirs\n", "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    let _ = t.commit(".gitignore", "secret\n", "three")?
+    t.write("secret", "mine\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let got = try Repo.merge(t.place(), "refs/heads/other")
+        assert t.read("secret")? == "mine\n"
+        assert got is .Err(.Blocked { reason }) && reason.contains("secret") && reason.contains("merge")
+        assert last_message(mut t)? == "three" && Repo.unfinished(t.place()) is .None
+        // Out of the way, it stops nothing.
+        std.sys.Fs.rename("${t.root}/secret", "${t.base}/secret.mine")?
+        Repo.merge(t.place(), "refs/heads/other")?
+    }
+    assert t.read("secret")? == "theirs\n" && last_message(mut t)? == "Merge branch 'other'"
+} }
+
+/// `main` took `settings` out of Git and goes on using its own copy. `other` still has it, and the last
+/// commit there writes `text` to the file `path`.
+priv fn settings_taken_out(mut t: TestRepo, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = t.commit("settings", "old\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    let _ = t.commit(path, text, "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    let _ = t.git(["rm", "-q", "--cached", "settings"])?
+    let _ = t.commit(".gitignore", "settings\n", "three")?
+    t.write("settings", "mine\n")?
+}
+
+test "merging never replaces a file that was taken out of Git and changed on the other branch" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    settings_taken_out(mut t, "settings", "theirs\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let got = try Repo.merge(t.place(), "refs/heads/other")
+        assert t.read("settings")? == "mine\n"
+        assert got is .Err(.Blocked { reason }) && reason.contains("settings")
+        assert last_message(mut t)? == "three" && Repo.unfinished(t.place()) is .None
+    }
+} }
+
+test "an ignored file that a merge doesn't touch is no reason to refuse it" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    settings_taken_out(mut t, "b", "theirs\n")?
+    provide { Repo.Live("git", t.live_env()) } { Repo.merge(t.place(), "refs/heads/other")? }
+    assert t.read("settings")? == "mine\n" && t.read("b")? == "theirs\n" && last_message(mut t)? == "Merge branch 'other'"
+} }
+
+test "merging into a branch without commits never replaces an ignored file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("secret", "theirs\n", "one")?
+    let _ = t.git(["switch", "-q", "--orphan", "fresh"])?
+    t.write(".git/info/exclude", "secret\n")?
+    t.write("secret", "mine\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let got = try Repo.merge(t.place(), "refs/heads/main")
+        assert t.read("secret")? == "mine\n"
+        assert got is .Err(.Blocked { reason }) && reason.contains("secret")
+        std.sys.Fs.rename("${t.root}/secret", "${t.base}/secret.mine")?
+        Repo.merge(t.place(), "refs/heads/main")?
+    }
+    assert t.read("secret")? == "theirs\n" && last_message(mut t)? == "one"
+} }
+
+test "merging never replaces an ignored file with Git's copy of one that is in conflict" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit(".gitignore", "*~*\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    let _ = t.commit("conf", "theirs\n", "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    std.sys.Fs.make_dir_all("${t.root}/conf")?
+    let _ = t.commit("conf/x", "ours\n", "three")?
+    // Git puts the other branch's file there, because a folder has its name.
+    t.write("conf~other", "mine\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let got = try Repo.merge(t.place(), "refs/heads/other")
+        assert t.read("conf~other")? == "mine\n"
+        assert got is .Err(.Blocked { reason }) && reason.contains("conf~other")
+    }
 } }
 
 test "a new branch starts at any commit" { provide { std.sys.Host } {

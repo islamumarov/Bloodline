@@ -92,8 +92,8 @@ priv fn way_to_join(g: Git, place: Place, branch: str, how: PullHow) -> Way need
     }
 }
 
-/// The files a pull writes that aren't in the last commit. Git replaces a file it ignores without a
-/// word, and such files are often settings with no other copy.
+/// The files a pull or a merge writes that aren't in the last commit. Git replaces a file it ignores
+/// without a word, and such files are often settings with no other copy.
 priv fn arriving(g: Git, place: Place, from: str, way: Way) -> Vec<str> needs { std.sys.Process } fails { Fault } {
     let to = from.clone()
     if way == .Merge {
@@ -101,7 +101,7 @@ priv fn arriving(g: Git, place: Place, from: str, way: Way) -> Vec<str> needs { 
         let made = match try g.run(place.root, ["merge-tree", "--write-tree", "--no-messages", "HEAD", from.clone()]) {
             .Ok(out) => std.sys.decode_utf8_lossy(out)
             .Err(.Git { code: 1, output, .. }) => output
-            // It can't be merged at all. The pull will say why.
+            // It can't be merged at all. Git will say why when it is told to.
             .Err(.Git { .. }) => return []
             .Err(e) => fail e
         }

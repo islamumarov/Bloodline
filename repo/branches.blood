@@ -49,11 +49,21 @@ priv fn is_unmerged(g: Git, place: Place, name: str) -> bool needs { std.sys.Pro
     false
 }
 
-priv fn merge_in(g: Git, place: Place, from: str) needs { std.sys.Process } fails { Fault } {
+priv fn merge_in(g: Git, place: Place, from: str) needs { std.sys.Process, std.sys.Fs } fails { Fault } {
     // Git puts the name in the message as it gets it. The short one can also mean a tag, so Git has
     // to say which name means only this. For a commit it says nothing.
-    let short = std.sys.decode_utf8_lossy(g.run(place.root, ["rev-parse", "--abbrev-ref=strict", from.clone()])?).trim().clone()
-    let _ = g.run(place.root, ["merge", "--no-edit", "--no-overwrite-ignore", if short.is_empty() { from.clone() } else { short }])?
+    let short = one_line(g.run(place.root, ["rev-parse", "--abbrev-ref=strict", from.clone()])?)
+    let name = if short.is_empty() { from.clone() } else { short }
+    // After a conflict a file can get the branch's name added to its own, so this needs the same one.
+    let paths = if read_id(g, place, "HEAD")? is .Some(_) { arriving(g, place, name, .Merge)? } else {
+        // Without a commit here, all of it is new.
+        names_in(g.run(place.root, ["ls-tree", "-r", "--name-only", "-z", name.clone()])?)
+    }
+    if first_in_the_way(g, place, paths)? is .Some(path) {
+        fail .Blocked { reason: "$path is in the way. Git ignores it here, and this merge would replace it. Move it somewhere else, then merge again." }
+    }
+    // The option alone isn't enough: Git only minds it while the branch just moves forward.
+    let _ = g.run(place.root, ["merge", "--no-edit", "--no-overwrite-ignore", name])?
 }
 
 /// `how` is "--continue" or "--abort". Git would open an editor for the message, but none is set.
