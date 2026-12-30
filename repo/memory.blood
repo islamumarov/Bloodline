@@ -97,5 +97,6 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault } { reach(script, "push ${place.root} ${set_upstream ?? "-"} $branch", halt)? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { act(script, "commit ${place.root} $message $amend")? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { script.amend_block.clone() }
+    fn shell_env() -> Vec<str> { [] }
     fn stop() {}
 }

@@ -210,7 +210,7 @@ fn move_hunk(mut s: State, hunk: u64, of: u64) -> Vec<Do> {
 fn edit_file(s: State) -> Vec<Do> {
     let .Some(place) = s.place else { return [] }
     if !can_edit(s) { return [] }
-    if s.work is .Some(w) { [.Read(.Edit { path: "${place.root}/${w.path}" })] } else { [] }
+    if s.work is .Some(w) { [.Read(.Edit { path: "${place.root}/${w.path}", editor: s.kept.settings.editor.clone() })] } else { [] }
 }
 
 pub fn can_edit(s: State) -> bool {

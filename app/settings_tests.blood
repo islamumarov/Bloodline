@@ -1,0 +1,86 @@
+/// What the app remembers from one start to the next.
+namespace bloodline
+
+priv fn in_folder(body: (str) -> bool) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let folder = std.r#test.TempDir.keep(std.r#test.TempDir.new() catch { _ => return false })
+    let good = body(folder)
+    let _ = try std.sys.Fs.remove_tree(folder)
+    good
+}
+
+test "a missing file gives defaults and no warning" { provide { std.sys.Host } {
+    assert in_folder({ folder =>
+        let (s, warning) = load("$folder/none/settings.json")
+        s == Settings {} && warning is .None
+    })
+} }
+
+test "what is saved comes back, and the folder is made" { provide { std.sys.Host } {
+    assert in_folder({ folder =>
+        let s = Settings { recent: ["/a \"b\"", "/ü"], sidebar: 301.5, history: 0.25, files: 400.0, split_diff: true, editor: "code -w", git: "/opt/git", width: 1000.0, height: 700.0 }
+        if (try save("$folder/deep/er/settings.json", s)) is .Err(_) { return false }
+        let (got, warning) = load("$folder/deep/er/settings.json")
+        got == s && warning is .None
+    })
+} }
+
+test "a broken file is kept as settings.json.bad and gives defaults" { provide { std.sys.Host } {
+    assert in_folder({ folder =>
+        let _ = try std.sys.Fs.write("$folder/settings.json", std.bytes.of_str("{ \"recent\": [\"/a\""))
+        let (s, warning) = load("$folder/settings.json")
+        let kept = std.sys.decode_utf8_lossy(std.sys.Fs.read("$folder/settings.json.bad") ?? [])
+        s == Settings {} && warning is .Some(w) && w.contains("settings.json.bad") && kept.contains("/a") && !(std.sys.Fs.exists("$folder/settings.json") ?? true)
+    })
+} }
+
+test "unknown fields are ignored" { provide { std.sys.Host } {
+    assert in_folder({ folder =>
+        let _ = try std.sys.Fs.write("$folder/settings.json", std.bytes.of_str("{ \"version\": 7, \"later\": { \"a\": [1] }, \"editor\": \"vi\" }"))
+        let (s, warning) = load("$folder/settings.json")
+        // What isn't there keeps its default.
+        s.editor == "vi" && s.git == "git" && s.sidebar == 220.0 && warning is .None
+    })
+} }
+
+test "sizes nobody could work with are put right" { provide { std.sys.Host } {
+    assert in_folder({ folder =>
+        let _ = try std.sys.Fs.write("$folder/settings.json", std.bytes.of_str("{ \"sidebar\": -5, \"history\": 7, \"files\": 1e9, \"width\": 0, \"height\": 1e9, \"git\": \"./git\" }"))
+        let (s, _) = load("$folder/settings.json")
+        // A relative path would start a program from whatever repository is open.
+        s.sidebar == 140.0 && s.history == 0.85 && s.files == 640.0 && s.width == LEAST_WINDOW.w && s.height < 10_000.0 && s.git == "git"
+    })
+} }
+
+test "recent keeps 12, newest first, no repeats" {
+    let s = Settings {}
+    for i in 0..15 { s.remember("/r$i") }
+    assert s.recent.len() == 12 && s.recent[0] == "/r14" && s.recent[11] == "/r3"
+    s.remember("/r5")
+    assert s.recent.len() == 12 && s.recent[0] == "/r5" && s.recent[1] == "/r14" && s.recent[11] == "/r3"
+}
+
+test "settings are saved a second after the last change, and only then" {
+    let s = filled()
+    let first = note_settings(mut s)
+    assert first is .Some(_) && note_settings(mut s) is .None
+    s.panes.sidebar = 300.0
+    let second = note_settings(mut s) ?? 0
+    assert second > 0 && update(mut s, .Save { seq: first ?? 0 }).len() == 0
+    let work = update(mut s, .Save { seq: second })
+    assert work.len() == 1 && work[0] is .SaveSettings { settings } && settings.sidebar == 300.0 && settings.recent.len() == 1 && settings.recent[0] == "/r"
+    // Back and forth within the second leaves nothing to save.
+    s.panes.sidebar = 310.0
+    let _ = note_settings(mut s)
+    s.panes.sidebar = 300.0
+    let last = note_settings(mut s) ?? 0
+    assert update(mut s, .Save { seq: last }).len() == 0
+}
+
+test "sizes, diff mode and window are what was used last" {
+    let s = State.with(Settings { sidebar: 200.0, history: 0.4, files: 300.0, split_diff: true, width: 1000.0, height: 800.0, editor: "vi" })
+    assert s.panes.sidebar == 200.0 && s.diff.mode == .Split && s.to_save() == Settings { sidebar: 200.0, history: 0.4, files: 300.0, split_diff: true, width: 1000.0, height: 800.0, editor: "vi" }
+    let _ = update(mut s, .Resized { w: 1100.0, h: 900.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let got = s.to_save()
+    assert got.width == 1100.0 && got.height == 900.0 && got.split_diff && got.sidebar == 200.0 && got.editor == "vi" && got.recent[0] == "/r"
+}

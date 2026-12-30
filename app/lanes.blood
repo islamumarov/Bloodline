@@ -19,7 +19,11 @@ pub enum Ask {
     Watch { seq: u64, place: bloodline.repo.Place }
     Change { seq: u64, place: bloodline.repo.Place, change: Change }
     /// Opens a file in the user's editor.
-    Edit { path: str }
+    Edit { path: str, editor: str = "" }
+    /// Which of these folders aren't there?
+    CheckRecent { paths: Vec<str> }
+    SaveSettings { settings: Settings }
+    PickFolder
     /// Gets what is new in `remote`. For a pull, `into` is the branch that waits for it.
     Fetch { seq: u64, place: bloodline.repo.Place, remote: Option<str>, into: Option<str> }
     /// Sends `branch`. With a `remote` it follows that one from then on.
@@ -56,7 +60,7 @@ fn Change.moves(c: Change) -> bool {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell, Edit, Network }
+pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell, Edit, Network, Recent, Save, Pick }
 
 pub enum Answer {
     Opened { place: bloodline.repo.Place }
@@ -75,6 +79,10 @@ pub enum Answer {
     Changed { seq: u64, refs: bool = false }
     /// The fetch or push with this number is done.
     Synced { seq: u64 }
+    /// The folders of a `CheckRecent` that aren't there.
+    Missing { paths: Vec<str> }
+    /// What the user chose in the folder dialog, if anything.
+    Picked { path: Option<str> }
     /// `seq` is 0 for work that isn't numbered.
     Failed { seq: u64, kind: Kind, fault: bloodline.repo.Fault }
 }
@@ -91,6 +99,9 @@ pub fn Ask.kind(a: Ask) -> Kind {
         .Watch { .. } => .Watch
         .Change { .. } => .Change
         .Edit { .. } => .Edit
+        .CheckRecent { .. } => .Recent
+        .SaveSettings { .. } => .Save
+        .PickFolder => .Pick
         .Fetch { .. } | .Push { .. } | .Stop => .Network
     }
 }
@@ -192,25 +203,41 @@ pub fn network_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, 
     }
 }
 
+/// Asks for folders until `asks` is closed. The dialog can stay open for as long as the user likes,
+/// so nothing else waits here. `pick` is `pick_folder`, or something for a test.
+pub fn pick_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, pick: () -> Result<Option<str>, bloodline.repo.Fault>) needs { Pipe } {
+    loop {
+        let _ = asks.recv() catch { _ => break }
+        match pick() {
+            .Ok(path) => post(out, wake, .Picked { path })
+            .Err(fault) => post(out, wake, .Failed { seq: 0, kind: .Pick, fault })
+        }
+    }
+}
+
 /// How soon Cancel counts while the shell is still starting.
 priv const ENV_POLL_NS: u64 = 50_000_000
 
 /// Does the short reads until `asks` is closed. The status, files and diffs stop early, without an
 /// answer, once `wanted` holds another number: somebody clicked on, and the next one shouldn't have
-/// to wait.
-pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe, std.sys.Process } {
+/// to wait. `settings` is the path of the settings file.
+pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted, settings: str = "") needs { bloodline.repo.Repo, Pipe, std.sys.Process, std.sys.Fs } {
     let waiting: Vec<Ask> = []
     loop {
         if waiting.len() == 0 { waiting.push(asks.recv() catch { _ => break }) }
         while asks.try_recv() is .Ok(more) { waiting.push(move more) }
         let next = waiting.remove(0) catch { _ => break }
         // Clicking through commits asks for files faster than Git reads them. Only the last counts.
-        if !waiting.any({ later => later.replaces(next) }) { answer(next, out, wake, wanted) }
+        if !waiting.any({ later => later.replaces(next) }) { answer(next, out, wake, wanted, settings) }
     }
 }
 
 /// Whether nobody needs `other` once this is asked for.
-priv fn Ask.replaces(a: Ask, other: Ask) -> bool { a.kind() == other.kind() && a.kind() != .Edit && a.win() == other.win() }
+priv fn Ask.replaces(a: Ask, other: Ask) -> bool {
+    // The window can have got another number since its diff was asked for.
+    if a is .Forget { seq, .. } && other is .Diff { seq: theirs, .. } | .WorkDiff { seq: theirs, .. } && theirs == seq { return true }
+    a.kind() == other.kind() && a.kind() != .Edit && a.win() == other.win()
+}
 
 /// The window it is for.
 priv fn Ask.win(a: Ask) -> Win { match a { .Diff { win, .. } | .WorkDiff { win, .. } | .Forget { win, .. } => win, _ => .Main } }
@@ -225,7 +252,7 @@ priv fn answer_diff(seq: u64, win: Win, out: std.sync.Channel<Answer>, wake: i32
     if win != .Main { wanted.end(seq) }
 }
 
-priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe, std.sys.Process } {
+priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted, settings: str) needs { bloodline.repo.Repo, Pipe, std.sys.Process, std.sys.Fs } {
     match ask {
         .Open { path } => match try bloodline.repo.Repo.open(path) {
             .Ok(place) => post(out, wake, .Opened { place })
@@ -251,9 +278,15 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
                 .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Status, fault }) }
             }
         }
-        .Edit { path } => if (try open_in_editor("", path)) is .Err(fault) { post(out, wake, .Failed { seq: 0, kind: .Edit, fault: move fault }) }
+        .Edit { path, editor } => if (try open_in_editor(editor, path, bloodline.repo.Repo.shell_env())) is .Err(fault) { post(out, wake, .Failed { seq: 0, kind: .Edit, fault: move fault }) }
+        .CheckRecent { paths } => {
+            let missing: Vec<str> = []
+            for p in paths { if !(std.sys.Fs.exists(p) catch { _ => false }) { missing.push(p.clone()) } }
+            post(out, wake, .Missing { paths: missing })
+        }
+        .SaveSettings { settings: s } => if (try save(settings, s)) is .Err(e) { post(out, wake, .Failed { seq: 0, kind: .Save, fault: .Io { message: "Couldn't save the settings: $e" } }) }
         // Other lanes' work.
-        .History { .. } | .Watch { .. } | .Change { .. } | .Fetch { .. } | .Push { .. } | .Stop => {}
+        .History { .. } | .Watch { .. } | .Change { .. } | .Fetch { .. } | .Push { .. } | .Stop | .PickFolder => {}
         // It has replaced what was waiting, and that is all.
         .Forget { .. } => {}
     }
@@ -314,6 +347,7 @@ pub struct Queues {
     watches: std.sync.Channel<Ask>
     changes: std.sync.Channel<Ask>
     network: std.sync.Channel<Ask>
+    picks: std.sync.Channel<Ask>
     /// The number of the fetch or push that may run now, or 0 for none.
     online: std.sync.Atomic<u64>
     /// No change is started any more.
@@ -326,7 +360,7 @@ pub struct Queues {
 }
 
 pub fn Queues.new() -> Queues {
-    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), windows: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), network: std.sync.Channel.unbounded<Ask>(), online: std.sync.Atomic.new<u64>(0), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
+    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), windows: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), changes: std.sync.Channel.unbounded<Ask>(), network: std.sync.Channel.unbounded<Ask>(), picks: std.sync.Channel.unbounded<Ask>(), online: std.sync.Atomic.new<u64>(0), quitting: std.sync.Atomic.new(false), env_ready: std.sync.WaitFlag.new(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
 }
 
 /// Lets each lane end once its queue is empty.
@@ -348,10 +382,11 @@ pub fn Queues.close(q: Queues) {
     q.quitting.store(true, .Release)
     q.changes.close()
     q.network.close()
+    q.picks.close()
 }
 
 pub fn Queues.release(move q: Queues) {
-    let Queues { reads, files, windows, histories, statuses, watches, changes, network, env_ready, .. } = move q
+    let Queues { reads, files, windows, histories, statuses, watches, changes, network, picks, env_ready, .. } = move q
     std.sync.Channel.release(move reads)
     std.sync.Channel.release(move files)
     std.sync.Channel.release(move windows)
@@ -360,6 +395,7 @@ pub fn Queues.release(move q: Queues) {
     std.sync.Channel.release(move watches)
     std.sync.Channel.release(move changes)
     std.sync.Channel.release(move network)
+    std.sync.Channel.release(move picks)
     std.sync.WaitFlag.close(move env_ready)
 }
 
@@ -371,7 +407,7 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
             // Counting how far branches are ahead can take seconds. Nothing else waits for that.
             .Read(ask) => {
                 q.wanted.note(ask)
-                let _ = if ask.win() != .Main { q.windows.send(move ask) } else { match ask.kind() { .Files | .Diff | .Edit => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) } }
+                let _ = if ask.win() != .Main { q.windows.send(move ask) } else { match ask.kind() { .Files | .Diff | .Edit | .Recent => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) } }
             }
             .Write(ask) => { let _ = q.changes.send(move ask) }
             .Net(ask) => {
@@ -385,6 +421,8 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
                 if ask is .History { seq, .. } { q.latest.store(seq, .Release) }
                 let _ = q.histories.send(move ask)
             }
+            .PickFolder => { let _ = q.picks.send(.PickFolder) }
+            .SaveSettings { settings } => { let _ = q.reads.send(.SaveSettings { settings }) }
             .Quit => quit = true
         }
     }

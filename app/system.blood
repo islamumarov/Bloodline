@@ -2,17 +2,54 @@
 namespace bloodline
 
 /// Opens a file. `editor` is a command as in Git's `core.editor`, which may have arguments. Without
-/// one, it is the program macOS uses for text.
-pub fn open_in_editor(editor: str, path: str) needs { std.sys.Process } fails { bloodline.repo.Fault } {
+/// one, it is the program macOS uses for text. `env` is the environment for it, unless that is empty.
+pub fn open_in_editor(editor: str, path: str, env: [str] = []) needs { std.sys.Process } fails { bloodline.repo.Fault } {
     let own = !editor.trim().is_empty()
     let cmd = std.sys.command(if own { "/bin/sh" } else { "/usr/bin/open" })
     // Nobody waits for an editor to be closed. But if it ends at once, how it ended counts.
     let start = "$editor \"$$@\" </dev/null >/dev/null 2>&1 & sleep 0.3; kill -0 $$! 2>/dev/null || wait $$!"
     let args: Vec<str> = if own { ["-c", start, "sh", path.clone()] } else { ["-t", path.clone()] }
     for a in args { std.sys.arg(mut cmd, a) }
+    if env.len > 0 { cmd.env = .Some(env.to_vec()) }
     let out = std.sys.Process.run_status(cmd) catch { e => fail .Io { message: "Couldn't open $path: $e" } }
     if !(out.status is .Code { code: 0 }) {
         let words = if out.stderr.trim().is_empty() { "The command `$editor` didn't work." } else { out.stderr.trim().clone() }
         fail .Io { message: "Couldn't open $path. $words" }
     }
+}
+
+/// Asks for a folder with macOS's own dialog. None if the user cancels, or `stopped` says to give up.
+pub fn pick_folder(stopped: () -> bool) -> Option<str> needs { std.sys.Process } fails { bloodline.repo.Fault } {
+    pick_with("/usr/bin/osascript", ["-e", "activate", "-e", "POSIX path of (choose folder with prompt \"Open a repository\")"], stopped)?
+}
+
+priv fn pick_with(program: str, args: [str], stopped: () -> bool) -> Option<str> needs { std.sys.Process } fails { bloodline.repo.Fault } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail .Io { message: "Couldn't ask for a folder: $e" } }
+    loop {
+        if stopped() { std.sys.IoChild.abort(move child); return .None }
+        if (std.sys.IoChild.wait_within(mut child, PICK_POLL_NS) ?? .None) is .Some(_) { break }
+    }
+    let out = std.sys.IoChild.close(move child) catch { e => fail .Io { message: "Couldn't ask for a folder: $e" } }
+    if out.status is .Code { code: 0 } {
+        // Only the last line break isn't part of the name.
+        let path = if out.stdout.ends_with("\n") { out.stdout[0..out.stdout.len() - 1].clone() } else { out.stdout.clone() }
+        return if path.is_empty() { .None } else { .Some(path) }
+    }
+    if out.stderr.contains("-128") { return .None }
+    fail .Io { message: "Couldn't ask for a folder. ${out.stderr.trim()}" }
+}
+
+/// How soon the dialog goes when the app quits.
+priv const PICK_POLL_NS: u64 = 100_000_000
+
+/// Whether the user asked macOS for less motion.
+pub fn reduced_motion() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    for a in ["read", "com.apple.universalaccess", "reduceMotion"] { std.sys.arg(mut cmd, a) }
+    // It fails when the setting was never touched.
+    let out = std.sys.run_bytes(cmd, 1000) catch { _ => return false }
+    out.status is .Code { code: 0 } && std.sys.decode_utf8_lossy(out.stdout).trim() == "1"
 }

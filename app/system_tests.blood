@@ -18,3 +18,21 @@ test "an editor that doesn't work is a failure, one that stays open isn't waited
     open_in_editor("/bin/sh -c 'sleep 5'", "/tmp/a")?
     assert std.sys.Clock.now() - before < 3_000_000_000
 } }
+
+test "an editor gets the environment it is given" { provide { std.sys.Host } {
+    let (_, seed) = std.sys.Fs.temp_seed("bloodline")
+    let path = "/tmp/bloodline-env-$seed"
+    open_in_editor("sh -c 'echo $$ONLY > \"$$0\"'", path, ["PATH=/usr/bin:/bin", "ONLY=here"])?
+    defer { let _ = try std.sys.Fs.remove(path) }
+    assert std.sys.decode_utf8_lossy(std.sys.Fs.read(path)?).trim() == "here"
+} }
+
+test "a folder is picked, or none, and the dialog ends with the app" { provide { std.sys.Host } {
+    assert pick_with("/bin/echo", ["/a b/"], { => false })? == .Some("/a b/")
+    // What macOS says after Cancel.
+    assert pick_with("/bin/sh", ["-c", "echo 'execution error: User canceled. (-128)' >&2; exit 1"], { => false })? is .None
+    assert (try pick_with("/bin/sh", ["-c", "echo broken >&2; exit 1"], { => false })) is .Err(.Io { message }) && message.contains("broken")
+    let before = std.sys.Clock.now()
+    assert pick_with("/bin/sleep", ["5"], { => true })? is .None
+    assert std.sys.Clock.now() - before < 2_000_000_000
+} }

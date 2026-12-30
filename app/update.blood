@@ -39,7 +39,13 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             if !(s.confirm is .Some(c) && at < c.more.len()) { return [] }
             if std.mem.replace(mut s.confirm, .None) is .Some(c) { return answer_question(mut s, c.branch, c.more[at].then.clone()) }
         }
-        .Cancel => { s.confirm = .None; s.form = .None }
+        .Cancel => { if s.confirm is .Some(_) { s.confirm = .None } else if s.form is .Some(_) { s.form = .None } else { s.sheet = .None } }
+        .Home => return go_home(mut s)
+        .OpenPath { path } => return if why_not_open(s).is_empty() && !s.kept.missing.contains(path) { open_path(mut s, path) } else { [] }
+        .DropRecent { path } => s.kept.settings.forget(path)
+        .SheetText { field, text } => fill_in(mut s, field, text)
+        .SheetSend => send_sheet(mut s)
+        .Save { seq } => return if seq == s.kept.save_seq { save_now(mut s) } else { [] }
         .CopyNotice => { if s.failure is .Some(n) { s.clip = .Some(n.text().trim_end().clone()) } }
         .CloseNotice => { s.failure = .None; s.failed = .None; s.fit() }
         .Resized { w, h, focused } => {
@@ -60,10 +66,50 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
     []
 }
 
+/// Asks for the repository that holds a folder. One that is open already is only shown.
+fn open_path(mut s: State, path: str, quiet: bool = false) -> Vec<Do> {
+    if s.place is .Some(p) && p.root == path { s.screen = .Main; return [] }
+    s.opening = .Some(Opening { path: path.clone(), quiet })
+    [.Read(.Open { path: path.clone() })]
+}
+
+/// Why no other repository can be opened, or nothing.
+fn why_not_open(s: State) -> str { if s.is_pushing() { PUSHING.clone() } else { "" } }
+
+priv fn go_home(mut s: State) -> Vec<Do> {
+    if s.screen == .Main { s.screen = .Start; return check_recent(s) }
+    if s.place is .Some(_) { s.screen = .Main }
+    []
+}
+
+/// Folders can be gone, or on a disk that isn't there.
+fn check_recent(s: State) -> Vec<Do> {
+    if s.kept.settings.recent.len() == 0 { [] } else { [.Read(.CheckRecent { paths: s.kept.settings.recent.clone() })] }
+}
+
+priv fn fill_in(mut s: State, field: SheetField, text: str) {
+    if s.sheet is .Some(.Settings { editor, git, .. }) {
+        s.sheet = .Some(if field == .Editor { .Settings { editor: text.clone(), git: git.clone(), reason: "" } } else { .Settings { editor: editor.clone(), git: text.clone(), reason: "" } })
+    }
+}
+
+priv fn send_sheet(mut s: State) {
+    if s.sheet is .Some(.Settings { editor, git, .. }) {
+        let program = if git.trim().is_empty() { "git" } else { git.trim().clone() }
+        if !is_usable_git(program) {
+            s.sheet = .Some(.Settings { editor: editor.clone(), git: git.clone(), reason: "Give the whole path to Git, starting with /, or only its name." })
+            return
+        }
+        s.kept.settings.editor = editor.trim().clone()
+        s.kept.settings.git = program
+    }
+    s.sheet = .None
+}
+
 /// The user was somewhere else, and something may have been missed. What is being read right now is
 /// new enough.
 fn come_back(mut s: State) -> Vec<Do> {
-    let work: Vec<Do> = []
+    let work: Vec<Do> = if s.screen == .Start { check_recent(s) } else { [] }
     if !s.status_run.busy { work.append_move(ask_status(mut s)) }
     if !s.refs_run.busy { work.append_move(ask_refs(mut s)) }
     work
@@ -73,9 +119,10 @@ fn come_back(mut s: State) -> Vec<Do> {
 /// is told that it is gone. Other windows go on.
 priv fn is_allowed(s: State, m: Msg) -> bool {
     if m is .InWindow { .. } || m is .CloseDiff { .. } { return true }
-    if m is .Resized { .. } || m is .Quit || m is .Wake || m is .Typed { t: .Focus { .. } } { return true }
+    if m is .Resized { .. } || m is .Quit || m is .Save { .. } || m is .Wake || m is .Typed { t: .Focus { .. } } { return true }
     if s.confirm is .Some(_) { return m is .Confirm || m is .Choose { .. } || m is .Cancel }
     if s.form is .Some(_) { return m is .FormText { .. } || m is .FormTick || m is .FormSend || m is .Cancel }
+    if s.sheet is .Some(_) { return m is .SheetText { .. } || m is .SheetSend || m is .Cancel }
     s.menu is .None || m is .Run { .. } || m is .CloseMenu
 }
 
@@ -249,10 +296,15 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         .Opened { place } => {
             // The shell can fail before the repository is open. That is still worth knowing.
             let words: Option<Notice> = if s.failed == .Some(.Shell) { s.failure.clone() } else { .None }
+            let end = let_go(s)
+            let pushing = s.is_pushing()
             start_over(mut s, .Main)
+            if pushing { maybe_arrived(mut s) }
             if words is .Some(_) { s.failure = words; s.failed = .Some(.Shell); s.fit() }
             s.loading = true
             s.refs_run.busy = true
+            s.kept.settings.remember(place.root)
+            if s.kept.drafts.remove(place.root) is .Some(text) { s.message.set(text) }
             let work: Vec<Do> = [
                 .History(.History { seq: s.seq, place: place.clone() })
                 .Read(.Refs { seq: s.refs_seq, place: place.clone() })
@@ -260,6 +312,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .Watch(.Watch { seq: s.watch_seq, place: place.clone() })
             ]
             s.place = .Some(place)
+            work.append_move(end)
             return work
         }
         .History { seq, part } => {
@@ -295,6 +348,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         }
         // A filter such as Git LFS may only be found now, and without it Git fails or calls files changed.
         .ShellReady => {
+            // Only now it may be clear which Git to use.
+            if s.failed == .Some(.Open) && s.opening is .Some(o) { return open_path(mut s, o.path.clone(), o.quiet) }
             let work = ask_status(mut s)
             if s.failed == .Some(.Refs) { work.append_move(ask_refs(mut s)) }
             if s.failed == .Some(.History) { work.append_move(ask_history(mut s)) }
@@ -328,6 +383,11 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             }
             work.append_move(status_done(mut s))
             return work
+        }
+        .Missing { paths } => s.kept.missing = paths
+        .Picked { path } => {
+            s.kept.picking = false
+            if path is .Some(p) { return open_path(mut s, p) }
         }
         .Synced { seq } => {
             let .Some(n) = take_net(mut s, seq) else { return [] }
@@ -383,7 +443,10 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             let work: Vec<Do> = []
             // Opening isn't numbered, so its failure always counts.
             match kind {
-                .Open => {}
+                // Git only says that there is no repository, and nobody claimed there was.
+                .Open => if s.opening is .Some(o) && o.quiet && fault is .Git { .. } { return check_recent(s) }
+                .Pick => s.kept.picking = false
+                .Save | .Recent => {}
                 .History => { if seq != s.seq { return [] }; s.loading = false; s.fresh = .None }
                 .Refs => { if seq != s.refs_seq { return [] }; work = refs_done(mut s) }
                 .Files => { if seq != s.files_seq { return [] }; s.files_ready = true; s.files_failed = true }
@@ -392,7 +455,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .Watch => {
                     if seq != s.watch_seq { return [] }
                     // The folder is gone, and everything on screen with it.
-                    if fault is .Io { .. } { start_over(mut s, .Start) } else { work = ask_status(mut s) }
+                    if fault is .Io { .. } { work = let_go(s); start_over(mut s, .Start); work.append_move(check_recent(s)) } else { work = ask_status(mut s) }
                 }
                 // Always shown, because the user asked for it. Some of it may have been done.
                 // Changes that wait already may work, but that doesn't make up for this one.
@@ -426,9 +489,20 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
     []
 }
 
+/// Ends what still runs for the repository: a fetch or push, and the diffs for windows.
+priv fn let_go(s: State) -> Vec<Do> {
+    let work: Vec<Do> = []
+    if s.net is .Some(_) { work.push(.Net(.Stop)) }
+    for w in s.windows { if w.pane.seq > 0 { work.push(.Read(.Forget { seq: w.pane.seq, win: .Diff { id: w.id } })) } }
+    work
+}
+
 /// Forgets the repository. Only the window and the numbers live on, so late answers are recognised.
 priv fn start_over(mut s: State, screen: Screen) {
+    let kept = std.mem.replace(mut s.kept, Kept {})
+    if s.place is .Some(p) && s.amend is .None && !s.message.is_blank() { kept.drafts.insert(p.root.clone(), s.message.text.clone()) }
     s = State {
+        kept: move kept, sheet: std.mem.replace(mut s.sheet, .None)
         screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, diff: DiffPane { mode: s.diff.mode }
         seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq, window_seq: s.window_seq, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1, change_seq: s.change_seq, net_seq: s.net_seq
     }

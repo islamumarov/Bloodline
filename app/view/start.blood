@@ -1,0 +1,75 @@
+/// The screen without a repository, and the settings dialog.
+namespace bloodline
+
+priv const START_WIDTH: f32 = 560.0
+priv const RECENT_ROW: f32 = 46.0
+
+pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
+    let big = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD) })
+    let back = s.place is .Some(_)
+    // Back to the repository that is still open.
+    if back { v.key(.Escape, ui.Mods {}, .Home) }
+    v.row("start", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { top: 40.0, bottom: 24.0, left: GAP, right: GAP } }) { mut v =>
+        v.col("middle", ui.Box { w: .Fixed { pt: START_WIDTH }, h: .Fill, gap: 16.0 }) { mut v =>
+            v.text("title", "Open a repository", big)
+            v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                k.button(mut v, "open", "Open…", .Main, why_not(s, .OpenRepo).is_empty(), .Run { act: .OpenRepo })
+                k.button(mut v, "settings", "Settings", .Plain, true, .Run { act: .Settings })
+                if back { k.button(mut v, "back", "Back", .Plain, true, .Home) }
+                k.one_line(mut v, "why", why_not_open(s), .Fill, k.quiet)
+            }
+            if s.kept.settings.recent.len() == 0 { return }
+            v.text("recent", "RECENT", k.title)
+            v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+                for i in 0..s.kept.settings.recent.len() { recent_row(s, k, mut v, i, s.kept.settings.recent[i]) }
+            }
+        }
+    }
+}
+
+priv fn recent_row(s: State, k: Look, mut v: ui.View<Msg>, i: u64, path: str) {
+    let gone = s.kept.missing.contains(path)
+    let faint = v.style(ui.Style { color: .Some(k.theme.subtle), font: ui.Font.sized(13.0, 0) })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: RECENT_ROW }, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 }, style: if gone { k.line } else { k.row } }) { mut v =>
+        v.col("words", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+            k.one_line(mut v, "name", last_part(path), .Fill, if gone { faint } else { k.plain })
+            k.name(mut v, "path", if gone { "This folder isn't there any more: $path" } else { path.clone() }, START_WIDTH - 60.0, k.quiet)
+        }
+        v.row("remove", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: k.push }) { mut v => v.system_symbol("symbol", "xmark", 14.0, 10.0, 0u8, .Color { color: k.theme.muted }) }
+        v.on_click(.DropRecent { path: path.clone() })
+        v.describe_click_label("Remove ${visible(path)} from the list")
+    }
+    if !gone { v.on_click(.OpenPath { path: path.clone() }) }
+}
+
+/// Where the first field of the settings is, for giving it the keyboard.
+pub fn sheet_field() -> ui.Id { ui.key("layers").child("sheet").child("center").child("middle").child("panel").child("editor") }
+
+pub fn draw_sheet(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(sheet) = s.sheet else { return }
+    let title = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let wrong = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(12.0, 0) })
+    ui.kit.dialog(mut v, "sheet", true, "", .Dark, .Cancel) { mut v =>
+        match sheet {
+            .Settings { editor, git, reason } => {
+                v.key(.Enter, ui.Mods {}, .SheetSend)
+                v.text_box("title", "Settings", .Fill, .Hug, title)
+                v.text_box("editor-about", "Editor: a command, such as code or subl -w. Without one, files open in the Mac's own text editor.", .Fill, .Hug, k.quiet)
+                sheet_text(k, mut v, "editor", "Editor command", editor, .Editor)
+                v.text_box("git-about", "Git: a name, or a whole path. A new one is used from the next start.", .Fill, .Hug, k.quiet)
+                sheet_text(k, mut v, "git", "git", git, .Git)
+                if !reason.is_empty() { v.text_box("reason", reason, .Fill, .Hug, wrong) }
+                v.row("buttons", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                    k.button(mut v, "cancel", "Cancel", .Plain, true, .Cancel)
+                    k.button(mut v, "send", "Save", .Main, true, .SheetSend)
+                }
+            }
+            .Shortcuts => {}
+        }
+    }
+}
+
+priv fn sheet_text(k: Look, mut v: ui.View<Msg>, key: str, label: str, text: str, field: SheetField) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 7.0, focus_for: v.scope_id().child(key), bg: .Some(k.theme.bg), color: .Some(if text.is_empty() { k.theme.subtle } else { k.theme.text }), border_w: 1.0, border: .Some(k.theme.subtle), font: ui.Font.sized(13.0, 0) })
+    v.field(key, label, text, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style }, { move text => Msg.SheetText { field, text } })
+}

@@ -238,14 +238,15 @@ test "folder gone returns to Screen.Start with one message, and doesn't retry" {
     let _ = touch(mut s, true, true)
     let (status_seq, refs_seq, watch_seq) = (s.status_seq, s.refs_seq, s.watch_seq)
     let gone = apply(mut s, .Failed { seq: watch_seq, kind: .Watch, fault: .Io { message: "/r isn't there any more" } })
-    assert gone.len() == 0 && s.screen == .Start && s.place is .None && complaint(s) == "/r isn't there any more"
+    // The list of repositories comes on screen, so it is looked at. Nothing else is asked.
+    assert gone.len() == 1 && gone[0] is .Read(.CheckRecent { .. }) && s.screen == .Start && s.place is .None && complaint(s) == "/r isn't there any more"
     assert s.commits.len() == 0 && s.size.w == 1000.0
     // What was still running fails as well. Nobody needs to hear that.
     let _ = apply(mut s, .Failed { seq: status_seq, kind: .Status, fault: .Io { message: "status" } })
     let _ = apply(mut s, .Failed { seq: refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
     assert complaint(s) == "/r isn't there any more"
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0, focused: false })
-    assert update(mut s, .Resized { w: 1000.0, h: 800.0, focused: true }).len() == 0
+    assert update(mut s, .Resized { w: 1000.0, h: 800.0, focused: true }).all({ d => d is .Read(.CheckRecent { .. }) })
 }
 
 test "a folder that can't be watched stays open, and its status is read once" {

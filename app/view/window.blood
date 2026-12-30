@@ -7,11 +7,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
             draw_header(s, k, mut v)
             draw_notice(s, k, mut v)
-            draw_banner(s, k, mut v)
-            if s.screen == .Main { draw_body(s, k, mut v) }
+            if s.screen == .Main { draw_banner(s, k, mut v) }
+            if s.screen == .Main { draw_body(s, k, mut v) } else { draw_start(s, k, mut v) }
         }
         draw_menu(s, k, mut v)
         draw_form(s, k, mut v)
+        draw_sheet(s, k, mut v)
         draw_confirm(s, k, mut v)
     }
 }
@@ -21,7 +22,14 @@ priv const HEADER: [Act; 5] = [.Fetch, .Pull, .Push, .NewBranch, .StashSave]
 priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
     let branch = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
     v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
-        v.text("name", match s.place { .Some(p) => visible(last_part(p.root)), .None => "Bloodline" }, k.strong)
+        if s.screen == .Main && s.place is .Some(p) {
+            v.row("home", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: k.push }) { mut v =>
+                v.text("name", visible(last_part(p.root)), k.strong)
+                v.system_symbol("more", "chevron.down", 12.0, 9.0, 0u8, .Color { color: k.theme.muted })
+            }
+            v.on_click(.Home)
+            v.describe_click_label("Open another repository")
+        } else { v.text("name", "Bloodline", k.strong) }
         if s.screen == .Main {
             k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch)
             if current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {

@@ -212,3 +212,27 @@ test "read answers like run" { provide { std.sys.Host } {
     let got = try real(t).read(t.root, ["rev-parse", "nothing"])
     assert got is .Err(.Git { output, code: 128, .. }) && output.contains("ambiguous argument")
 } }
+
+test "opening a folder that doesn't exist names it" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    assert (try open_place(real(t), "${t.base}/none")) is .Err(.Io { message }) && message.contains("${t.base}/none")
+    t.write("file", "x")?
+    assert (try open_place(real(t), "${t.root}/file")) is .Err(.Io { message: words }) && words.contains("${t.root}/file")
+} }
+
+test "git older than 2.40, or missing, says so with the path tried" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let old = "${t.base}/old-git"
+    std.sys.Fs.write(old, std.bytes.of_str("#!/bin/sh\necho 'git version 2.39.5 (Apple Git-154)'\n"))?
+    let _ = t.run("chmod", ["+x", old.clone()])?
+    assert (try open_place(Git { program: old.clone(), env: t.live_env() }, t.root)) is .Err(.Io { message }) && message.contains(old) && message.contains("2.39.5") && message.contains("2.40")
+    let none = "${t.base}/no-git"
+    assert (try open_place(Git { program: none.clone(), env: t.live_env() }, t.root)) is .Err(.Io { message: words }) && words.contains(none)
+} }
+
+test "versions are compared by number" {
+    assert is_recent("git version 2.40.0") && is_recent("git version 2.55.1.windows.2") && is_recent("git version 3.0") && is_recent("git version 2.100.0\n")
+    assert !is_recent("git version 2.39.9") && !is_recent("git version 1.99.0") && !is_recent("hello") && !is_recent("")
+}

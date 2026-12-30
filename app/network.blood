@@ -103,7 +103,7 @@ fn go_on_pulling(mut s: State, n: Net) -> Vec<Do> {
 }
 
 /// Whether a question is open, or anything else somebody may be about to click on.
-fn State.is_asking(s: State) -> bool { s.confirm is .Some(_) || s.form is .Some(_) || s.menu is .Some(_) }
+fn State.is_asking(s: State) -> bool { s.confirm is .Some(_) || s.form is .Some(_) || s.menu is .Some(_) || s.sheet is .Some(_) }
 
 /// Says whether it could offer that.
 fn offer_pull(mut s: State, branch: str) -> bool {

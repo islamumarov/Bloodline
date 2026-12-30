@@ -1,0 +1,147 @@
+/// The start screen, opening another repository, and the settings dialog.
+namespace bloodline
+
+priv fn starting(move recent: Vec<str>) -> State {
+    let s = State.with(Settings { recent })
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    s
+}
+
+test "a missing recent folder is greyed out and can be removed" {
+    let s = starting(["/there", "/gone"])
+    let ask = update(mut s, .Resized { w: 1000.0, h: 800.0, focused: false })
+    assert ask.len() == 0
+    // Coming back looks again.
+    let again = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    assert again.len() == 1 && again[0] is .Read(.CheckRecent { paths }) && paths.len() == 2
+    let _ = apply(mut s, .Missing { paths: ["/gone"] })
+    let w = scene(s)
+    assert says(w, "/there") && says(w, "This folder isn't there any more: /gone")
+    assert update(mut s, .OpenPath { path: "/gone" }).len() == 0
+    let work = update(mut s, .OpenPath { path: "/there" })
+    assert work.len() == 1 && work[0] is .Read(.Open { path: "/there" })
+    let _ = update(mut s, .DropRecent { path: "/gone" })
+    assert s.to_save().recent == ["/there"] && !says(scene(s), "/gone")
+}
+
+test "opening a folder that isn't a repository shows Git's message on the start screen" {
+    let s = starting(["/a"])
+    let _ = update(mut s, .OpenPath { path: "/a" })
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Git { command: "git rev-parse", output: "fatal: not a git repository", code: 128 } })
+    assert s.screen == .Start && says(scene(s), "fatal: not a git repository") && s.to_save().recent == ["/a"]
+}
+
+test "the folder it is started in may be none, but trouble with Git is told" {
+    let s = starting([])
+    let work = open_path(mut s, ".", true)
+    assert work.len() == 1 && work[0] is .Read(.Open { path: "." })
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Git { command: "git", output: "fatal: not a git repository", code: 128 } })
+    assert s.failure is .None && s.screen == .Start
+    let _ = open_path(mut s, ".", true)
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "too old" } })
+    assert complaint(s) == "too old"
+}
+
+test "what couldn't be opened is tried again with the shell's settings" {
+    let s = starting([])
+    let _ = open_path(mut s, "/r")
+    assert !apply(mut s, .ShellReady).any({ d => d is .Read(.Open { .. }) })
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "too old" } })
+    assert apply(mut s, .ShellReady).any({ d => d is .Read(.Open { path: "/r" }) })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    assert s.failure is .None && !apply(mut s, .ShellReady).any({ d => d is .Read(.Open { .. }) })
+}
+
+test "a failure to open another repository keeps the one that is open" {
+    let s = filled()
+    let _ = update(mut s, .Home)
+    let _ = update(mut s, .OpenPath { path: "/b" })
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no" } })
+    assert s.place is .Some(p) && p.root == "/r" && s.commits.len() == 3 && complaint(s) == "no"
+    let _ = update(mut s, .Home)
+    assert s.screen == .Main
+}
+
+test "the start screen can be left again only if a repository is open, and nothing works there" {
+    let s = starting([])
+    let _ = update(mut s, .Home)
+    assert s.screen == .Start
+    let t = filled()
+    let ask = update(mut t, .Home)
+    assert t.screen == .Start && ask.len() == 1 && ask[0] is .Read(.CheckRecent { .. })
+    assert why(t, .Fetch) != "" && why(t, .Refresh) != "" && why(t, .OpenRepo) == "" && why(t, .Settings) == ""
+    // The one that is open needn't be read again.
+    assert update(mut t, .OpenPath { path: "/r" }).len() == 0 && t.screen == .Main
+}
+
+test "opening another repository ends what runs for the last one" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Fetch })
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("a") } })
+    let seq = s.windows[0].pane.seq
+    let work = apply(mut s, .Opened { place: some_place("/other") })
+    assert work.any({ d => d is .Net(.Stop) }) && work.any({ d => d is .Read(.Forget { seq: n, .. }) && n == seq })
+    assert s.net is .None && s.windows.len() == 0
+}
+
+test "a push isn't cut off by opening another repository" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .Push })
+    assert why(s, .OpenRepo) != "" && update(mut s, .OpenPath { path: "/b" }).len() == 0
+    // It can have been started after the other one was asked for.
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert complaint(s).contains("may have arrived")
+}
+
+test "a typed message waits until its repository is open again" {
+    let s = filled()
+    typed(mut s, "half a message")
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert s.message.text == ""
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    assert s.message.text == "half a message"
+}
+
+test "the folder dialog is opened once, and opens what is picked" {
+    let s = starting([])
+    let work = update(mut s, .Run { act: .OpenRepo })
+    assert work.len() == 1 && work[0] is .PickFolder && why(s, .OpenRepo) != "" && update(mut s, .Run { act: .OpenRepo }).len() == 0
+    assert apply(mut s, .Picked { path: .None }).len() == 0 && why(s, .OpenRepo) == ""
+    let _ = update(mut s, .Run { act: .OpenRepo })
+    assert apply(mut s, .Picked { path: .Some("/new") })[0] is .Read(.Open { path: "/new" })
+    let _ = update(mut s, .Run { act: .OpenRepo })
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Pick, fault: .Io { message: "no dialog" } })
+    assert why(s, .OpenRepo) == "" && complaint(s) == "no dialog"
+}
+
+test "the settings dialog changes the editor and the path to Git" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Settings })
+    assert says(scene(s), "used from the next start")
+    let _ = update(mut s, .SheetText { field: .Editor, text: " code -w " })
+    let _ = update(mut s, .SheetText { field: .Git, text: "bin/git" })
+    let _ = update(mut s, .SheetSend)
+    // It would depend on the repository that is open.
+    assert s.sheet is .Some(.Settings { reason, .. }) && reason.contains("/") && s.to_save().editor == ""
+    let _ = update(mut s, .SheetText { field: .Git, text: "" })
+    let _ = update(mut s, .SheetSend)
+    assert s.sheet is .None && s.to_save().editor == "code -w" && s.to_save().git == "git"
+    let _ = update(mut s, .Run { act: .Settings })
+    let _ = update(mut s, .SheetText { field: .Editor, text: "x" })
+    let _ = update(mut s, .Cancel)
+    assert s.sheet is .None && s.to_save().editor == "code -w"
+}
+
+test "files are opened with the editor from the settings" {
+    let s = with_hunks(1)
+    s.kept.settings.editor = "vi"
+    let work = update(mut s, .Run { act: .EditFile })
+    assert work.len() == 1 && work[0] is .Read(.Edit { path: "/r/a", editor: "vi" })
+}
+
+test "clicks on the start screen open and remove" {
+    let s = starting(["/one/first", "/two/second"])
+    let w = scene(s)
+    click_on(mut w, mut s, "second")?
+    assert s.opening is .Some(o) && o.path == "/two/second"
+}

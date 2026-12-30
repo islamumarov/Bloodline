@@ -4,14 +4,41 @@ namespace bloodline.repo
 @derive(Eq, Show)
 pub struct Place { root: str, git_dir: str, common_dir: str }
 
-/// Finds the repository that holds `path`.
-pub fn open_place(g: Git, path: str) -> Place needs { std.sys.Process } fails { Fault } {
+/// Finds the repository that holds `path`. Fails when Git is too old for the rest of this app.
+pub fn open_place(g: Git, path: str) -> Place needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    // Git's own words would be about itself, not about the folder.
+    let folder = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => fail .Io { message: "There is no folder $path" } }
+    if folder.kind != .Dir { fail .Io { message: "$path isn't a folder" } }
+    check_version(g)?
     let out = g.read(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])?
     let text = std.sys.decode_utf8_lossy(out)
     let lines: Vec<str> = []
     for line in text.lines() { lines.push(line.clone()) }
     if lines.len() != 3 { fail .Io { message: "Git gave no usable answer for $path" } }
     Place { root: lines[0].clone(), git_dir: lines[1].clone(), common_dir: lines[2].clone() }
+}
+
+priv const TOO_OLD: str = "Bloodline needs Git 2.40 or later. The path to Git can be changed in the settings."
+
+priv fn check_version(g: Git) needs { std.sys.Process } fails { Fault } {
+    let file = g.file ?? g.program
+    let said = match try g.read("/", ["--version"]) {
+        .Ok(out) => std.sys.decode_utf8_lossy(out).trim().clone()
+        // It started, so it knows best what is wrong.
+        .Err(.Io { message }) => fail .Io { message: "Couldn't start Git at $file: $message\n$TOO_OLD" }
+        .Err(e) => fail e
+    }
+    if !is_recent(said) { fail .Io { message: "$file is \"$said\". $TOO_OLD" } }
+}
+
+/// Whether that is what Git 2.40 or later says about itself.
+priv fn is_recent(said: str) -> bool {
+    let words = std.text.split(said.trim(), " ")
+    if words.len() < 3 || words[0] != "git" { return false }
+    let parts = std.text.split(words[2], ".")
+    if parts.len() < 2 { return false }
+    let major = std.num.parse_u64(parts[0]) ?? 0
+    major > 2 || (major == 2 && (std.num.parse_u64(parts[1]) ?? 0) >= 40)
 }
 
 priv fn there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }

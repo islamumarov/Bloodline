@@ -7,17 +7,17 @@ priv const TURN_NS: u64 = 4_000_000
 priv const HEAD_START_NS: u64 = 100_000_000
 
 @derive(Eq, Show)
-pub struct Options { path: str, scroll_seconds: u64 = 0 }
+pub struct Options { path: Option<str> = .None, scroll_seconds: u64 = 0 }
 
 pub fn read_args(args: [str]) -> Options {
-    let o = Options { path: "." }
+    let o = Options {}
     let i: u64 = 0
     while i < args.len {
         if args[i] == "--scroll-test" && i + 1 < args.len {
             o.scroll_seconds = std.num.parse_u64(args[i + 1]) ?? 0
             i += 2
         } else {
-            o.path = args[i].clone()
+            o.path = .Some(args[i].clone())
             i += 1
         }
     }
@@ -30,16 +30,19 @@ pub fn main() -> u8 {
         let env: Vec<str> = []
         for entry in std.sys.Env.vars() { let (key, value) = entry; env.push("$key=$value") }
         let wake = Wake.open() catch { e => { std.sys.Stdio.eprintln("no pipe: $e"); return 1 } }
-        let program = "git"
+        let file = settings_path(std.sys.Env.var("HOME") ?? "")
+        let (settings, warning) = load(file)
+        let program = settings.git.clone()
         let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh"
-        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, shell, wake) }
+        provide { std.tasks.PoolTasks, ui.WindowHost, bloodline.repo.Repo.Live(move program, move env) } { run(options, shell, wake, file, settings, warning) }
     }
 }
 
-priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn run(options: Options, shell: str, wake: Wake, file: str, settings: Settings, warning: Option<str>) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
-    let s = State.new()
+    let s = State.with(settings)
+    if warning is .Some(words) { s.failure = .Some(Notice { output: words.clone() }); s.failed = .Some(.Save) }
     let testing = options.scroll_seconds > 0
     let took: Vec<u64> = []
     let started = std.sys.Clock.now()
@@ -49,10 +52,11 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
     let turns: u64 = 0
     let arrived = false
     let r = ui.app.Runner.open<Win, Msg>()
-    let _ = q.reads.send(.Open { path: options.path.clone() })
+    // Without a path, it may be the folder the app was started in.
+    let _ = hand_out(if options.path is .Some(path) { open_path(mut s, path) } else { open_path(mut s, ".", true) }, q)
     let over: Option<Part> = .None
     scope {
-        let reader = fork { read_lane(q.reads, out, wake.write, q.wanted) }
+        let reader = fork { read_lane(q.reads, out, wake.write, q.wanted, file) }
         let lister = fork { read_lane(q.files, out, wake.write, q.wanted) }
         let shower = fork { read_lane(q.windows, out, wake.write, q.wanted) }
         let historian = fork { history_lane(q.histories, out, wake.write, q.latest) }
@@ -60,6 +64,8 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
         let watcher = fork { watch_lane(q.watches, out, wake.write, q.wanted.watch, { place, halt, report => try bloodline.repo.watch_place(place, halt, report) }) }
         let writer = fork { write_lane(shell, q.changes, out, wake.write, q.quitting, q.env_ready) }
         let courier = fork { network_lane(q.network, out, wake.write, q.online, q.env_ready) }
+        let picker = fork { pick_lane(q.picks, out, wake.write, { => try pick_folder({ => q.quitting.load(.Acquire) }) }) }
+        s.kept.motion = if reduced_motion() { .Reduced } else { .Full }
         // Opening the window blocks this thread for about 200 ms. With the repository known first,
         // Git reads the history meanwhile and the rows are there almost at once.
         if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), q) }
@@ -76,6 +82,7 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
                 let quit = if m is .Wake { take_answers(mut s, wake, out, q, TURN_NS) } else { hand_out(update(mut s, move m), q) }
                 if quit { cmds.quit() }
                 give_focus(mut s, mut cmds)
+                if note_settings(mut s) is .Some(seq) { cmds.after(std.time.Duration { ns: SAVE_NS }, .Save { seq }) }
             }
         ) {
             let now = std.sys.Clock.now()
@@ -111,6 +118,7 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
             }
             before = now
         }
+        let _ = hand_out(save_now(mut s), q)
         q.close()
         // Git may be in the middle of something slow. Nobody needs the answer any more.
         bloodline.repo.Repo.stop()
@@ -120,6 +128,7 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
         let _ = std.tasks.Task.join(move shower)
         let _ = std.tasks.Task.join(move historian)
         let _ = std.tasks.Task.join(move checker)
+        let _ = std.tasks.Task.join(move picker)
         let _ = std.tasks.Task.join(move watcher)
         // Git gets a second to remove its lock files.
         let _ = std.tasks.Task.join(move courier)
@@ -137,13 +146,14 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
 
 /// The windows there should be now. The toolkit opens and closes them to match.
 fn declare(s: State, mut sh: ui.app.Shell<Win, Msg>) {
-    sh.window(.Main, "Bloodline", 1200.0, 800.0)
+    let first = s.kept.first_size
+    sh.window_with(.Main, "Bloodline", ui.app.WindowSpec { kind: .Standard { initial_size: first, min: .Some(LEAST_WINDOW) }, motion: s.kept.motion })
     sh.on_change({ info => .Resized { w: info.w, h: info.h, focused: info.focused } })
     // It would stay open, along with the app, as long as another one is.
     sh.on_close(.Quit)
     for w in s.windows {
         let id = w.id
-        sh.window_with(.Diff { id }, w.title(), ui.app.WindowSpec { kind: .Standard { initial_size: DIFF_WINDOW, initial_origin: w.origin } })
+        sh.window_with(.Diff { id }, w.title(), ui.app.WindowSpec { kind: .Standard { initial_size: DIFF_WINDOW, initial_origin: w.origin }, motion: s.kept.motion })
         sh.on_change({ info => .InWindow { id, msg: Box.new(Msg.Resized { w: info.w, h: info.h, focused: info.focused }) } })
         sh.on_close(.CloseDiff { id })
     }
@@ -153,7 +163,7 @@ fn draw_in(win: Win, s: State, mut v: ui.View<Msg>) { match win { .Main => draw(
 
 /// A form that has just opened gets the keyboard.
 fn give_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.wants_focus { s.wants_focus = false; cmds.focus(form_field()) }
+    if s.wants_focus { s.wants_focus = false; cmds.focus(if s.sheet is .Some(_) { sheet_field() } else { form_field() }) }
 }
 
 priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }

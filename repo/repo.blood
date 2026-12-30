@@ -86,6 +86,8 @@ pub shareable service Repo {
     fn commit(place: Place, message: str, amend: bool) fails { Fault }
     /// Why the last commit can't be replaced, or none if it can. `commit` fails with `Blocked` for the same.
     fn amend_block(place: Place) -> Option<str> fails { Fault }
+    /// What programs from the user's shell need to be found, once `load_shell_env` is done.
+    fn shell_env() -> Vec<str>
     /// Ends everything that only reads, now and from now on. For closing the window.
     fn stop()
 }

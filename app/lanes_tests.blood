@@ -52,7 +52,7 @@ priv fn read(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Ans
     queue.close()
     let got: Vec<Answer> = []
     let wake = Wake.open() ?? Wake {}
-    provide { bloodline.repo.Repo.Memory(move script), NoPrograms } { read_lane(queue, out, wake.write, wanted) }
+    provide { bloodline.repo.Repo.Memory(move script), NoPrograms, std.sys.MemFs } { read_lane(queue, out, wake.write, wanted) }
     while out.try_recv() is .Ok(a) { got.push(move a) }
     if got.len() > 0 { assert wake.clear() == got.len() }
     std.sync.Channel.release(move queue)
@@ -548,5 +548,40 @@ test "a fetch waits for the shell's settings, but not after Cancel" { provide { 
         }
     }
     q.release()
+    std.sync.Channel.release(move out)
+} }
+
+test "settings are written, and folders that are gone are named" { provide { std.sys.Host, std.os.Libc, Pipe } {
+    let folder = std.r#test.TempDir.keep(std.r#test.TempDir.new()?)
+    let wake = Wake.open()?
+    let q = std.sync.Channel.unbounded<Ask>()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let _ = q.send(.SaveSettings { settings: Settings { editor: "vi" } })
+    let _ = q.send(.CheckRecent { paths: [folder.clone(), "$folder/none"] })
+    q.close()
+    let wanted = Wanted.new()
+    provide { bloodline.repo.Repo.Memory(bloodline.repo.Script {}) } { read_lane(q, out, wake.write, wanted, "$folder/settings.json") }
+    let (kept, _) = load("$folder/settings.json")
+    let got = out.try_recv()
+    let _ = try std.sys.Fs.remove_tree(folder)
+    assert kept.editor == "vi" && got is .Ok(.Missing { paths }) && paths.len() == 1 && paths[0] == "$folder/none"
+    std.sync.Channel.release(move q)
+    std.sync.Channel.release(move out)
+} }
+
+test "a closed window's diff isn't read, even if the window had another number" { provide { Pipe } {
+    let got = read(bloodline.repo.Script { new_text: "b\n" }, [window_diff(1, 1), window_diff(2, 2), .Forget { seq: 1, win: .Diff { id: 9 } }])
+    assert got.len() == 1 && got[0] is .Diff { seq: 2, .. }
+} }
+
+test "the folder lane answers each time it is asked" { provide { std.sys.Host, std.os.Libc, Pipe } {
+    let wake = Wake.open()?
+    let q = std.sync.Channel.unbounded<Ask>()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let _ = q.send(.PickFolder)
+    q.close()
+    pick_lane(q, out, wake.write, { => Result<Option<str>, bloodline.repo.Fault>.Ok(.Some("/a")) })
+    assert out.try_recv() is .Ok(.Picked { path }) && path == .Some("/a")
+    std.sync.Channel.release(move q)
     std.sync.Channel.release(move out)
 } }

@@ -50,6 +50,15 @@ pub struct Net { seq: u64, act: Act, branch: str = "", stopping: bool = false }
 /// The commit that is being made. By the time it is, the box may hold something else.
 pub struct Committing { seq: u64, message: str }
 
+/// A repository that was asked for. `quiet` means that nobody did: it is only where the app was started.
+pub struct Opening { path: str, quiet: bool = false }
+
+/// A dialog that isn't about the repository.
+pub enum Sheet { Settings { editor: str, git: str, reason: str }, Shortcuts }
+
+@derive(Copy, Eq)
+pub enum SheetField { Editor, Git }
+
 /// One kind of reading that starts again when something changes on disk. There is never more than
 /// one at a time: if something changes meanwhile, another follows.
 @derive(Copy)
@@ -67,6 +76,10 @@ pub struct State {
     screen: Screen = .Start
     size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     place: Option<bloodline.repo.Place> = .None
+    /// The last one that was asked for, until it is open.
+    opening: Option<Opening> = .None
+    kept: Kept = Kept {}
+    sheet: Option<Sheet> = .None
 
     commits: Vec<bloodline.core.Commit> = []
     /// The graph beside each commit, and the part of it still being worked out.
@@ -224,6 +237,14 @@ pub enum Msg {
     Confirm
     Choose { at: u64 }
     Cancel
+    /// To the start screen, or back from it.
+    Home
+    OpenPath { path: str }
+    DropRecent { path: str }
+    SheetText { field: SheetField, text: str }
+    SheetSend
+    /// A second has passed since the settings changed for this number.
+    Save { seq: u64 }
     CopyNotice
     CloseNotice
     Search { text: str }
@@ -234,4 +255,4 @@ pub enum Msg {
 }
 
 /// Work `update` and `apply` hand to `main`, which owns the lanes.
-pub enum Do { Read(Ask), History(Ask), Watch(Ask), Write(Ask), Net(Ask), Quit }
+pub enum Do { Read(Ask), History(Ask), Watch(Ask), Write(Ask), Net(Ask), PickFolder, SaveSettings { settings: Settings }, Quit }

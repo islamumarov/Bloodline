@@ -155,7 +155,7 @@ test "the scroll test adds up its numbers" {
 }
 
 test "arguments" {
-    assert read_args(["/r"]) == Options { path: "/r", scroll_seconds: 0 }
-    assert read_args(["/r", "--scroll-test", "10"]) == Options { path: "/r", scroll_seconds: 10 }
-    assert read_args([]) == Options { path: ".", scroll_seconds: 0 }
+    assert read_args(["/r"]) == Options { path: .Some("/r"), scroll_seconds: 0 }
+    assert read_args(["/r", "--scroll-test", "10"]) == Options { path: .Some("/r"), scroll_seconds: 10 }
+    assert read_args([]) == Options { path: .None, scroll_seconds: 0 }
 }

@@ -95,6 +95,7 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn push(place: Place, set_upstream: Option<str>, branch: str, halt: Halt) fails { Fault } { push_branch(git_now(settings, stopping), place, set_upstream, branch, halt)? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { make_commit(git_now(settings, stopping), place, message, amend)? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { why_no_amend(git_now(settings, stopping), place)? }
+    fn shell_env() -> Vec<str> { settings.with({ s => s.env.clone() }) }
     fn stop() { stopping.store(true, .Release) }
 }
 

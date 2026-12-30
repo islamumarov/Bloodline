@@ -90,7 +90,12 @@ pub fn enabled(s: State, act: Act) -> Result<(), str> {
 
 /// Why an action is off, or nothing if it is on.
 fn why_not(s: State, act: Act) -> str {
-    if s.place is .None { return "No repository is open." }
+    match act {
+        .Settings | .Shortcuts => return ""
+        .OpenRepo => return if s.kept.picking { "The dialog is open already." } else { why_not_open(s) }
+        _ => {}
+    }
+    if s.place is .None || s.screen == .Start { return "No repository is open." }
     match act {
         .Refresh | .WorkingTree | .ToggleDiffMode => ""
         .Copy => if (s.menu is .Some(m) && m.menu == .Commit) || s.diff.selection is .Some(_) { "" } else { "Nothing is selected." }
@@ -99,7 +104,8 @@ fn why_not(s: State, act: Act) -> str {
         .Commit => why_no_commit(s) ?? ""
         .NewBranch | .Switch | .Merge | .DeleteBranch | .StashSave | .StashApply | .StashPop | .StashDrop | .Continue | .Abort => if s.is_busy() { "Git is still at work." } else { why_not_branch(s, act) }
         .Fetch | .Pull | .Push | .Cancel => why_not_network(s, act)
-        .OpenRepo | .Search | .Settings | .Shortcuts => "Bloodline can't do this yet."
+        .Search => "Bloodline can't do this yet."
+        .OpenRepo | .Settings | .Shortcuts => ""
     }
 }
 
@@ -233,7 +239,10 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
             change_after(mut s, "Abort the ${noun(kind)}?", "The files go back to how they were before. What you did to solve conflicts is lost.", "Abort ${noun(kind)}", .Abort { kind })
         }
         .Fetch | .Pull | .Push | .Cancel => perform_network(mut s, act)
-        _ => []
+        .OpenRepo => { s.kept.picking = true; [.PickFolder] }
+        .Settings => { s.sheet = .Some(.Settings { editor: s.kept.settings.editor.clone(), git: s.kept.settings.git.clone(), reason: "" }); s.wants_focus = true; [] }
+        .Shortcuts => { s.sheet = .Some(.Shortcuts); [] }
+        .Search => []
     }
 }
 
