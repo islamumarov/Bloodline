@@ -5,23 +5,53 @@ pub const LANE: f32 = 14.0
 /// Lanes further right share the last column.
 pub const MAX_LANES: u32 = 24
 
-/// The styles used in rows, made once per frame.
-pub struct Look { theme: ui.Theme, plain: ui.StyleId, quiet: ui.StyleId, title: ui.StyleId, strong: ui.StyleId, line: ui.StyleId, card: ui.StyleId, row: ui.StyleId, picked: ui.StyleId, push: ui.StyleId }
+/// The styles used in rows, made once per frame, with the sizes and colours of the look in use.
+pub struct Look { skin: Skin, z: Sizes, p: Paint, plain: ui.StyleId, quiet: ui.StyleId, title: ui.StyleId, strong: ui.StyleId, line: ui.StyleId, card: ui.StyleId, row: ui.StyleId, picked: ui.StyleId, push: ui.StyleId }
 
-pub fn Look.new(mut v: ui.View<Msg>) -> Look {
-    let theme = ui.Theme.dark()
+pub fn Look.new(mut v: ui.View<Msg>, skin: Skin) -> Look {
+    let z = skin.sizes()
+    let p = skin.paint()
     Look {
-        theme: ui.Theme.dark()
-        plain: v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(13.0, 0) })
-        quiet: v.style(ui.Style { color: .Some(theme.muted), font: ui.Font.sized(12.0, 0) })
-        title: v.style(ui.Style { color: .Some(theme.subtle), font: ui.Font.sized(11.0, 0) })
-        strong: v.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(15.0, 0) })
+        skin, z, p
+        plain: v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(z.body, 0) })
+        quiet: v.style(ui.Style { color: .Some(p.quiet), font: ui.Font.sized(z.quiet, 0) })
+        title: v.style(ui.Style { color: .Some(p.section), font: ui.Font.sized(z.small, if skin == .Vein { ui.FACE_SEMIBOLD } else { 0 }) })
+        strong: v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(z.strong, if skin == .Vein { ui.FACE_SEMIBOLD } else { 0 }) })
         line: v.style(ui.Style { clip_children: true })
-        card: v.style(ui.Style { bg: .Some(theme.surface), border: .Some(theme.border), border_w: 1.0, radius: 10.0, clip_children: true })
-        row: v.style(ui.Style { hover_bg: .Some(theme.border), radius: 5.0 })
-        picked: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3f3f46, 1.0)), radius: 5.0 })
+        card: v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0, radius: 10.0, clip_children: true })
+        row: v.style(ui.Style { hover_bg: .Some(p.row_over), radius: 5.0 })
+        picked: v.style(ui.Style { bg: .Some(p.picked), radius: 5.0 })
         // On a row that is picked or under the pointer, it still has to stand out.
-        push: v.style(ui.Style { hover_bg: .Some(ui.Color.from_rgb(0x52525b, 1.0)), radius: 5.0 })
+        push: v.style(ui.Style { hover_bg: .Some(p.push_over), radius: 5.0 })
+    }
+}
+
+/// The title of a part of a list. Classic has capitals there.
+pub fn Look.section(k: Look, name: str) -> str { if k.skin == .Classic { std.text.upper(name) } else { name.clone() } }
+
+/// A dialog over the window. The toolkit's has colours of its own, which only Classic shares. The
+/// other one has the same parts with the same keys, so fields are found in both.
+pub fn Look.dialog(k: Look, mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    if k.skin == .Classic { ui.kit.dialog(mut v, key, true, "", .Dark, .Cancel) { mut v => body(mut v) }; return }
+    let over = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(k.p.ground.with_alpha(0.72)) })
+    let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(k.p.panel), border: .Some(k.p.edge), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(22.0), shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.5 })
+    v.stack(key, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Cancel)
+        v.decorative()
+        v.col("center", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+                v.col("panel", ui.Box { style: panel, w: .Fixed { pt: 460.0 }, h: .Hug, gap: 14.0 }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .Cancel)
+                    body(mut v)
+                }
+                v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+        }
     }
 }
 
@@ -34,18 +64,18 @@ pub enum Tone { Main, Plain, Quiet }
 pub fn Look.button(k: Look, mut v: ui.View<Msg>, key: str, label: str, tone: Tone, on: bool, move msg: Msg, w: ui.Sizing = .Hug) {
     let small = tone == .Quiet
     let (ground, under, ink) = match tone {
-        .Main => (k.theme.accent, k.theme.accent.with_alpha(0.85), k.theme.text)
-        .Plain => (k.theme.border, ui.Color.from_rgb(0x3f3f46, 1.0), k.theme.text)
-        .Quiet => (ui.Color.clear(), ui.Color.from_rgb(0x52525b, 1.0), k.theme.muted)
+        .Main => (k.p.accent, k.p.accent_over, k.p.text)
+        .Plain => (k.p.button, k.p.button_over, k.p.text)
+        .Quiet => (ui.Color.clear(), k.p.push_over, k.p.quiet)
     }
     let face = if on {
         ui.Style { bg: .Some(ground), hover_bg: .Some(under), color: .Some(ink) }
     } else {
-        ui.Style { bg: .Some(if small { ground } else { k.theme.border }), color: .Some(k.theme.subtle) }
+        ui.Style { bg: .Some(if small { ground } else { k.p.button }), color: .Some(k.p.hint) }
     }
-    let size: f32 = if small { 11.0 } else { 12.0 }
+    let size: f32 = if small { k.z.small } else { k.z.quiet }
     let style = v.style(ui.Style { radius: 6.0, font: ui.Font.aligned(size, 0, .Center), pad: ui.Insets.xy(if small { 6.0 } else { 12.0 }, 0.0), ..face })
-    v.button_box(key, label, w, .Fixed { pt: if small { 18.0 } else { 26.0 } }, style, move msg)
+    v.button_box(key, label, w, .Fixed { pt: if small { k.z.small_button } else { k.z.button } }, style, move msg)
 }
 
 /// The button of an action. While the pointer is on one that is off, it gives the reason.
@@ -57,10 +87,10 @@ pub fn act_button(s: State, k: Look, mut v: ui.View<Msg>, act: Act, tone: Tone) 
 
 /// A box to tick, and its name.
 pub fn Look.tick(k: Look, mut v: ui.View<Msg>, key: str, label: str, ticked: bool, on: bool, move msg: Msg) {
-    let edge = v.style(ui.Style { bg: .Some(if ticked { k.theme.accent } else { k.theme.bg }), border: .Some(if ticked { k.theme.accent } else { k.theme.subtle }), border_w: 1.0, radius: 4.0 })
-    let ink = v.style(ui.Style { color: .Some(if on { k.theme.text } else { k.theme.subtle }), font: ui.Font.sized(12.0, 0) })
+    let edge = v.style(ui.Style { bg: .Some(if ticked { k.p.accent } else { k.p.ground }), border: .Some(if ticked { k.p.accent } else { k.p.edge }), border_w: 1.0, radius: 4.0 })
+    let ink = v.style(ui.Style { color: .Some(if on { k.p.text } else { k.p.hint }), font: ui.Font.sized(k.z.quiet, 0) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 6.0, align: .Center }) { mut v =>
-        v.row("box", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center, style: edge }) { mut v => if ticked { v.system_symbol("tick", "checkmark", 12.0, 9.0, 2u8, .Color { color: k.theme.text }) } }
+        v.row("box", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center, style: edge }) { mut v => if ticked { v.system_symbol("tick", "checkmark", 12.0, 9.0, 2u8, .Color { color: k.p.text }) } }
         v.text("label", label, ink)
     }
     v.on_click(move msg)
@@ -69,8 +99,8 @@ pub fn Look.tick(k: Look, mut v: ui.View<Msg>, key: str, label: str, ticked: boo
 
 /// A sentence over what is below it.
 pub fn Look.tip(k: Look, mut v: ui.View<Msg>, key: str, text: str) {
-    let ground = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x3f3f46, 1.0)), border: .Some(k.theme.subtle), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 5.0) })
-    let ink = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(12.0, 0) })
+    let ground = v.style(ui.Style { overlay: true, bg: .Some(k.p.tip), border: .Some(k.p.edge), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 5.0) })
+    let ink = v.style(ui.Style { color: .Some(k.p.text), font: ui.Font.sized(k.z.quiet, 0) })
     v.col(key, ui.Box { h: .Hug, style: ground }) { mut v => v.text_box("text", text, .Fill, .Hug, ink) }
 }
 
@@ -118,7 +148,7 @@ priv fn is_hidden(c: std.text.Char) -> bool {
 pub fn Look.one_line(k: Look, mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, style: ui.StyleId) {
     // Written out, a text can be longer than before.
     let line = beginning(visible(beginning(text)))
-    v.col(key, ui.Box { w, h: .Fixed { pt: 17.0 }, justify: .Center, style: k.line }) { mut v => v.text_box("text", line, .Fixed { pt: ENDLESS }, .Hug, style) }
+    v.col(key, ui.Box { w, h: .Fixed { pt: k.z.text }, justify: .Center, style: k.line }) { mut v => v.text_box("text", line, .Fixed { pt: ENDLESS }, .Hug, style) }
 }
 
 /// The same for names, which often differ only at the end: the middle goes when `width` is too
@@ -130,7 +160,7 @@ pub fn shorten(name: str, full: f32, width: f32) -> str {
 
 pub fn Look.name(k: Look, mut v: ui.View<Msg>, key: str, name: str, width: f32, style: ui.StyleId) {
     let clear = visible(name)
-    let text = shorten(clear, v.measure_text(clear, ui.Font.sized(13.0, 0)), width)
+    let text = shorten(clear, v.measure_text(clear, ui.Font.sized(k.z.body, 0)), width)
     k.one_line(mut v, key, text, .Fill, style)
 }
 

@@ -42,6 +42,17 @@ test "unknown fields are ignored" { provide { std.sys.Host } {
     })
 } }
 
+test "a look nobody knows doesn't spoil the rest of the file, and is kept" { provide { std.sys.Host } {
+    assert in_folder({ folder =>
+        let _ = try std.sys.Fs.write("$folder/settings.json", std.bytes.of_str("{ \"look\": \"Marble\", \"editor\": \"vi\" }"))
+        let (got, warning) = load("$folder/settings.json")
+        let s = State.with(got)
+        let _ = update(mut s, .Run { act: .Settings })
+        let _ = update(mut s, .SheetSend)
+        s.skin() == .Classic && s.to_save().look == "Marble" && s.to_save().editor == "vi" && warning is .None
+    })
+} }
+
 test "sizes nobody could work with are put right" { provide { std.sys.Host } {
     assert in_folder({ folder =>
         let _ = try std.sys.Fs.write("$folder/settings.json", std.bytes.of_str("{ \"sidebar\": -5, \"history\": 7, \"files\": 1e9, \"width\": 0, \"height\": 1e9, \"git\": \"./git\" }"))

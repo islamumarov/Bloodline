@@ -258,7 +258,7 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
         }
         .Fetch | .Pull | .Push | .Cancel => perform_network(mut s, act)
         .OpenRepo => { s.kept.picking = true; [.PickFolder] }
-        .Settings => { s.sheet = .Some(.Settings { editor: s.kept.settings.editor.clone(), git: s.kept.settings.git.clone(), reason: "" }); s.wants_focus = true; [] }
+        .Settings => { s.sheet = .Some(.Settings { editor: s.kept.settings.editor.clone(), git: s.kept.settings.git.clone(), look: s.skin(), reason: "" }); s.wants_focus = true; [] }
         .Shortcuts => { s.sheet = .Some(.Shortcuts); [] }
         // `main` gives the keyboard to the field.
         .Search => { s.wants_focus = true; [] }

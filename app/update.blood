@@ -40,12 +40,13 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             if !(s.confirm is .Some(c) && at < c.more.len()) { return [] }
             if std.mem.replace(mut s.confirm, .None) is .Some(c) { return answer_question(mut s, c.branch, c.more[at].then.clone()) }
         }
-        .Cancel => { if s.confirm is .Some(_) { s.confirm = .None } else if s.form is .Some(_) { s.form = .None } else { s.sheet = .None } }
+        .Cancel => { if s.confirm is .Some(_) { s.confirm = .None } else if s.form is .Some(_) { s.form = .None } else { wear(mut s, { mut s => s.sheet = .None }) } }
         .Home => return go_home(mut s)
         .OpenPath { path } => return if why_not_open(s).is_empty() && !s.kept.missing.contains(path) { open_path(mut s, path) } else { [] }
         .DropRecent { path } => s.kept.settings.forget(path)
         .SheetText { field, text } => fill_in(mut s, field, text)
         .SheetSend => send_sheet(mut s)
+        .Wear { skin } => wear(mut s, { mut s => if s.sheet is .Some(.Settings { editor, git, reason, .. }) { s.sheet = .Some(.Settings { editor: editor.clone(), git: git.clone(), look: skin, reason: reason.clone() }) } })
         .Save { seq } => return if seq == s.kept.save_seq { save_now(mut s) } else { [] }
         .CopyNotice => { if s.failure is .Some(n) { s.clip = .Some(n.text().trim_end().clone()) } }
         .CloseNotice => { s.failure = .None; s.failed = .None; s.fit() }
@@ -89,20 +90,22 @@ fn check_recent(s: State) -> Vec<Do> {
 }
 
 priv fn fill_in(mut s: State, field: SheetField, text: str) {
-    if s.sheet is .Some(.Settings { editor, git, .. }) {
-        s.sheet = .Some(if field == .Editor { .Settings { editor: text.clone(), git: git.clone(), reason: "" } } else { .Settings { editor: editor.clone(), git: text.clone(), reason: "" } })
+    if s.sheet is .Some(.Settings { editor, git, look, .. }) {
+        s.sheet = .Some(if field == .Editor { .Settings { editor: text.clone(), git: git.clone(), look, reason: "" } } else { .Settings { editor: editor.clone(), git: text.clone(), look, reason: "" } })
     }
 }
 
 priv fn send_sheet(mut s: State) {
-    if s.sheet is .Some(.Settings { editor, git, .. }) {
+    if s.sheet is .Some(.Settings { editor, git, look, .. }) {
         let program = if git.trim().is_empty() { "git" } else { git.trim().clone() }
         if !is_usable_git(program) {
-            s.sheet = .Some(.Settings { editor: editor.clone(), git: git.clone(), reason: "Give the whole path to Git, starting with /, or only its name." })
+            s.sheet = .Some(.Settings { editor: editor.clone(), git: git.clone(), look, reason: "Give the whole path to Git, starting with /, or only its name." })
             return
         }
         s.kept.settings.editor = editor.trim().clone()
         s.kept.settings.git = program
+        // One from a later version stays, unless another is picked.
+        if look != skin_named(s.kept.settings.look) { s.kept.settings.look = look.name() }
     }
     s.sheet = .None
 }
@@ -123,7 +126,8 @@ priv fn is_allowed(s: State, m: Msg) -> bool {
     if m is .Resized { .. } || m is .Quit || m is .Save { .. } || m is .Wake || m is .Typed { t: .Focus { .. } } { return true }
     if s.confirm is .Some(_) { return m is .Confirm || m is .Choose { .. } || m is .Cancel }
     if s.form is .Some(_) { return m is .FormText { .. } || m is .FormTick || m is .FormSend || m is .Cancel }
-    if s.sheet is .Some(_) { return m is .SheetText { .. } || m is .SheetSend || m is .Cancel }
+    if s.sheet is .Some(_) { return m is .SheetText { .. } || m is .SheetSend || (m is .Wear { .. } && s.sheet is .Some(.Settings { .. })) || m is .Cancel }
+    if m is .Wear { .. } { return false }
     s.menu is .None || m is .Run { .. } || m is .CloseMenu
 }
 

@@ -190,7 +190,7 @@ pub fn TextBox.near(b: TextBox, row: u64, column: f32) -> u64 {
 /// The row at a height in the box, counted from the top of what is in view.
 pub fn TextBox.row_under(b: TextBox, y: f32) -> u64 {
     let at = b.shown.shown()
-    let row = at.anchor.to_i64() + ((y - at.top) / LINE_HEIGHT).floor().to_i64()
+    let row = at.anchor.to_i64() + ((y - at.top) / b.shown.height).floor().to_i64()
     std.num.min(std.num.max(row, 0).to_u64(), b.rows.len() - 1)
 }
 

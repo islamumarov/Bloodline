@@ -2,35 +2,31 @@
 /// questions.
 namespace bloodline
 
-priv const MENU_WIDTH: f32 = 220.0
 priv const MENU_PAD: f32 = 5.0
-priv const MENU_ROW: f32 = 26.0
 /// Room under a menu for the reason why something is off.
 priv const REASON: f32 = 48.0
 
 priv const LEAST_NOTICE: f32 = 44.0
 priv const MOST_NOTICE: f32 = 160.0
-priv const NOTICE_LINE: f32 = 17.0
 
-/// A button of a question with many answers, and the space under it.
-priv const CHOICE: f32 = 34.0
-/// What such a question needs besides these.
+/// What a question with many answers needs besides the buttons for them.
 priv const AROUND_CHOICES: f32 = 260.0
 
 /// As high as the message needs, within reason. The rest can be scrolled to.
 pub fn State.notice_height(s: State) -> f32 {
     let .Some(n) = s.failure else { return 0.0 }
     let text = n.text()
-    let long = std.num.max(((s.size.w - 200.0) / 7.0), 20.0)
+    let z = s.sizes()
+    let long = std.num.max(((s.size.w - 200.0) / 7.0 * 13.0 / z.body), 20.0)
     let lines: f32 = 0.0
     // More than this doesn't fit anyway.
     for line in text.lines() { lines += (line.len().to_f32() / long).floor() + 1.0; if lines > 20.0 { break } }
-    std.num.min(std.num.max(lines * NOTICE_LINE + 16.0, LEAST_NOTICE), MOST_NOTICE)
+    std.num.min(std.num.max(lines * z.notice_line + 16.0, LEAST_NOTICE), MOST_NOTICE)
 }
 
 pub fn draw_notice(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(n) = s.failure else { return }
-    let warn = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
+    let warn = v.style(ui.Style { color: .Some(k.p.wrong), font: ui.Font.sized(k.z.body, 0) })
     v.row("failure", ui.Box { h: .Fixed { pt: s.notice_height() }, gap: 8.0, pad: ui.Insets { left: 16.0, top: 8.0, right: GAP, bottom: 8.0 }, style: k.line }) { mut v =>
         v.scroll("words", ui.Box { h: .Fill }) { mut v =>
             if !n.command.is_empty() { v.text_box("command", visible(n.command), .Fill, .Hug, k.quiet) }
@@ -56,14 +52,14 @@ priv fn Confirm.fits_in_a_row(c: Confirm) -> bool {
 
 pub fn draw_confirm(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(c) = s.confirm else { return }
-    let title = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
-    ui.kit.dialog(mut v, "confirm", true, "", .Dark, .Cancel) { mut v =>
+    let title = v.style(ui.Style { color: .Some(k.p.text), font: ui.Font.sized(k.z.strong, ui.FACE_SEMIBOLD) })
+    k.dialog(mut v, "confirm") { mut v =>
         // The toolkit's title doesn't wrap, and a name can be long.
         v.text_box("title", c.title, .Fill, .Hug, title)
         v.text_box("body", c.body, .Fill, .Hug, k.quiet)
         if !c.fits_in_a_row() {
-            let rows = (c.more.len() + 1).to_f32() * CHOICE - 8.0
-            v.scroll("choices", ui.Box { h: .Fixed { pt: std.num.min(rows, std.num.max(s.size.h - AROUND_CHOICES, CHOICE)) }, gap: 8.0 }) { mut v =>
+            let rows = (c.more.len() + 1).to_f32() * k.z.choice - 8.0
+            v.scroll("choices", ui.Box { h: .Fixed { pt: std.num.min(rows, std.num.max(s.size.h - AROUND_CHOICES, k.z.choice)) }, gap: 8.0 }) { mut v =>
                 k.button(mut v, "yes", c.verb, .Main, true, .Confirm, .Fill)
                 for i in 0..c.more.len() { k.button(mut v, "more-$i", c.more[i].verb, .Plain, true, .Choose { at: i }, .Fill) }
             }
@@ -81,8 +77,8 @@ pub fn draw_confirm(s: State, k: Look, mut v: ui.View<Msg>) {
 /// What Git is in the middle of, and the two ways out.
 pub fn draw_banner(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(text) = s.banner() else { return }
-    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3b1d1d, 1.0)), border: .Some(k.theme.accent), border_w: 1.0, radius: 8.0 })
-    v.row("banner", ui.Box { h: .Fixed { pt: BANNER_HEIGHT }, pad: ui.Insets { left: GAP, right: GAP, bottom: GAP } }) { mut v =>
+    let ground = v.style(ui.Style { bg: .Some(k.p.banner), border: .Some(k.p.accent), border_w: 1.0, radius: 8.0 })
+    v.row("banner", ui.Box { h: .Fixed { pt: k.z.banner }, pad: ui.Insets { left: GAP, right: GAP, bottom: GAP } }) { mut v =>
         v.row("line", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 2.0 }, style: ground }) { mut v =>
             v.text("text", text, k.plain)
             let why = if v.is_hovered(v.scope_id().child("${Act.Continue}")) { why_not(s, .Continue) } else if v.is_hovered(v.scope_id().child("${Act.Abort}")) { why_not(s, .Abort) } else { "" }
@@ -98,10 +94,10 @@ pub fn draw_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(m) = s.menu else { return }
     let rows: f32 = 0.0
     for a in ACTIONS { if a.menu == .Some(m.menu) { rows += 1.0 } }
-    let x = std.num.max(std.num.min(m.x, s.size.w - MENU_WIDTH - GAP), 0.0)
-    let y = std.num.max(std.num.min(m.y, s.size.h - rows * MENU_ROW - 2.0 * MENU_PAD - REASON), 0.0)
+    let x = std.num.max(std.num.min(m.x, s.size.w - k.z.menu_width - GAP), 0.0)
+    let y = std.num.max(std.num.min(m.y, s.size.h - rows * k.z.menu_row - 2.0 * MENU_PAD - REASON), 0.0)
     let over = v.style(ui.Style { overlay: true, blocks_input: true })
-    let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(k.theme.surface), border: .Some(k.theme.subtle), border_w: 1.0, radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5 })
+    let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(k.p.panel), border: .Some(k.p.edge), border_w: 1.0, radius: 8.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5 })
     v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .CloseMenu)
         v.rect("around", ui.Box { w: .Fill, h: .Fill })
@@ -109,10 +105,10 @@ pub fn draw_menu(s: State, k: Look, mut v: ui.View<Msg>) {
         v.decorative()
         v.col("place", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets { left: x, top: y } }) { mut v =>
             let why = ""
-            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: MENU_WIDTH }, h: .Hug, pad: ui.Insets.xy(MENU_PAD, MENU_PAD) }) { mut v =>
+            v.col("panel", ui.Box { style: panel, w: .Fixed { pt: k.z.menu_width }, h: .Hug, pad: ui.Insets.xy(MENU_PAD, MENU_PAD) }) { mut v =>
                 for a in ACTIONS { if a.menu == .Some(m.menu) { why.push(menu_row(s, k, mut v, a.act)) } }
             }
-            if !why.is_empty() { v.col("why", ui.Box { w: .Fixed { pt: MENU_WIDTH }, h: .Hug }) { mut v => k.tip(mut v, "tip", why) } }
+            if !why.is_empty() { v.col("why", ui.Box { w: .Fixed { pt: k.z.menu_width }, h: .Hug }) { mut v => k.tip(mut v, "tip", why) } }
         }
     }
 }
@@ -120,8 +116,8 @@ pub fn draw_menu(s: State, k: Look, mut v: ui.View<Msg>) {
 priv fn menu_row(s: State, k: Look, mut v: ui.View<Msg>, act: Act) -> str {
     let why = why_not(s, act)
     let on = why.is_empty()
-    let style = v.style(ui.Style { color: .Some(if on { k.theme.text } else { k.theme.subtle }), hover_bg: if on { .Some(k.theme.border) } else { .None }, radius: 5.0, font: ui.Font.sized(13.0, 0), pad: ui.Insets.xy(8.0, 4.0) })
-    v.button_box("$act", menu_label(s, act), .Fill, .Fixed { pt: MENU_ROW }, style, .Run { act })
+    let style = v.style(ui.Style { color: .Some(if on { k.p.text } else { k.p.hint }), hover_bg: if on { .Some(k.p.row_over) } else { .None }, radius: 5.0, font: ui.Font.sized(k.z.body, 0), pad: ui.Insets.xy(8.0, 4.0) })
+    v.button_box("$act", menu_label(s, act), .Fill, .Fixed { pt: k.z.menu_row }, style, .Run { act })
     if v.is_hovered(v.last_id()) { why } else { "" }
 }
 
@@ -131,14 +127,14 @@ pub fn form_field() -> ui.Id { ui.key("layers").child("form").child("center").ch
 pub fn draw_form(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(f) = s.form else { return }
     let branch = f.act == .NewBranch
-    let title = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
-    let wrong = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(12.0, 0) })
-    ui.kit.dialog(mut v, "form", true, "", .Dark, .Cancel) { mut v =>
+    let title = v.style(ui.Style { color: .Some(k.p.text), font: ui.Font.sized(k.z.strong, ui.FACE_SEMIBOLD) })
+    let wrong = v.style(ui.Style { color: .Some(k.p.wrong), font: ui.Font.sized(k.z.quiet, 0) })
+    k.dialog(mut v, "form") { mut v =>
         v.key(.Enter, ui.Mods {}, .FormSend)
         v.text_box("title", if branch { "New branch" } else { "Stash changes" }, .Fill, .Hug, title)
         v.text_box("about", f.about, .Fill, .Hug, k.quiet)
-        let field = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 7.0, focus_for: v.scope_id().child("text"), bg: .Some(k.theme.bg), color: .Some(if f.text.is_empty() { k.theme.subtle } else { k.theme.text }), border_w: 1.0, border: .Some(k.theme.subtle), font: ui.Font.sized(13.0, 0) })
-        v.field("text", if branch { "Name" } else { "Message, if you like" }, f.text, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }, { move text => Msg.FormText { text } })
+        let field = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 7.0, focus_for: v.scope_id().child("text"), bg: .Some(k.p.ground), color: .Some(if f.text.is_empty() { k.p.hint } else { k.p.text }), border_w: 1.0, border: .Some(k.p.edge), font: ui.Font.sized(k.z.body, 0) })
+        v.field("text", if branch { "Name" } else { "Message, if you like" }, f.text, ui.FieldSpec { h: .Fixed { pt: k.z.field }, style: field }, { move text => Msg.FormText { text } })
         if !f.reason.is_empty() { v.text_box("reason", f.reason, .Fill, .Hug, wrong) }
         v.row("buttons", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             k.tick(mut v, "tick", if branch { "Switch to it" } else { "New files too" }, f.tick, true, .FormTick)

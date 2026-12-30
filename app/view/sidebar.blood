@@ -7,7 +7,7 @@ pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
         v.col("parts", ui.Box { h: .Fill }) { mut v =>
             draw_side_rows(s, k, mut v)
             let .Some(on) = s.chosen else { return }
-            v.col("bar", ui.Box { h: .Fixed { pt: SIDE_BAR }, gap: 4.0, justify: .End, pad: ui.Insets { left: 2.0 }, style: k.line }) { mut v =>
+            v.col("bar", ui.Box { h: .Fixed { pt: k.z.side_bar }, gap: 4.0, justify: .End, pad: ui.Insets { left: 2.0 }, style: k.line }) { mut v =>
                 // Its row can be out of sight, in a folded folder, or say no more than "main".
                 let name = if s.chosen_ref() is .Some(r) { r.name.clone() } else if s.chosen_stash() is .Some(t) { t.message.clone() } else { "" }
                 v.row("what", ui.Box { h: .Hug, pad: ui.Insets { left: 6.0, right: 8.0 } }) { mut v => k.name(mut v, "name", name, s.layout().sidebar - 2.0 * CARD_PAD - 16.0, k.quiet) }
@@ -18,13 +18,13 @@ pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
         if !why.is_empty() {
-            v.col("why", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: SIDE_BAR } }) { mut v => k.tip(mut v, "tip", why) }
+            v.col("why", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: k.z.side_bar } }) { mut v => k.tip(mut v, "tip", why) }
         }
     }
 }
 
 priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
-    let current = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
+    let current = v.style(ui.Style { color: .Some(k.p.current), font: ui.Font.sized(k.z.body, 0) })
     // What is left of the card beside the mark and the padding.
     let all = s.layout().sidebar - 2.0 * CARD_PAD - 34.0
     let at = s.side_rows.shown()
@@ -34,11 +34,11 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
             // However deep it is, some of the name has to be seen.
             let indent = std.num.max(std.num.min(depth.to_f32() * INDENT, all - LEAST_NAME), 0.0)
             let room = all - indent
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0 + indent, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else { k.row } }) { mut v =>
+            v.row_ix(row, ui.Box { h: .Fixed { pt: k.z.row }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0 + indent, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else { k.row } }) { mut v =>
                 match s.side[row] {
                     .Title { group, count } => {
-                        v.system_symbol("fold", if s.folded.contains(group) { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.theme.subtle })
-                        k.one_line(mut v, "title", match group { .Branches => "BRANCHES", .Remotes => "REMOTES", .Tags => "TAGS", .Stashes => "STASHES" }, .Fill, k.title)
+                        v.system_symbol("fold", if s.folded.contains(group) { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.p.hint })
+                        k.one_line(mut v, "title", k.section(match group { .Branches => "Branches", .Remotes => "Remotes", .Tags => "Tags", .Stashes => "Stashes" }), .Fill, k.title)
                         v.text("count", "$count", k.title)
                     }
                     .Detached => {
@@ -47,10 +47,10 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
                     }
                     .Folder { group, path, count, current: hides, .. } => {
                         let folded = s.folded_paths.contains(FolderAt { group, path: path.clone() })
-                        v.system_symbol("fold", if folded { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.theme.subtle })
+                        v.system_symbol("fold", if folded { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.p.hint })
                         if hides { v.text("mark", "●", current) }
                         let number = "$count"
-                        let taken = (if hides { 18.0 } else { 0.0 }) + (if folded { v.measure_text(number, ui.Font.sized(11.0, 0)) + 6.0 } else { 0.0 })
+                        let taken = (if hides { 18.0 } else { 0.0 }) + (if folded { v.measure_text(number, ui.Font.sized(k.z.small, 0)) + 6.0 } else { 0.0 })
                         k.name(mut v, "name", last_part(path), room - taken, if hides { current } else { k.plain })
                         if folded { v.text("count", number, k.title) }
                     }
@@ -59,7 +59,7 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
                         let style = if r.current { current } else { k.plain }
                         v.text_box("mark", if r.current { "●" } else { "" }, .Fixed { pt: 12.0 }, .Hug, style)
                         let track = if r.ahead + r.behind > 0 { "↑${r.ahead} ↓${r.behind}" } else { "" }
-                        let taken = if track.is_empty() { 0.0 } else { v.measure_text(track, ui.Font.sized(11.0, 0)) + 6.0 }
+                        let taken = if track.is_empty() { 0.0 } else { v.measure_text(track, ui.Font.sized(k.z.small, 0)) + 6.0 }
                         k.name(mut v, "name", last_part(r.name), room - taken, style)
                         if !track.is_empty() { v.text("track", track, k.title) }
                     }

@@ -1,0 +1,140 @@
+/// The two looks of the app: how big things are, and in which colours.
+namespace bloodline
+
+@derive(Copy, Eq, Show)
+pub enum Skin { Classic, Vein }
+
+/// What the settings call it.
+pub fn Skin.name(k: Skin) -> str { match k { .Classic => "Classic", .Vein => "Vein" } }
+
+/// The look with this name. One nobody knows, perhaps from a later version, is the usual one.
+pub fn skin_named(name: str) -> Skin { if name == "Vein" { .Vein } else { .Classic } }
+
+/// The one in use. While the settings are open it is the one picked there, so closing them without
+/// saving leaves nothing to undo.
+pub fn State.skin(s: State) -> Skin {
+    if s.sheet is .Some(.Settings { look, .. }) { look } else { skin_named(s.kept.settings.look) }
+}
+
+pub fn State.sizes(s: State) -> Sizes { s.skin().sizes() }
+
+/// Everything that differs in size, in points.
+@derive(Copy)
+pub struct Sizes {
+    /// Text: names and messages, quiet words, labels and counts, titles, the start screen's title, code.
+    body: f32, quiet: f32, small: f32, strong: f32, huge: f32, code: f32
+    /// One column of code, about, and one digit of a line number.
+    column: f32, digit: f32
+    /// Heights: a row of a list, a line of code, a line of text in a row, and the fixed parts.
+    row: f32, line: f32, text: f32
+    header: f32, title: f32, banner: f32, side_bar: f32, commit_line: f32
+    /// Buttons, small ones, and the square ones in a row.
+    button: f32, small_button: f32, row_button: f32, mode_button: f32
+    chip: f32, search: f32, field: f32
+    menu_row: f32, menu_width: f32
+    notice_line: f32, choice: f32, recent: f32, shortcut: f32
+    /// The columns for author and age.
+    author: f32, age: f32
+}
+
+pub fn Skin.sizes(k: Skin) -> Sizes {
+    match k {
+        .Classic => Sizes {
+            body: 13.0, quiet: 12.0, small: 11.0, strong: 15.0, huge: 26.0, code: 12.0
+            column: COLUMN, digit: 7.0
+            row: ROW_HEIGHT, line: LINE_HEIGHT, text: 17.0
+            header: HEADER_HEIGHT, title: TITLE_HEIGHT, banner: BANNER_HEIGHT, side_bar: SIDE_BAR, commit_line: COMMIT_LINE
+            button: 26.0, small_button: 18.0, row_button: 20.0, mode_button: 62.0
+            chip: 17.0, search: 28.0, field: 32.0
+            menu_row: 26.0, menu_width: 220.0
+            notice_line: 17.0, choice: 34.0, recent: 46.0, shortcut: 22.0
+            author: 130.0, age: 64.0
+        }
+        .Vein => Sizes {
+            body: 14.0, quiet: 13.0, small: 12.0, strong: 17.0, huge: 28.0, code: 13.0
+            column: 8.0, digit: 7.6
+            row: 30.0, line: 20.0, text: 19.0
+            header: 52.0, title: 34.0, banner: 46.0, side_bar: 58.0, commit_line: 40.0
+            button: 30.0, small_button: 20.0, row_button: 24.0, mode_button: 68.0
+            chip: 20.0, search: 32.0, field: 36.0
+            menu_row: 30.0, menu_width: 240.0
+            notice_line: 18.0, choice: 38.0, recent: 56.0, shortcut: 25.0
+            author: 130.0, age: 70.0
+        }
+    }
+}
+
+/// What a list has until it is told.
+pub fn usual_sizes() -> Sizes { Skin.Classic.sizes() }
+
+/// Everything that differs in colour. The lines of the graph and the colours of code don't.
+@derive(Copy)
+pub struct Paint {
+    ground: ui.Color, panel: ui.Color, border: ui.Color
+    /// Around a field, and around what lies over the window.
+    edge: ui.Color
+    text: ui.Color, quiet: ui.Color
+    /// Words in an empty field, and on a button that is off.
+    hint: ui.Color
+    section: ui.Color
+    /// The main button and the label of the current branch, and that button under the pointer.
+    accent: ui.Color, accent_over: ui.Color
+    /// The current branch, and what went wrong, as text.
+    current: ui.Color, wrong: ui.Color
+    button: ui.Color, button_over: ui.Color
+    /// Small buttons under the pointer. They still have to stand out on a picked row.
+    push_over: ui.Color
+    row_over: ui.Color, picked: ui.Color
+    tip: ui.Color, banner: ui.Color
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+pub fn Skin.paint(k: Skin) -> Paint {
+    match k {
+        .Classic => {
+            let t = ui.Theme.dark()
+            Paint {
+                ground: t.bg, panel: t.surface, border: t.border, edge: t.subtle
+                text: t.text, quiet: t.muted, hint: t.subtle, section: t.subtle
+                accent: t.accent, accent_over: t.accent.with_alpha(0.85), current: t.accent, wrong: t.accent
+                button: t.border, button_over: rgb(0x3f3f46), push_over: rgb(0x52525b)
+                row_over: t.border, picked: rgb(0x3f3f46), tip: rgb(0x3f3f46), banner: rgb(0x3b1d1d)
+            }
+        }
+        .Vein => Paint {
+            ground: rgb(0x0e0809), panel: rgb(0x181011), border: rgb(0x34201f), edge: rgb(0x6b4643)
+            text: rgb(0xf6ecea), quiet: rgb(0xb39a97), hint: rgb(0x9a807d), section: rgb(0xe0716c)
+            accent: rgb(0xc81e1e), accent_over: rgb(0xb01a1a), current: rgb(0xff8a80), wrong: rgb(0xff8a80)
+            button: rgb(0x2c1a1a), button_over: rgb(0x432526), push_over: rgb(0x502627)
+            row_over: rgb(0x261617), picked: rgb(0x3d1a1b), tip: rgb(0x34201f), banner: rgb(0x34181a)
+        }
+    }
+}
+
+/// Puts on another look. What was on screen stays there, although fewer rows may fit.
+pub fn wear(mut s: State, change: (mut State) -> ()) {
+    let pick = s.pick_row()
+    let file = s.file_row()
+    let saw_pick = pick is .Some(row) && s.rows.is_shown(row)
+    let saw_file = file is .Some(row) && s.file_rows.is_shown(row)
+    change(mut s)
+    s.fit()
+    if saw_pick && pick is .Some(row) { s.rows.reveal(row) }
+    if saw_file && file is .Some(row) { s.file_rows.reveal(row) }
+}
+
+priv fn State.pick_row(s: State) -> Option<u64> {
+    let .Commit { id } = s.pick else { return .None }
+    for row in 0..s.rows.count { if s.commit_at(row) is .Some(at) && s.commits[at].id == id { return .Some(row) } }
+    .None
+}
+
+priv fn State.file_row(s: State) -> Option<u64> {
+    if s.pick != .WorkingTree { return s.file }
+    let .Some(w) = s.work else { return .None }
+    for row in 0..s.work_rows.len() {
+        if s.work_rows[row] is .File { staged, at } && staged == w.staged && s.status is .Some(status) && status.entries[at].path == w.path { return .Some(row) }
+    }
+    .None
+}

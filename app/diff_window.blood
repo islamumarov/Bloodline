@@ -21,6 +21,7 @@ pub struct DiffWindow {
     origin: Option<ui.app.Point> = .None
     /// As in `State`.
     focused: bool = true
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
 }
 
 /// A diff and how it is looked at.
@@ -36,12 +37,25 @@ pub struct DiffPane {
     force: bool = false
     mode: DiffMode = .Unified
     rows: RowList = RowList { height: LINE_HEIGHT }
+    z: Sizes = usual_sizes()
     /// How far the lines are scrolled sideways, in columns.
     left: f32 = 0.0
     width: f32 = 0.0
     selection: Option<LineSelection> = .None
     /// Comparing a working file again.
     run: Refresh = Refresh {}
+}
+
+pub fn DiffPane.wear(mut p: DiffPane, z: Sizes) {
+    p.z = z
+    p.rows.set_height(z.line)
+}
+
+/// Gives the diff all of the window but its title.
+pub fn DiffWindow.fit(mut w: DiffWindow, z: Sizes) {
+    w.pane.wear(z)
+    // It has no size before it is open.
+    if w.size.w > 0.0 { w.pane.resize(w.size.w - 2.0 * CARD_PAD, w.size.h - 2.0 * CARD_PAD - z.title) }
 }
 
 pub fn DiffPane.resize(mut p: DiffPane, w: f32, h: f32) {
@@ -75,7 +89,7 @@ pub fn DiffPane.show(mut p: DiffPane, move painted: Painted) {
 
 pub fn DiffPane.wheel(mut p: DiffPane, dx: f32, dy: f32) {
     // A finger never moves exactly straight. Only the larger part counts.
-    if dx.abs() > dy.abs() { p.left += dx / COLUMN; p.hold_left() } else { p.rows.scroll_by(dy) }
+    if dx.abs() > dy.abs() { p.left += dx / p.z.column; p.hold_left() } else { p.rows.scroll_by(dy) }
 }
 
 pub fn DiffPane.select(mut p: DiffPane, row: u64, right: bool, extend: bool) {
@@ -128,6 +142,7 @@ fn open_diff(mut s: State, move source: DiffSource) -> Vec<Do> {
         return if s.windows[at].pane.failed is .Some(_) { read_window(mut s, at) } else { [] }
     }
     s.windows.push(DiffWindow { id, source, pane: DiffPane { mode: s.diff.mode } })
+    s.windows[s.windows.len() - 1].fit(s.sizes())
     read_window(mut s, s.windows.len() - 1)
 }
 
@@ -232,7 +247,8 @@ fn in_window(mut s: State, id: u64, move m: Msg) -> Vec<Do> {
         .Run { act: .ToggleDiffMode } => { let split = s.windows[at].pane.mode == .Split; s.windows[at].pane.switch_to(if split { .Unified } else { .Split }) }
         .Run { act: .Copy } => { let text = s.windows[at].pane.copied(); copy(mut s, text) }
         .Resized { w, h, focused } => {
-            s.windows[at].pane.resize(w - 2.0 * CARD_PAD, h - 2.0 * CARD_PAD - TITLE_HEIGHT)
+            s.windows[at].size = ui.Size { w, h }
+            s.windows[at].fit(s.sizes())
             let back = focused && !s.windows[at].focused
             s.windows[at].focused = focused
             if back { return come_back(mut s) }

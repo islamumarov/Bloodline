@@ -11,29 +11,27 @@ priv const LABEL_PAD: f32 = 12.0
 priv const ROW_GAP: f32 = 8.0
 /// Room for "+12".
 priv const MORE: f32 = 30.0
-priv const AUTHOR: f32 = 130.0
-priv const AGE: f32 = 64.0
 
 pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
     let chips = Chips.new(k, mut v)
     let at = s.rows.shown()
     let l = s.layout()
     // What labels and subject share, but for the graph.
-    let shared = l.files + GAP + l.diff - 2.0 * CARD_PAD - 16.0 - AUTHOR - AGE - 3.0 * ROW_GAP
+    let shared = l.files + GAP + l.diff - 2.0 * CARD_PAD - 16.0 - k.z.author - k.z.age - 3.0 * ROW_GAP
     v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
         for row in at.first..at.end {
             let .Some(i) = s.commit_at(row) else { continue }
             let c = s.commits[i]
             let picked = s.pick is .Commit { id } && id == c.id
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }, style: if picked { k.picked } else { k.row } }) { mut v =>
+            v.row_ix(row, ui.Box { h: .Fixed { pt: k.z.row }, gap: ROW_GAP, align: .Center, pad: ui.Insets { left: 6.0, right: 10.0 }, style: if picked { k.picked } else { k.row } }) { mut v =>
                 let alone = !s.query.is_empty()
                 let left = shared - if alone { LANE } else { graph_width(s.lines[i]) }
-                draw_graph(s.lines[i], alone, mut v)
+                draw_graph(k, s.lines[i], alone, mut v)
                 // The subject keeps half of it, or a few words where there is plenty.
                 draw_labels(s, k, chips, c.id, std.num.max(left * 0.5, left - 320.0), mut v)
                 k.one_line(mut v, "subject", c.subject, .Fill, k.plain)
-                k.one_line(mut v, "author", c.author, .Fixed { pt: AUTHOR }, k.quiet)
-                k.one_line(mut v, "time", ago(s.now, c.time), .Fixed { pt: AGE }, k.quiet)
+                k.one_line(mut v, "author", c.author, .Fixed { pt: k.z.author }, k.quiet)
+                k.one_line(mut v, "time", ago(s.now, c.time), .Fixed { pt: k.z.age }, k.quiet)
             }
             v.on_click(.Row { part: .History, row })
         }
@@ -43,17 +41,17 @@ pub fn draw_history(s: State, k: Look, mut v: ui.View<Msg>) {
 pub fn graph_width(g: bloodline.core.GraphRow) -> f32 { std.num.min(g.width, MAX_LANES).to_f32() * LANE }
 
 /// The lanes beside one commit. `alone` draws only its dot, for when its neighbours are hidden.
-priv fn draw_graph(g: bloodline.core.GraphRow, alone: bool, mut v: ui.View<Msg>) {
-    v.canvas_static("graph", ui.Size { w: if alone { LANE } else { graph_width(g) }, h: ROW_HEIGHT }) { mut c => paint_graph(g, alone, mut c) }
+priv fn draw_graph(k: Look, g: bloodline.core.GraphRow, alone: bool, mut v: ui.View<Msg>) {
+    v.canvas_static("graph", ui.Size { w: if alone { LANE } else { graph_width(g) }, h: k.z.row }) { mut c => paint_graph(g, alone, mut c, k.z.row) }
 }
 
 /// A canvas takes 256 strokes at most. With at most `MAX_LANES` columns and two strokes for a
 /// curve, a row stays below that.
-pub fn paint_graph(g: bloodline.core.GraphRow, alone: bool, mut c: ui.canvas.Ctx) {
-    let middle = ROW_HEIGHT / 2.0
+pub fn paint_graph(g: bloodline.core.GraphRow, alone: bool, mut c: ui.canvas.Ctx, height: f32 = ROW_HEIGHT) {
+    let middle = height / 2.0
     if !alone {
         for l in g.top { half(mut c, l, 0.0, middle) }
-        for l in g.bottom { half(mut c, l, middle, ROW_HEIGHT) }
+        for l in g.bottom { half(mut c, l, middle, height) }
     }
     let dot = ui.canvas.Pt.new(if alone { LANE / 2.0 } else { lane_x(g.node) }, middle)
     // An arc as thick as it is wide is a full disc.
@@ -78,29 +76,30 @@ priv fn half(mut c: ui.canvas.Ctx, l: bloodline.core.GraphLine, y0: f32, y1: f32
 @derive(Copy)
 priv struct Chip { box: ui.StyleId, text: ui.StyleId }
 
-priv struct Chips { current: Chip, branch: Chip, remote: Chip, tag: Chip }
+priv struct Chips { z: Sizes, current: Chip, branch: Chip, remote: Chip, tag: Chip }
 
 priv fn Chips.new(k: Look, mut v: ui.View<Msg>) -> Chips {
     let none = ui.Color.clear()
     Chips {
-        current: chip(mut v, k.theme.accent, k.theme.accent, k.theme.text)
-        branch: chip(mut v, k.theme.border, k.theme.subtle, k.theme.text)
-        remote: chip(mut v, none, k.theme.subtle, k.theme.muted)
-        tag: chip(mut v, none, lane_color(2), lane_color(2))
+        z: k.z
+        current: chip(k, mut v, k.p.accent, k.p.accent, k.p.text)
+        branch: chip(k, mut v, k.p.button, k.p.edge, k.p.text)
+        remote: chip(k, mut v, none, k.p.edge, k.p.quiet)
+        tag: chip(k, mut v, none, lane_color(2), lane_color(2))
     }
 }
 
-priv fn chip(mut v: ui.View<Msg>, ground: ui.Color, edge: ui.Color, ink: ui.Color) -> Chip {
+priv fn chip(k: Look, mut v: ui.View<Msg>, ground: ui.Color, edge: ui.Color, ink: ui.Color) -> Chip {
     Chip {
         box: v.style(ui.Style { bg: .Some(ground), border: .Some(edge), border_w: 1.0, radius: 5.0 })
-        text: v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(11.0, 0) })
+        text: v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(k.z.small, 0) })
     }
 }
 
 /// `width` is all the room the label has.
-priv fn draw_chip(mut v: ui.View<Msg>, n: u64, name: str, width: f32, c: Chip) {
-    let text = shorten(name, v.measure_text(name, ui.Font.sized(11.0, 0)), width - LABEL_PAD)
-    v.row_at("label", n, ui.Box { w: .Hug, h: .Fixed { pt: 17.0 }, align: .Center, pad: ui.Insets.xy(LABEL_PAD / 2.0, 0.0), style: c.box }) { mut v => v.text("name", text, c.text) }
+priv fn draw_chip(mut v: ui.View<Msg>, n: u64, name: str, width: f32, c: Chip, z: Sizes) {
+    let text = shorten(name, v.measure_text(name, ui.Font.sized(z.small, 0)), width - LABEL_PAD)
+    v.row_at("label", n, ui.Box { w: .Hug, h: .Fixed { pt: z.chip }, align: .Center, pad: ui.Insets.xy(LABEL_PAD / 2.0, 0.0), style: c.box }) { mut v => v.text("name", text, c.text) }
 }
 
 /// How wide each label may be, for those that are drawn. The first one always is.
@@ -124,7 +123,7 @@ pub fn fit_labels(widths: Vec<f32>, room: f32) -> Vec<f32> {
 priv fn draw_labels(s: State, k: Look, chips: Chips, id: str, room: f32, mut v: ui.View<Msg>) {
     let left = room
     if is_detached(s) && s.head is .Some(h) && h == id {
-        draw_chip(mut v, MAX_LABELS, "HEAD", LEAST_LABEL, chips.current)
+        draw_chip(mut v, MAX_LABELS, "HEAD", LEAST_LABEL, chips.current, chips.z)
         left -= LEAST_LABEL
     }
     let .Some(on) = s.labels.get_view_str(id) else { return }
@@ -133,12 +132,12 @@ priv fn draw_labels(s: State, k: Look, chips: Chips, id: str, room: f32, mut v: 
     // One more than can be drawn tells whether some are left over.
     for n in 0..std.num.min(on.len(), MAX_LABELS + 1) {
         names.push(visible(s.refs[on[n]].name))
-        widths.push(v.measure_text(names[n], ui.Font.sized(11.0, 0)) + LABEL_PAD)
+        widths.push(v.measure_text(names[n], ui.Font.sized(k.z.small, 0)) + LABEL_PAD)
     }
     let fitting = fit_labels(widths, left)
     for n in 0..fitting.len() {
         let r = s.refs[on[n]]
-        draw_chip(mut v, n, names[n], fitting[n], if r.current { chips.current } else { match r.kind { .Branch => chips.branch, .Remote => chips.remote, .Tag => chips.tag } })
+        draw_chip(mut v, n, names[n], fitting[n], if r.current { chips.current } else { match r.kind { .Branch => chips.branch, .Remote => chips.remote, .Tag => chips.tag } }, chips.z)
     }
     if on.len() > fitting.len() { v.text("more", "+${on.len() - fitting.len()}", k.quiet) }
 }

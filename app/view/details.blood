@@ -5,7 +5,7 @@ namespace bloodline
 priv const MAX_MESSAGE: u64 = 20_000
 
 pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
+    v.row("title", ui.Box { h: .Fixed { pt: k.z.title }, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => k.one_line(mut v, "text", files_title(s), .Fill, k.quiet) }
     let .Commit { id } = s.pick else { draw_work_files(s, k, mut v); return }
     let room = s.layout().files - 2.0 * CARD_PAD - 36.0
     let at = s.file_rows.shown()
@@ -13,8 +13,8 @@ pub fn draw_files(s: State, k: Look, mut v: ui.View<Msg>) {
         for row in at.first..at.end {
             let f = s.files[row]
             let (letter, ink) = mark(f.kind)
-            let sign = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(12.0, 0) })
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: if s.file == .Some(row) { k.picked } else { k.row } }) { mut v =>
+            let sign = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(k.z.quiet, 0) })
+            v.row_ix(row, ui.Box { h: .Fixed { pt: k.z.row }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: if s.file == .Some(row) { k.picked } else { k.row } }) { mut v =>
                 v.text_box("kind", letter, .Fixed { pt: 12.0 }, .Hug, sign)
                 k.name(mut v, "path", file_text(f), room, k.plain)
             }

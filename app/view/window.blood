@@ -1,8 +1,8 @@
 namespace bloodline
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let k = Look.new(mut v)
-    let ground = v.style(ui.Style { bg: .Some(k.theme.bg) })
+    let k = Look.new(mut v, s.skin())
+    let ground = v.style(ui.Style { bg: .Some(k.p.ground) })
     shortcuts(s, mut v)
     v.stack("layers", ui.Box.fill()) { mut v =>
         v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
@@ -34,12 +34,12 @@ pub fn search_field() -> ui.Id { ui.key("layers").child("window").child("header"
 priv const HEADER: [Act; 5] = [.Fetch, .Pull, .Push, .NewBranch, .StashSave]
 
 priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
-    let branch = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
-    v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
+    let branch = v.style(ui.Style { color: .Some(k.p.current), font: ui.Font.sized(k.z.body, 0) })
+    v.row("header", ui.Box { h: .Fixed { pt: k.z.header }, gap: 12.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
         if s.screen == .Main && s.place is .Some(p) {
-            v.row("home", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: k.push }) { mut v =>
+            v.row("home", ui.Box { w: .Hug, h: .Fixed { pt: k.z.search }, gap: 5.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: k.push }) { mut v =>
                 v.text("name", visible(last_part(p.root)), k.strong)
-                v.system_symbol("more", "chevron.down", 12.0, 9.0, 0u8, .Color { color: k.theme.muted })
+                v.system_symbol("more", "chevron.down", 12.0, 9.0, 0u8, .Color { color: k.p.quiet })
             }
             v.on_click(.Home)
             v.describe_click_label("Open another repository")
@@ -57,7 +57,7 @@ priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
             // Left of the others, so none of them moves when it comes.
             if s.net is .Some(_) { let _ = act_button(s, k, mut v, .Cancel, .Plain) }
             for act in HEADER { let _ = act_button(s, k, mut v, act, .Plain) }
-            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: std.num.max(std.num.min(s.size.w - 780.0, 240.0), 120.0) }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
+            v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: std.num.max(std.num.min(s.size.w - 780.0, 240.0), 120.0) }, h: .Fixed { pt: k.z.search }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
         }
     }
 }
@@ -65,7 +65,7 @@ priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
 /// While the field is empty it shows a hint, which mustn't look like something typed.
 priv fn field_style(mut v: ui.View<Msg>, k: Look, empty: bool) -> ui.StyleId {
     let id = v.scope_id().child("search")
-    v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), radius: 7.0, focus_for: id, bg: .Some(k.theme.surface), color: .Some(if empty { k.theme.subtle } else { k.theme.text }), border_w: 1.0, border: .Some(k.theme.border), font: ui.Font.sized(12.0, 0) })
+    v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), radius: 7.0, focus_for: id, bg: .Some(k.p.panel), color: .Some(if empty { k.p.hint } else { k.p.text }), border_w: 1.0, border: .Some(k.p.border), font: ui.Font.sized(k.z.quiet, 0) })
 }
 
 /// The last part of a path.
@@ -86,14 +86,14 @@ priv fn draw_body(s: State, k: Look, mut v: ui.View<Msg>) {
         card(k, mut v, "sidebar", .Fixed { pt: l.sidebar }, .Fill, .Sidebar, s.side_rows, 0.0) { mut v => draw_sidebar(s, k, mut v) }
         divider(s, mut v, .Sidebar)
         v.col("main", ui.Box { h: .Fill }) { mut v =>
-            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History, s.rows, ROW_HEIGHT) { mut v =>
+            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History, s.rows, k.z.row) { mut v =>
                 draw_worktree_row(s, k, mut v)
                 draw_history(s, k, mut v)
             }
             divider(s, mut v, .History)
             v.row("details", ui.Box { h: .Fixed { pt: l.details } }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed { pt: l.files }, h: .Fill, gap: GAP }) { mut v =>
-                    card(k, mut v, "files", .Fill, .Fill, .Files, s.file_rows, TITLE_HEIGHT) { mut v => draw_files(s, k, mut v) }
+                    card(k, mut v, "files", .Fill, .Fill, .Files, s.file_rows, k.z.title) { mut v => draw_files(s, k, mut v) }
                     v.col("message", ui.Box { h: .Fixed { pt: l.message }, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => if s.pick == .WorkingTree { draw_commit_box(s, k, mut v) } else { draw_message(s, k, mut v) } }
                 }
                 divider(s, mut v, .Files)

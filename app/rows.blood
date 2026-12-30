@@ -24,6 +24,22 @@ pub fn RowList.resize(mut l: RowList, view: f32) {
     l.move_to(l.offset)
 }
 
+/// Rows of another height, with the same one still first.
+pub fn RowList.set_height(mut l: RowList, height: f32) {
+    if l.height == height { return }
+    let row = l.offset / l.unit()
+    let part = (l.offset % l.unit()).to_f32() / l.unit().to_f32()
+    l.height = height
+    // It may be too far down for the old view. `resize` comes next and puts that right.
+    l.offset = row * l.unit() + (part * l.unit().to_f32()).to_i64()
+}
+
+/// Whether some of `row` is on screen.
+pub fn RowList.is_shown(l: RowList, row: u64) -> bool {
+    let top = row.to_i64() * l.unit() - l.offset
+    row < l.count && top + l.unit() > 0 && top < (l.view * UNIT).to_i64()
+}
+
 pub fn RowList.at_end(l: RowList) -> bool { l.offset >= l.count.to_i64() * l.unit() - (l.view * UNIT).to_i64() }
 
 /// Another list in the same place, from the top.

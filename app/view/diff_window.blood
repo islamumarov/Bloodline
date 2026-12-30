@@ -5,7 +5,7 @@ pub fn draw_diff_window(s: State, id: u64, mut v: ui.View<Msg>) {
     // It is drawn once more after it was closed.
     let .Some(at) = s.window_at(id) else { return }
     let w = s.windows[at]
-    let k = Look.new(mut v)
+    let k = Look.new(mut v, s.skin())
     let win = Win.Diff { id }
     let p = w.pane
     for a in ACTIONS { if (a.act == .Copy || a.act == .ToggleDiffMode) && a.key is .Some((key, mods)) { v.key(key, mods, win.send(.Run { act: a.act })) } }
@@ -15,10 +15,10 @@ pub fn draw_diff_window(s: State, id: u64, mut v: ui.View<Msg>) {
     }
     let modes = if p.painted is .Some(d) { new_mode(d.diff) } else { "" }
     let clear = visible(name)
-    let full = v.measure_text(clear, ui.Font.sized(13.0, 0))
-    let room = std.num.max(p.width - WINDOW_BUTTONS - VERSION - 2.0 * MODE_BUTTON - 24.0 - (if modes.is_empty() { 0.0 } else { MODES }), 0.0)
-    v.col("window", ui.Box { h: .Fill, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: v.style(ui.Style { bg: .Some(k.theme.surface) }) }) { mut v =>
-        v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, gap: 2.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS - CARD_PAD, right: 2.0 } }) { mut v =>
+    let full = v.measure_text(clear, ui.Font.sized(k.z.body, 0))
+    let room = std.num.max(p.width - WINDOW_BUTTONS - VERSION - 2.0 * k.z.mode_button - 24.0 - (if modes.is_empty() { 0.0 } else { MODES }), 0.0)
+    v.col("window", ui.Box { h: .Fill, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: v.style(ui.Style { bg: .Some(k.p.panel) }) }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed { pt: k.z.title }, gap: 2.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS - CARD_PAD, right: 2.0 } }) { mut v =>
             k.one_line(mut v, "file", shorten(clear, full, room), .Fixed { pt: std.num.min(full + 10.0, room) }, k.plain)
             // The title of a window isn't shown on macOS, and two windows can have the same file.
             v.text("version", w.source.version(), k.quiet)

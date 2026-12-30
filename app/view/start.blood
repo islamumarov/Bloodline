@@ -2,11 +2,9 @@
 namespace bloodline
 
 priv const START_WIDTH: f32 = 560.0
-priv const RECENT_ROW: f32 = 46.0
-priv const SHORTCUT_ROW: f32 = 22.0
 
 pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
-    let big = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD) })
+    let big = v.style(ui.Style { color: .Some(k.p.text), font: ui.Font.sized(k.z.huge, ui.FACE_SEMIBOLD) })
     let back = s.place is .Some(_)
     // Back to the repository that is still open.
     if back { v.key(.Escape, ui.Mods {}, .Home) }
@@ -21,7 +19,7 @@ pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
                 k.one_line(mut v, "why", why_not_open(s), .Fill, k.quiet)
             }
             if s.kept.settings.recent.len() == 0 { return }
-            v.text("recent", "RECENT", k.title)
+            v.text("recent", k.section("Recent"), k.title)
             v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
                 for i in 0..s.kept.settings.recent.len() { recent_row(s, k, mut v, i, s.kept.settings.recent[i]) }
             }
@@ -31,13 +29,13 @@ pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn recent_row(s: State, k: Look, mut v: ui.View<Msg>, i: u64, path: str) {
     let gone = s.kept.missing.contains(path)
-    let faint = v.style(ui.Style { color: .Some(k.theme.subtle), font: ui.Font.sized(13.0, 0) })
-    v.row_ix(i, ui.Box { h: .Fixed { pt: RECENT_ROW }, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 }, style: if gone { k.line } else { k.row } }) { mut v =>
+    let faint = v.style(ui.Style { color: .Some(k.p.hint), font: ui.Font.sized(k.z.body, 0) })
+    v.row_ix(i, ui.Box { h: .Fixed { pt: k.z.recent }, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 }, style: if gone { k.line } else { k.row } }) { mut v =>
         v.col("words", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
             k.one_line(mut v, "name", last_part(path), .Fill, if gone { faint } else { k.plain })
             k.name(mut v, "path", if gone { "This folder isn't there any more: $path" } else { path.clone() }, START_WIDTH - 60.0, k.quiet)
         }
-        v.row("remove", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: k.push }) { mut v => v.system_symbol("symbol", "xmark", 14.0, 10.0, 0u8, .Color { color: k.theme.muted }) }
+        v.row("remove", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: k.push }) { mut v => v.system_symbol("symbol", "xmark", 14.0, 10.0, 0u8, .Color { color: k.p.quiet }) }
         v.on_click(.DropRecent { path: path.clone() })
         v.describe_click_label("Remove ${visible(path)} from the list")
     }
@@ -49,17 +47,19 @@ pub fn sheet_field() -> ui.Id { ui.key("layers").child("sheet").child("center").
 
 pub fn draw_sheet(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(sheet) = s.sheet else { return }
-    let title = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
-    let wrong = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(12.0, 0) })
-    ui.kit.dialog(mut v, "sheet", true, "", .Dark, .Cancel) { mut v =>
+    let title = v.style(ui.Style { color: .Some(k.p.text), font: ui.Font.sized(k.z.strong, ui.FACE_SEMIBOLD) })
+    let wrong = v.style(ui.Style { color: .Some(k.p.wrong), font: ui.Font.sized(k.z.quiet, 0) })
+    k.dialog(mut v, "sheet") { mut v =>
         match sheet {
-            .Settings { editor, git, reason } => {
+            .Settings { editor, git, look, reason } => {
                 v.key(.Enter, ui.Mods {}, .SheetSend)
                 v.text_box("title", "Settings", .Fill, .Hug, title)
                 v.text_box("editor-about", "Editor: a command, such as code or subl -w. Without one, files open in the Mac's own text editor.", .Fill, .Hug, k.quiet)
                 sheet_text(k, mut v, "editor", "Editor command", editor, .Editor)
                 v.text_box("git-about", "Git: a name, or a whole path. A new one is used from the next start.", .Fill, .Hug, k.quiet)
                 sheet_text(k, mut v, "git", "git", git, .Git)
+                v.text_box("look-about", "Appearance", .Fill, .Hug, k.quiet)
+                v.row("looks", ui.Box { h: .Hug, gap: 8.0 }) { mut v => for skin in [Skin.Classic, Skin.Vein] { look_button(k, mut v, skin, skin == look) } }
                 if !reason.is_empty() { v.text_box("reason", reason, .Fill, .Hug, wrong) }
                 v.row("buttons", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
                     k.button(mut v, "cancel", "Cancel", .Plain, true, .Cancel)
@@ -72,10 +72,10 @@ pub fn draw_sheet(s: State, k: Look, mut v: ui.View<Msg>) {
                 for a in ACTIONS { if a.key is .Some((key, mods)) { all.push((a.label.clone(), key_text(key, mods))) } }
                 all.push(("Move through a list", "↑ ↓"))
                 all.push(("Close a dialog", "Esc"))
-                v.scroll("list", ui.Box { h: .Fixed { pt: std.num.min(all.len().to_f32() * SHORTCUT_ROW, std.num.max(s.size.h - 180.0, SHORTCUT_ROW)) } }) { mut v =>
+                v.scroll("list", ui.Box { h: .Fixed { pt: std.num.min(all.len().to_f32() * k.z.shortcut, std.num.max(s.size.h - 180.0, k.z.shortcut)) } }) { mut v =>
                     for i in 0..all.len() {
                         let (label, keys) = all[i]
-                        v.row_ix(i, ui.Box { h: .Fixed { pt: SHORTCUT_ROW }, align: .Center }) { mut v =>
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: k.z.shortcut }, align: .Center }) { mut v =>
                             k.one_line(mut v, "label", label, .Fill, k.plain)
                             v.text("keys", keys, k.quiet)
                         }
@@ -87,7 +87,23 @@ pub fn draw_sheet(s: State, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
+/// A look to pick, with its colours: the ground, the panels, the accent.
+priv fn look_button(k: Look, mut v: ui.View<Msg>, skin: Skin, picked: bool) {
+    let p = skin.paint()
+    let box = v.style(ui.Style { bg: .Some(if picked { k.p.picked } else { k.p.ground }), hover_bg: .Some(if picked { k.p.picked } else { k.p.row_over }), border: .Some(if picked { k.p.current } else { k.p.edge }), border_w: 1.0, radius: 7.0 })
+    v.row(skin.name(), ui.Box { w: .Fill, h: .Fixed { pt: k.z.field }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: box }) { mut v =>
+        v.row("colours", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            for (key, c) in [("ground", p.ground), ("picked", p.picked), ("accent", p.accent)] {
+                v.rect(key, ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { bg: .Some(c), border: .Some(k.p.edge), border_w: 1.0, radius: 3.0 }) })
+            }
+        }
+        v.text("name", skin.name(), k.plain)
+    }
+    v.on_click(.Wear { skin })
+    v.describe_switch(picked)
+}
+
 priv fn sheet_text(k: Look, mut v: ui.View<Msg>, key: str, label: str, text: str, field: SheetField) {
-    let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 7.0, focus_for: v.scope_id().child(key), bg: .Some(k.theme.bg), color: .Some(if text.is_empty() { k.theme.subtle } else { k.theme.text }), border_w: 1.0, border: .Some(k.theme.subtle), font: ui.Font.sized(13.0, 0) })
-    v.field(key, label, text, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style }, { move text => Msg.SheetText { field, text } })
+    let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 7.0, focus_for: v.scope_id().child(key), bg: .Some(k.p.ground), color: .Some(if text.is_empty() { k.p.hint } else { k.p.text }), border_w: 1.0, border: .Some(k.p.edge), font: ui.Font.sized(k.z.body, 0) })
+    v.field(key, label, text, ui.FieldSpec { h: .Fixed { pt: k.z.field }, style }, { move text => Msg.SheetText { field, text } })
 }

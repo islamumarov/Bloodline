@@ -1,0 +1,158 @@
+/// The two looks, and choosing between them.
+namespace bloodline
+
+/// A state in the Vein look, as after a start with it in the settings.
+priv fn in_vein(move s: State) -> State {
+    s.kept.settings.look = "Vein"
+    s.kept.saved.look = "Vein"
+    s.fit()
+    s
+}
+
+/// `n` commits in a line, c0 on top.
+priv fn long_line(n: u64) -> State {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let part: Vec<bloodline.core.Commit> = []
+    for i in 0..n { part.push(child("c$i", "c${i + 1}")) }
+    let _ = apply(mut s, .History { seq: 1, part })
+    let _ = apply(mut s, .HistoryDone { seq: 1 })
+    s
+}
+
+test "an unknown look is Classic" {
+    assert skin_named("Vein") == .Vein && skin_named("Classic") == .Classic && skin_named("") == .Classic && skin_named("Marble") == .Classic
+    assert Settings {}.look == "Classic" && State.new().skin() == .Classic
+}
+
+test "a look is shown at once, and Cancel goes back" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Settings })
+    let w = scene(s)
+    assert says(w, "Appearance") && says(w, "Classic")
+    click_on(mut w, mut s, "Vein")?
+    assert s.skin() == .Vein && s.rows.height == 30.0 && s.to_save().look == "Classic"
+    let _ = update(mut s, .Cancel)
+    assert s.skin() == .Classic && s.rows.height == ROW_HEIGHT && s.side_rows.height == ROW_HEIGHT && s.diff.rows.height == LINE_HEIGHT
+}
+
+test "Save keeps the look, and it is there at the next start" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Settings })
+    let _ = update(mut s, .Wear { skin: .Vein })
+    // Typing in a field, or a wrong path, doesn't lose it.
+    let _ = update(mut s, .SheetText { field: .Git, text: "bin/git" })
+    let _ = update(mut s, .SheetSend)
+    assert s.sheet is .Some(_) && s.skin() == .Vein
+    let _ = update(mut s, .SheetText { field: .Git, text: "git" })
+    let _ = update(mut s, .SheetSend)
+    assert s.sheet is .None && s.skin() == .Vein && s.to_save().look == "Vein"
+    let next = State.with(s.to_save())
+    let _ = update(mut next, .Resized { w: 1000.0, h: 800.0 })
+    assert next.skin() == .Vein && next.rows.height == 30.0
+    // Another repository starts over, but not the look.
+    let _ = apply(mut next, .Opened { place: some_place("/other") })
+    assert next.rows.height == 30.0 && next.message.shown.height == 20.0 && next.diff.rows.height == 20.0
+}
+
+test "the look can't change without the dialog" {
+    let s = filled()
+    let _ = update(mut s, .Wear { skin: .Vein })
+    assert s.skin() == .Classic
+}
+
+test "another look keeps the first row on screen, and a pick that was in view" {
+    let s = long_line(300)
+    let _ = update(mut s, .Wheel { part: .History, dy: 100.0 * ROW_HEIGHT + 12.0 })
+    let last = s.rows.shown().anchor + (s.rows.view / ROW_HEIGHT).to_u64() - 1
+    let _ = update(mut s, .Run { act: .Settings })
+    let _ = update(mut s, .Wear { skin: .Vein })
+    assert s.rows.shown().anchor == 100
+    let _ = update(mut s, .Cancel)
+    assert s.rows.shown().anchor == 100
+    let _ = update(mut s, .Row { part: .History, row: last })
+    let _ = update(mut s, .Run { act: .Settings })
+    let _ = update(mut s, .Wear { skin: .Vein })
+    assert s.rows.is_shown(last)
+    // One that was out of sight doesn't pull the list to it.
+    let _ = update(mut s, .Cancel)
+    let _ = update(mut s, .Wheel { part: .History, dy: -100.0 * ROW_HEIGHT })
+    let first = s.rows.shown().anchor
+    let _ = update(mut s, .Run { act: .Settings })
+    let _ = update(mut s, .Wear { skin: .Vein })
+    assert s.rows.shown().anchor == first
+}
+
+test "a click hits the row that is drawn, in both looks" {
+    for vein in [false, true] {
+        let s = long_line(60)
+        if vein { s = in_vein(move s) }
+        let w = scene(s)
+        click_on(mut w, mut s, "subject of c7")?
+        assert s.pick == .Commit { id: "c7" }
+        let at = only(w, "subject of c5")?
+        right_click(mut w, mut s, at.x + 2.0, at.y)
+        assert s.menu is .Some(_)
+    }
+}
+
+test "the lists end where the state thinks, in both looks" {
+    for skin in [Skin.Classic, Skin.Vein] {
+        let s = filled()
+        if skin == .Vein { s = in_vein(move s) }
+        for size in [ui.Size { w: 1000.0, h: 800.0 }, ui.Size { w: LEAST_WINDOW.w, h: LEAST_WINDOW.h }] {
+            let _ = update(mut s, .Resized { w: size.w, h: size.h })
+            let l = s.layout()
+            let z = s.sizes()
+            assert z.header + l.history + GAP + l.details + GAP == size.h
+            assert s.rows.view == l.history - 2.0 * CARD_PAD - z.row && s.side_rows.view == l.body - 2.0 * CARD_PAD
+            assert s.diff.rows.view + 2.0 * CARD_PAD + z.title == l.details
+            assert s.file_rows.view + 2.0 * CARD_PAD + z.title + GAP + l.message == l.details
+        }
+    }
+}
+
+test "the caret goes where the message is clicked, in Vein too" {
+    let s = in_vein(filled())
+    let _ = update(mut s, .Worktree)
+    typed(mut s, "one\ntwo\nthree")
+    assert s.message.row_under(0.0) == 0 && s.message.row_under(21.0) == 1 && s.message.row_under(39.0) == 1 && s.message.row_under(41.0) == 2
+}
+
+/// How bright a colour is to the eye, from 0 to 1.
+priv fn light(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (light(a) + 0.05, light(b) + 0.05)
+    if x > y { x / y } else { y / x }
+}
+
+test "every text in Vein can be read on what is behind it" {
+    let p = Skin.Vein.paint()
+    let pairs: [(ui.Color, ui.Color); 26] = [
+        (p.text, p.ground), (p.text, p.panel), (p.text, p.picked), (p.text, p.row_over), (p.text, p.button), (p.text, p.button_over), (p.text, p.accent), (p.text, p.accent_over), (p.text, p.tip), (p.text, p.banner)
+        (p.quiet, p.ground), (p.quiet, p.panel), (p.quiet, p.picked), (p.quiet, p.row_over), (p.quiet, p.banner), (p.quiet, p.push_over)
+        (p.hint, p.ground), (p.hint, p.panel), (p.hint, p.button)
+        (p.section, p.panel), (p.section, p.ground)
+        (p.current, p.ground), (p.current, p.panel), (p.current, p.picked), (p.current, p.row_over), (p.wrong, p.panel)
+    ]
+    let least: f32 = 100.0
+    for (ink, ground) in pairs { least = std.num.min(least, contrast(ink, ground)) }
+    assert least >= 4.5
+}
+
+test "Classic keeps its colours" {
+    let p = Skin.Classic.paint()
+    let t = ui.Theme.dark()
+    assert p.ground == t.bg && p.panel == t.surface && p.border == t.border && p.text == t.text && p.quiet == t.muted && p.hint == t.subtle && p.accent == t.accent && p.current == t.accent
+}
+
+test "the fields of the dialogs get the keyboard in Vein too" {
+    let s = in_vein(filled())
+    let _ = update(mut s, .Run { act: .Settings })
+    assert scene(s).slab.v.decl.id.contains(sheet_field())
+    let _ = update(mut s, .Cancel)
+    let _ = update(mut s, .Run { act: .NewBranch })
+    assert scene(s).slab.v.decl.id.contains(form_field())
+}

@@ -54,7 +54,7 @@ pub struct Committing { seq: u64, message: str }
 pub struct Opening { path: str, quiet: bool = false }
 
 /// A dialog that isn't about the repository.
-pub enum Sheet { Settings { editor: str, git: str, reason: str }, Shortcuts }
+pub enum Sheet { Settings { editor: str, git: str, look: Skin, reason: str }, Shortcuts }
 
 @derive(Copy, Eq)
 pub enum SheetField { Editor, Git }
@@ -251,6 +251,8 @@ pub enum Msg {
     DropRecent { path: str }
     SheetText { field: SheetField, text: str }
     SheetSend
+    /// A click on a look in the settings.
+    Wear { skin: Skin }
     /// A second has passed since the settings changed for this number.
     Save { seq: u64 }
     CopyNotice
