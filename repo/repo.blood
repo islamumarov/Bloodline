@@ -12,10 +12,11 @@ pub shareable service Repo {
     fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault }
     /// The commit that is checked out, or none in a repository without commits.
     fn head(place: Place) -> Option<str> fails { Fault }
-    /// The files a commit touched, compared with its first parent.
-    fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault }
+    /// The files a commit touched, compared with its first parent. This and `commit_diff` can wait for
+    /// the network, so both stop when `halt` says so.
+    fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault }
     /// One of the files a commit touched, before and after. `force` shows it even when it is large.
-    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool) -> bloodline.core.FileDiff fails { Fault }
+    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault }
     /// Ends everything that only reads, now and from now on. For closing the window.
     fn stop()
 }

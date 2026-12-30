@@ -42,6 +42,13 @@ pub fn Git.read(g: Git, root: str, args: [str]) -> Vec<u8> needs { std.sys.Proce
     out
 }
 
+/// Like `read`, but also ends, with `Cancelled`, once `halt` says that nobody waits for it.
+pub fn Git.read_while(g: Git, root: str, args: [str], halt: Halt) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let out: Vec<u8> = []
+    g.follow(root, args, { => halt.stopped() || g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
+    out
+}
+
 /// Ends every `read` and `stream`, running or still to come. Changes to a repository go on.
 pub fn Git.stop(g: Git) { g.stopping.store(true, .Release) }
 

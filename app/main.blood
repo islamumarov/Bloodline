@@ -54,8 +54,8 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
     let _ = q.reads.send(.Open { path: options.path.clone() })
     let over: Option<Part> = .None
     scope {
-        let reader = fork { read_lane(q.reads, out, wake.write) }
-        let lister = fork { read_lane(q.files, out, wake.write) }
+        let reader = fork { read_lane(q.reads, out, wake.write, q.wanted) }
+        let lister = fork { read_lane(q.files, out, wake.write, q.wanted) }
         let historian = fork { history_lane(q.histories, out, wake.write, q.latest) }
         // Opening the window blocks this thread for about 200 ms. With the repository known first,
         // Git reads the history meanwhile and the rows are there almost at once.

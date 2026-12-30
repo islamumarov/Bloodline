@@ -19,7 +19,7 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         bloodline.core.parse_stashes(out) catch { _ => fail unreadable("stashes") }
     }
     fn head(place: Place) -> Option<str> fails { Fault } { read_head(git, place)? }
-    fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault } {
+    fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault } {
         let args: Vec<str> = ["diff-tree", "-r", "-z", "-M"]
         match first_parent {
             .Some(parent) => args.push(parent.clone())
@@ -28,11 +28,15 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         }
         args.push(id.clone())
         // On its own line, so `catch` can't swallow what Git says went wrong.
-        let out = git.read(place.root, args)?
+        let out = git.read_while(place.root, args, halt)?
         bloodline.core.parse_diff_tree(out) catch { _ => fail unreadable("a list of files") }
     }
-    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool) -> bloodline.core.FileDiff fails { Fault } {
-        reader.with({ mut r => read_diff(git, mut r, place, change, force)? })
+    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
+        // Nobody has to wait for the lock while this reads. At worst, a second one opens the packs again.
+        let r = reader.with({ mut r => std.mem.replace(mut r, Reader.new()) })
+        let got = try read_diff(git, mut r, place, change, force, halt)
+        reader.with({ mut kept => kept = move r })
+        got?
     }
     fn stop() { git.stop() }
 }

@@ -57,6 +57,8 @@ priv fn two_hundred(t: TestRepo) needs { std.sys.Env, std.sys.Process } fails { 
 
 /// How many objects the package or the reader gives other bytes for than Git does.
 priv fn differences(t: TestRepo) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault, git.Error, std.sys.IoError } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let all = everything(t)?
     assert all.len() >= 800
     let store = git.object.Store.open_dir("${t.root}/.git/objects", .Sha1)?
@@ -65,7 +67,7 @@ priv fn differences(t: TestRepo) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys
     for s in all {
         let o = store.read(git.Oid.parse(s.id)?)?
         if o.kind.name() != s.kind || o.data != s.bytes { wrong += 1 }
-        if s.kind == "blob" && r.blob(no_git(), t.place(), s.id)? != s.bytes { wrong += 1 }
+        if s.kind == "blob" && r.blob(no_git(), t.place(), s.id, halt)? != s.bytes { wrong += 1 }
     }
     wrong
 }
@@ -82,30 +84,36 @@ test "same bytes as git cat-file" { provide { std.sys.Host } {
 } }
 
 test "finds an object packed after opening" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "first", "one")?
     let first = t.git(["rev-parse", "HEAD:a"])?
     let r = Reader.new()
-    assert r.blob(no_git(), t.place(), first)? == std.bytes.of_str("first")
+    assert r.blob(no_git(), t.place(), first, halt)? == std.bytes.of_str("first")
     let _ = t.commit("a", "second", "two")?
     let second = t.git(["rev-parse", "HEAD:a"])?
     let _ = t.git(["gc", "-q"])?
-    assert r.blob(no_git(), t.place(), second)? == std.bytes.of_str("second")
+    assert r.blob(no_git(), t.place(), second, halt)? == std.bytes.of_str("second")
     // The pack from before is gone, and with it the place the first file was read from.
     let _ = t.commit("a", "third", "three")?
     let _ = t.git(["repack", "-q", "-a", "-d"])?
-    assert r.blob(no_git(), t.place(), first)? == std.bytes.of_str("first")
+    assert r.blob(no_git(), t.place(), first, halt)? == std.bytes.of_str("first")
 } }
 
 test "an all-zero id is an empty file" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let r = Reader.new()
-    assert r.blob(no_git(), t.place(), "0000000000000000000000000000000000000000")?.is_empty()
+    assert r.blob(no_git(), t.place(), "0000000000000000000000000000000000000000", halt)?.is_empty()
 } }
 
 test "switching place reopens the store" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "here", "one")?
@@ -114,13 +122,15 @@ test "switching place reopens the store" { provide { std.sys.Host } {
     std.sys.Fs.write("${t.base}/there", std.bytes.of_str("there"))?
     let there = t.git(["-C", "${t.base}/other", "hash-object", "-w", "${t.base}/there"])?
     let r = Reader.new()
-    assert r.blob(no_git(), t.place(), here)? == std.bytes.of_str("here")
-    assert r.blob(no_git(), place_in("${t.base}/other"), there)? == std.bytes.of_str("there")
-    assert (try r.blob(no_git(), place_in("${t.base}/other"), here)) is .Err(_)
-    assert r.blob(no_git(), t.place(), here)? == std.bytes.of_str("here")
+    assert r.blob(no_git(), t.place(), here, halt)? == std.bytes.of_str("here")
+    assert r.blob(no_git(), place_in("${t.base}/other"), there, halt)? == std.bytes.of_str("there")
+    assert (try r.blob(no_git(), place_in("${t.base}/other"), here, halt)) is .Err(_)
+    assert r.blob(no_git(), t.place(), here, halt)? == std.bytes.of_str("here")
 } }
 
 test "falls back to git" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "packed", "one")?
@@ -128,24 +138,28 @@ test "falls back to git" { provide { std.sys.Host } {
     let _ = t.git(["gc", "-q"])?
     let _ = t.git(["multi-pack-index", "write"])?
     let r = Reader.new()
-    assert r.blob(some_git(t), t.place(), id)? == std.bytes.of_str("packed")
+    assert r.blob(some_git(t), t.place(), id, halt)? == std.bytes.of_str("packed")
     // A clone that borrows from a clone that borrows. The package follows one step only.
     let _ = t.git(["clone", "-q", "--shared", t.root.clone(), "${t.base}/near"])?
     let _ = t.git(["clone", "-q", "--shared", "${t.base}/near", "${t.base}/far"])?
-    assert (try r.blob(no_git(), place_in("${t.base}/far"), id)) is .Err(_)
-    assert r.blob(some_git(t), place_in("${t.base}/far"), id)? == std.bytes.of_str("packed")
+    assert (try r.blob(no_git(), place_in("${t.base}/far"), id, halt)) is .Err(_)
+    assert r.blob(some_git(t), place_in("${t.base}/far"), id, halt)? == std.bytes.of_str("packed")
 } }
 
 test "an id nothing is stored under gives Git's own words" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let r = Reader.new()
-    let got = try r.blob(some_git(t), t.place(), "1234567890123456789012345678901234567890")
+    let got = try r.blob(some_git(t), t.place(), "1234567890123456789012345678901234567890", halt)
     assert got is .Err(.Git { command, output, .. }) && command.starts_with("git cat-file") && output.contains("1234567890")
-    assert (try r.blob(some_git(t), t.place(), "HEAD")) is .Err(.Io { .. })
+    assert (try r.blob(some_git(t), t.place(), "HEAD", halt)) is .Err(.Io { .. })
 } }
 
 test "contents that don't fit their id aren't taken for the file" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "one", "one")?
@@ -158,10 +172,12 @@ test "contents that don't fit their id aren't taken for the file" { provide { st
     std.sys.Fs.remove("$objects/${one[0..2]}/${one[2..]}")?
     std.sys.Fs.write("$objects/${one[0..2]}/${one[2..]}", std.sys.Fs.read("$objects/${two[0..2]}/${two[2..]}")?)?
     let r = Reader.new()
-    assert (try r.blob(no_git(), t.place(), one)) is .Err(.Io { .. })
+    assert (try r.blob(no_git(), t.place(), one, halt)) is .Err(.Io { .. })
 } }
 
 test "a repository with long ids can be read" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let root = "${t.base}/long"
@@ -169,10 +185,12 @@ test "a repository with long ids can be read" { provide { std.sys.Host } {
     std.sys.Fs.write("${t.base}/text", std.bytes.of_str("long"))?
     let id = t.git(["-C", root.clone(), "hash-object", "-w", "${t.base}/text"])?
     let r = Reader.new()
-    assert id.len() == 64 && r.blob(no_git(), place_in(root), id)? == std.bytes.of_str("long")
+    assert id.len() == 64 && r.blob(no_git(), place_in(root), id, halt)? == std.bytes.of_str("long")
 } }
 
 test "a renamed file is compared with its old self" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let one = t.commit("old name", "1\n2\n3\n4\n5\n", "one")?
@@ -182,17 +200,19 @@ test "a renamed file is compared with its old self" { provide { std.sys.Host } {
     let program = "git"
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
-        let renamed = Repo.commit_files(t.place(), two, .Some(one))?
-        let d = Repo.commit_diff(t.place(), renamed[0], false)?
+        let renamed = Repo.commit_files(t.place(), two, .Some(one), halt)?
+        let d = Repo.commit_diff(t.place(), renamed[0], false, halt)?
         assert d.kind == .Renamed && d.old.path == "old name" && d.new.path == "new name" && d.old.id == renamed[0].old_id && d.new.id == renamed[0].new_id
         assert d.old.bytes == std.bytes.of_str("1\n2\n3\n4\n5\n") && d.new.bytes == std.bytes.of_str("1\n2\n3\n4\nfive\n") && d.old.mode == 0o100644
-        let added = Repo.commit_files(t.place(), three, .Some(two))?
-        let e = Repo.commit_diff(t.place(), added[0], false)?
+        let added = Repo.commit_files(t.place(), three, .Some(two), halt)?
+        let e = Repo.commit_diff(t.place(), added[0], false, halt)?
         assert e.kind == .Added && e.old.path == "extra" && e.old.bytes.is_empty() && e.new.bytes == std.bytes.of_str("x\n") && e.whole_only
     }
 } }
 
 test "a large file is shown only when asked for" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let text = ""
@@ -201,13 +221,15 @@ test "a large file is shown only when asked for" { provide { std.sys.Host } {
     let program = "git"
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
-        let f = Repo.commit_files(t.place(), one, .None)?
-        assert Repo.commit_diff(t.place(), f[0], false)?.body is .TooLarge
-        assert Repo.commit_diff(t.place(), f[0], true)?.body is .Text { .. }
+        let f = Repo.commit_files(t.place(), one, .None, halt)?
+        assert Repo.commit_diff(t.place(), f[0], false, halt)?.body is .TooLarge
+        assert Repo.commit_diff(t.place(), f[0], true, halt)?.body is .Text { .. }
     }
 } }
 
 test "a submodule change reads no object" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let gone = "1234567890123456789012345678901234567890"
@@ -215,13 +237,88 @@ test "a submodule change reads no object" { provide { std.sys.Host } {
     let env: Vec<str> = []
     provide { Repo.Live(move program, move env) } {
         let change = bloodline.core.FileChange { path: "lib", kind: .Modified, old_id: gone.clone(), new_id: gone.clone(), old_mode: 0o160000, new_mode: 0o160000 }
-        let d = Repo.commit_diff(t.place(), change, false)?
+        let d = Repo.commit_diff(t.place(), change, false, halt)?
         assert d.body is .Submodule && d.old.id == gone
         // A file that became a submodule. Neither side is worth reading.
         let became = bloodline.core.FileChange { path: "lib", kind: .TypeChanged, old_id: gone.clone(), new_id: gone.clone(), old_mode: 0o100644, new_mode: 0o160000 }
-        assert Repo.commit_diff(t.place(), became, false)?.body is .Submodule
+        assert Repo.commit_diff(t.place(), became, false, halt)?.body is .Submodule
         // The same ids on a plain file are looked for, and a failure gets out.
         let file = bloodline.core.FileChange { path: "lib", kind: .Modified, old_id: gone.clone(), new_id: gone.clone(), old_mode: 0o100644, new_mode: 0o100644 }
-        assert (try Repo.commit_diff(t.place(), file, false)) is .Err(.Io { .. })
+        assert (try Repo.commit_diff(t.place(), file, false, halt)) is .Err(.Io { .. })
+    }
+} }
+
+@timeout(ms: 5000)
+test "a slow file makes way once something else is wanted" { provide { std.sys.Host, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    // `sh cat-file blob ID` runs this. In a clone without file contents, Git goes to the network here.
+    t.write("cat-file", "sleep 7.0417\n")?
+    let latest = std.sync.Atomic.new<u64>(1)
+    let before = std.sys.Clock.now()
+    let change = bloodline.core.FileChange { path: "a", kind: .Modified, old_id: "1234567890123456789012345678901234567890", new_id: "2234567890123456789012345678901234567890", old_mode: 0o100644, new_mode: 0o100644 }
+    provide { Repo.Live("/bin/sh", []) } {
+        scope {
+            let reading = fork { (try Repo.commit_diff(t.place(), change, false, Halt { latest, mine: 1 })) is .Err(.Cancelled) }
+            std.sys.Clock.sleep(std.time.millis(200))
+            latest.store(2, .Release)
+            assert std.tasks.Task.join(move reading) is .Ok(true)
+        }
+    }
+    assert std.sys.Clock.now() - before < 2_000_000_000
+} }
+
+@timeout(ms: 5000)
+test "nothing is read for a request that was replaced while it waited" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.git(["commit", "-q", "--allow-empty", "-m", "one"])?
+    let latest = std.sync.Atomic.new<u64>(2)
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.commit_files(t.place(), "HEAD", .None, Halt { latest, mine: 1 })) is .Err(.Cancelled)
+        // Neither side needs Git here.
+        let zero = "0000000000000000000000000000000000000000"
+        let change = bloodline.core.FileChange { path: "a", kind: .Modified, old_id: zero.clone(), new_id: zero, old_mode: 0o100644, new_mode: 0o100644 }
+        assert (try Repo.commit_diff(t.place(), change, false, Halt { latest, mine: 1 })) is .Err(.Cancelled)
+    }
+} }
+
+test "opening uses the folder that worktrees share" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    t.write("a.txt", "shared\n")?
+    t.git(["add", "a.txt"])?
+    t.git(["commit", "-q", "-m", "one"])?
+    t.git(["worktree", "add", "-q", "${t.base}/tree", "-b", "side"])?
+    let id = t.git(["rev-parse", "HEAD:a.txt"])?.trim().clone()
+    provide { Repo.Live("git", t.live_env()) } {
+        let place = Repo.open("${t.base}/tree")?
+        assert place.git_dir != place.common_dir
+        let r = Reader.new()
+        assert r.blob(no_git(), place, id, halt)? == std.bytes.of_str("shared\n")
+    }
+} }
+
+test "packs stay open from one file to the next" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
+    let _ = t.commit("a", "one", "one")?
+    let _ = t.commit("a", "two", "two")?
+    let one = t.git(["rev-parse", "HEAD~1:a"])?.trim().clone()
+    let two = t.git(["rev-parse", "HEAD:a"])?.trim().clone()
+    let _ = t.git(["gc", "-q", "--prune=now"])?
+    let zero = "0000000000000000000000000000000000000000"
+    // Without Git, only the reader can answer.
+    provide { Repo.Live("/no/such/git", []) } {
+        let first = bloodline.core.FileChange { path: "a", kind: .Added, old_id: zero.clone(), new_id: one, old_mode: 0, new_mode: 0o100644 }
+        assert Repo.commit_diff(t.place(), first, false, halt)?.new.bytes == std.bytes.of_str("one")
+        std.sys.Fs.rename("${t.root}/.git/objects/pack", "${t.base}/away")?
+        let second = bloodline.core.FileChange { path: "a", kind: .Added, old_id: zero, new_id: two, old_mode: 0o100644, new_mode: 0o100755 }
+        let d = Repo.commit_diff(t.place(), second, false, halt)?
+        assert d.new.bytes == std.bytes.of_str("two") && d.old.mode == 0o100644 && d.new.mode == 0o100755
     }
 } }

@@ -16,7 +16,11 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         .Line { row, right, extend } => select_line(mut s, row, right, extend)
         .Mode { mode } => switch_mode(mut s, mode)
         .LoadAnyway => return if s.file is .Some(at) { ask_diff(mut s, at, true) } else { [] }
-        .Copy => { if s.painted is .Some(p) && s.selection is .Some(sel) { s.clip = .Some(copied_text(p.diff, sel)) } }
+        .Copy => { if s.painted is .Some(p) && s.selection is .Some(sel) {
+            let text = copied_text(p.diff, sel)
+            // Writing nothing would empty the clipboard.
+            if !text.is_empty() { s.clip = .Some(text) }
+        } }
         .Resized { w, h } => { s.size = ui.Size { w, h }; s.fit() }
         .Row { part, row } => return match part {
             .Sidebar => side_click(mut s, row)
@@ -222,7 +226,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         }
         .Diff { seq, painted } => {
             if seq != s.diff_seq { return [] }
-            if s.selection is .Some(sel) && !(holds(painted.diff, sel.from) && holds(painted.diff, sel.to)) { s.selection = .None }
+            if s.selection is .Some(sel) && !(painted.shows(sel.from) && painted.shows(sel.to)) { s.selection = .None }
             s.diff_rows.restart(painted.rows(s.mode))
             s.painted = .Some(painted)
         }

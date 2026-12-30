@@ -211,6 +211,9 @@ pub fn FileDiff.address(d: FileDiff, row: Row) -> Option<LineAddr> {
 pub fn FileDiff.old_count(d: FileDiff) -> u64 { d.old_lines.len().saturating_sub(1) }
 pub fn FileDiff.new_count(d: FileDiff) -> u64 { d.new_lines.len().saturating_sub(1) }
 
+/// The ending most lines have, for a line that has none.
+pub fn FileDiff.ending(d: FileDiff) -> str { usual_ending(d.old.bytes, d.old_lines) ?? usual_ending(d.new.bytes, d.new_lines) ?? "\n" }
+
 /// A line of the old or the new file, with its ending.
 pub fn FileDiff.old_line(d: FileDiff, line: u64) -> Option<[u8]> from { d } { line_at(d.old.bytes, d.old_lines, line) }
 pub fn FileDiff.new_line(d: FileDiff, line: u64) -> Option<[u8]> from { d } { line_at(d.new.bytes, d.new_lines, line) }
@@ -248,7 +251,7 @@ pub fn FileDiff.with_lines(d: FileDiff, p: Picked) -> Vec<u8> {
     let .Text { hunks } = d.body else { return d.old.bytes.clone() }
     let removed = flags(p.removed, d.old_lines.len())
     let added = flags(p.added, d.new_lines.len())
-    let ending = usual_ending(d.old.bytes, d.old_lines) ?? usual_ending(d.new.bytes, d.new_lines) ?? "\n"
+    let ending = d.ending()
     let out = Vec.with_capacity<u8>(d.old.bytes.len())
     // The next old line that is neither copied nor dropped yet.
     let at: u64 = 1

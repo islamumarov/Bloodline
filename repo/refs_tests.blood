@@ -71,6 +71,8 @@ test "stashes are listed by number whatever the user's date settings" { provide 
 } }
 
 test "a root commit lists its files as added" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     std.sys.Fs.make_dir_all("${t.root}/deep/er")?
@@ -79,12 +81,14 @@ test "a root commit lists its files as added" { provide { std.sys.Host } {
     let program = "git"
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
-        let f = Repo.commit_files(t.place(), one, .None)?
+        let f = Repo.commit_files(t.place(), one, .None, halt)?
         assert f.len() == 2 && f[0].path == "a" && f[0].kind == .Added && f[1].path == "deep/er/b" && f[1].kind == .Added
     }
 } }
 
 test "a merge is compared with its first parent, and renames are found" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     t.write("long", "line one\nline two\nline three\nline four\n")?
@@ -99,12 +103,14 @@ test "a merge is compared with its first parent, and renames are found" { provid
     let program = "git"
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
-        let f = Repo.commit_files(t.place(), merge, .Some(main))?
+        let f = Repo.commit_files(t.place(), merge, .Some(main), halt)?
         assert f.len() == 1 && f[0].kind == .Renamed && f[0].old_path == .Some("long") && f[0].path == "Grüße \"x\".txt"
     }
 } }
 
 test "a stash's files are the ones changed since the commit it was made on" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "1", "one")?
@@ -115,12 +121,14 @@ test "a stash's files are the ones changed since the commit it was made on" { pr
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
         let s = Repo.stashes(t.place())?
-        let f = Repo.commit_files(t.place(), s[0].commit, .Some(s[0].base.clone()))?
+        let f = Repo.commit_files(t.place(), s[0].commit, .Some(s[0].base.clone()), halt)?
         assert f.len() == 1 && f[0].path == "a" && f[0].kind == .Modified
     }
 } }
 
 test "new files in a stash can be listed" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "1", "one")?
@@ -130,27 +138,31 @@ test "new files in a stash can be listed" { provide { std.sys.Host } {
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
         let s = Repo.stashes(t.place())?
-        assert Repo.commit_files(t.place(), s[0].commit, .Some(s[0].base.clone()))?.len() == 0
+        assert Repo.commit_files(t.place(), s[0].commit, .Some(s[0].base.clone()), halt)?.len() == 0
         let id = s[0].untracked.clone() ?? ""
-        let f = Repo.commit_files(t.place(), id, .None)?
+        let f = Repo.commit_files(t.place(), id, .None, halt)?
         assert f.len() == 1 && f[0].path == "precious" && f[0].kind == .Added
     }
 } }
 
 test "a file list that fails gives Git's own words" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "1", "one")?
     let program = "git"
     let env = t.live_env()
     provide { Repo.Live(move program, move env) } {
-        let got = try Repo.commit_files(t.place(), "1234567890123456789012345678901234567890", .None)
+        let got = try Repo.commit_files(t.place(), "1234567890123456789012345678901234567890", .None, halt)
         assert got is .Err(.Git { command, output, .. }) && command.contains("diff-tree") && output.contains("bad object")
     }
 } }
 
 @timeout(ms: 9000)
 test "after stop nothing is read any more" { provide { std.sys.Host } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let halt = Halt { latest, mine: 1 }
     let t = TestRepo.new()?
     defer t.close()
     let _ = t.commit("a", "1", "one")?
@@ -160,7 +172,7 @@ test "after stop nothing is read any more" { provide { std.sys.Host } {
         assert Repo.refs(t.place())?.len() == 1
         Repo.stop()
         assert (try Repo.refs(t.place())) is .Err(.Cancelled)
-        assert (try Repo.commit_files(t.place(), "HEAD", .None)) is .Err(.Cancelled)
+        assert (try Repo.commit_files(t.place(), "HEAD", .None, halt)) is .Err(.Cancelled)
         assert (try Repo.open(t.root)) is .Err(.Cancelled)
         let latest = std.sync.Atomic.new<u64>(1)
         assert (try Repo.history(t.place(), Halt { latest, mine: 1 }, { move _ => () })) is .Err(.Cancelled)

@@ -77,10 +77,12 @@ Interfaces settled in Task 7:
 
 Interfaces settled in Tasks 8 and 9:
 
-- `Repo.commit_diff(place, change, force)` reads both versions and compares them. The package `git` reads the objects, and Git itself takes over for anything the package can't.
+- `Repo.commit_diff(place, change, force, halt)` reads both versions and compares them. The package `git` reads the objects, and Git itself takes over for anything the package can't.
+- `commit_files` and `commit_diff` take a `Halt`, since both can wait for the network. `Queues.wanted` holds the numbers the window waits for, and `hand_out` notes them. A read that was replaced ends without an answer. Any new kind of read in that lane needs the same.
 - `Painted` also holds the word marks, the rows of both modes and the longest line, so drawing a frame computes none of them.
 - `FileDiff.old_line(n)`, `new_line(n)`, `old_count()` and `new_count()` give lines by number.
 - `RowList` has a `height`, so lists can have rows of another height. `replace(count, row)` swaps the rows and puts one of them first.
+- `FileDiff.ending()` is the ending most lines of a file have.
 - `State.clip` is text on its way to the clipboard. `main` takes it after each turn.
 - The wheel goes to the innermost `on_input` only. Anything inside a scrolling pane that has its own `on_input` must send the wheel on.
 - A text node draws no background. Put a box around it.

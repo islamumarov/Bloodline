@@ -29,6 +29,15 @@ test "a selection from a removed to an added line takes everything between" {
     assert copied(d, old_at(3), new_at(4)) == "c\n"
 }
 
+test "a last line without an ending never runs into the next one" {
+    let d = compared("a\nb", "a\nb\nc\n")
+    assert copied(d, old_at(2), new_at(3)) == "b\nb\nc\n"
+    // With the ending the file uses.
+    assert copied(compared("a\r\nb", "a\r\nB"), old_at(2), new_at(2)) == "b\r\nB"
+    // On its own it stays as it is.
+    assert copied(d, old_at(2), old_at(2)) == "b"
+}
+
 test "only lines on screen are copied" {
     let old = ""
     for i in 1..=100 { old.push("$i\n") }

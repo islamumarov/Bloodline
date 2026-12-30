@@ -6,6 +6,8 @@ priv const CODE_PT: f32 = 12.0
 pub const COLUMN: f32 = 7.4
 priv const SIGN: f32 = 16.0
 priv const MODE_BUTTON: f32 = 62.0
+/// Room for both file modes.
+priv const MODES: f32 = 140.0
 /// The line between the two halves.
 priv const SEAM: f32 = 1.0
 
@@ -79,8 +81,8 @@ priv fn Code.new(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) -> Code {
         half: half_width(s)
         font
         inks
-        gone: v.style(ui.Style { bg: .Some(coral.with_alpha(0.11)), radius: 2.0 })
-        came: v.style(ui.Style { bg: .Some(green.with_alpha(0.11)), radius: 2.0 })
+        gone: v.style(ui.Style { bg: .Some(coral.with_alpha(0.11)) })
+        came: v.style(ui.Style { bg: .Some(green.with_alpha(0.11)) })
         minus: v.style(ui.Style { color: .Some(coral), font })
         plus: v.style(ui.Style { color: .Some(green), font })
         digits: v.style(ui.Style { color: .Some(k.theme.subtle), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right), pad: ui.Insets { right: 8.0 } })
@@ -93,8 +95,11 @@ priv fn Code.new(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) -> Code {
 pub fn draw_diff(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(at) = s.file else { return }
     let has_lines = s.painted is .Some(p) && p.unified.len() > 0
+    let modes = if s.painted is .Some(p) { new_mode(p.diff) } else { "" }
+    let room = s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON - (if modes.is_empty() { 0.0 } else { MODES })
     v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
-        k.name(mut v, "file", file_text(s.files[at]), s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON, k.plain)
+        k.name(mut v, "file", file_text(s.files[at]), room, k.plain)
+        if !modes.is_empty() { v.text_box("modes", modes, .Fixed { pt: MODES }, .Hug, k.quiet) }
         if has_lines {
             mode_button(s, k, mut v, "Unified", .Unified)
             mode_button(s, k, mut v, "Split", .Split)
@@ -120,6 +125,13 @@ priv fn mode_button(s: State, k: Look, mut v: ui.View<Msg>, name: str, mode: Dif
 
 priv fn note(k: Look, mut v: ui.View<Msg>, text: str) {
     v.col("note", ui.Box { h: .Hug, pad: ui.Insets.xy(8.0, 8.0) }) { mut v => v.text_box("text", text, .Fill, .Hug, k.quiet) }
+}
+
+/// The file's mode before and after, if a change of the text would hide that it is another one.
+priv fn new_mode(d: bloodline.core.FileDiff) -> str {
+    if d.old.mode == d.new.mode || d.old.mode == 0 || d.new.mode == 0 || d.body is .Submodule { return "" }
+    if d.old.id == d.new.id { return "" }
+    "${octal(d.old.mode)} → ${octal(d.new.mode)}"
 }
 
 /// What to say about a change that has no lines to show.

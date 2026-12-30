@@ -97,11 +97,64 @@ test "tabs are four spaces, and nothing hidden stays hidden" {
 test "only the part of a line in view is drawn" {
     assert drawn("0123456789", 3, 4) == "3456" && drawn("0123456789", 0, 4) == "0123" && drawn("0123456789", 20, 4) == ""
     assert drawn("\tab", 2, 10) == "  ab" && drawn("0\t9", 0, 3) == "0  "
-    assert drawn("äöü€x", 1, 3) == "öü€"
+    // Letters outside ASCII may be drawn narrower than they are counted, so there are some to spare.
+    assert drawn("äöü€x", 1, 3) == "öü€x"
     let long = ""
     for _ in 0..100_000u64 { long.push("x") }
     assert drawn(long, 0, 200).len() == 200
-    assert drawn(long, 99_000, 200).len() == 0
+}
+
+test "a line cut at 4,000 columns says so, and whether something changed after it" {
+    let same = ""
+    for _ in 0..4_900u64 { same.push("x") }
+    let p = painted("a.txt", "$same old end\n", "$same new end\n")
+    let .Some(bytes) = p.diff.new_line(1) else { assert false; return }
+    let end = pieces(line_text(bytes), p.new[0], p.new_marks[0], p.widest - 40, 60)
+    let sign = end[end.len() - 1]
+    assert sign.text.contains("908 bytes more") && sign.marked && end[0].text.starts_with("xx")
+    // The whole sign can be reached, and nothing follows it.
+    assert p.widest > 4_000 && drawn("${same}", p.widest, 60) == ""
+    let plain = pieces(same, [], [], 3_990, 60)
+    assert plain.len() == 2 && plain[0].text.trim() == "xxxxxxxxxx" && plain[1].text.contains("900 bytes more") && !plain[1].marked
+    // A line that just fits has none.
+    assert drawn(same[0..4_000].clone(), 3_990, 60) == "xxxxxxxxxx"
+}
+
+test "wide characters count for as many columns as they need" {
+    // Measured in the font for code: Japanese and Korean 1.4 to 1.6 columns, emoji 2.3.
+    let kana = painted("a", "x\n", "日本語\n")
+    assert kana.widest == 6 && painted("a", "x\n", "한국\n").widest == 4 && painted("a", "x\n", "😀✅\n").widest == 6
+    assert painted("a", "x\n", "ｶﾅ\n").widest == 4 && painted("a", "x\n", "größe → λ\n").widest == 9
+    // Written out, an invisible character is eight columns wide.
+    assert painted("a", "x\n", "a\u{200b}b\n").widest == 10
+    assert drawn("日本語", 2, 10) == "本語" && drawn("日本語", 3, 10) == "語"
+}
+
+test "a pane full of narrow marks or wide characters has no hole at its right edge" {
+    // Wide ones are drawn a little narrower than counted, and accents take no room at all.
+    assert drawn("日本語日本語日本語日本語", 0, 10).char_count() == 10
+    let accents = ""
+    for _ in 0..40u64 { accents.push("e\u{301}") }
+    assert drawn(accents, 0, 10).char_count() >= 19
+}
+
+test "both files count for the longest line" {
+    let long = "a line that is by far the longest one\n"
+    assert painted("a", long, "x\n").widest == 37 && painted("a", "x\n", long).widest == 37
+}
+
+test "each version has the colours of its own name" {
+    let old = some_side("a.py", "1", "# note\nx = 1\n")
+    let new = some_side("a.rs", "2", "# note\nx = 2\n")
+    let p = paint(bloodline.core.build(.Renamed, move old, move new, false))
+    assert tone_at(p.old[0], 2) == .Comment && tone_at(p.new[0], 2) != .Comment
+}
+
+test "either version can make a file too large for colours" {
+    let text = ""
+    for _ in 0..bloodline.core.MAX_BYTES / 20 + 10 { text.push("let abc = 1 // four\n") }
+    let p = painted("a.rs", text, "let abd = 1 // four\n")
+    assert p.new[0].is_empty() && p.new_marks[0].is_empty() && p.old_marks[0].is_empty()
 }
 
 test "pieces are cut where the colour or the mark changes" {

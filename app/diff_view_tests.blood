@@ -175,6 +175,36 @@ test "a selection from another version is cleared" {
     assert s.selection is .None
 }
 
+test "a selection that is no longer on screen is cleared, and copying nothing leaves the clipboard alone" {
+    let old = lines(100)
+    let middle = old.replace("line 50\n", "changed\n")
+    let s = with_text(old, middle)
+    let _ = update(mut s, .Line { row: 1, right: false, extend: false })
+    let _ = update(mut s, .Line { row: 3, right: false, extend: true })
+    assert s.selection is .Some(_)
+    // The next commit starts from the version selected in, but shows other lines of it.
+    let next = bloodline.core.build(.Modified, some_side("a.rs", "new $middle", middle), some_side("a.rs", "later", middle.replace("line 90\n", "x\n")), false)
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: paint(move next) })
+    assert s.selection is .None
+    // Even with a selection that shows nowhere, an empty text never goes to the clipboard.
+    let hidden = bloodline.core.LineAddr { path: "a.rs", content: "later", line: 10 }
+    s.selection = .Some(LineSelection { from: hidden.clone(), to: hidden })
+    let _ = update(mut s, .Copy)
+    assert s.clip is .None
+}
+
+test "a selection stays only while both its ends are there" {
+    for other in [("a\nb\n", "a\nd\n"), ("a\nz\n", "a\nc\n")] {
+        let s = with_text("a\nb\n", "a\nc\n")
+        let _ = update(mut s, .Line { row: 2, right: false, extend: false })
+        let _ = update(mut s, .Line { row: 3, right: false, extend: true })
+        assert s.selection is .Some(sel) && sel.from.content != sel.to.content
+        let (old, new) = other
+        let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a.rs", old, new) })
+        assert s.selection is .None
+    }
+}
+
 test "clicking selects a line, shift-clicking more of them, copying takes them" {
     let s = with_text("a\nb\nc\n", "a\nB\nc\n")
     // Rows: gap, a, -b, +B, c
@@ -350,6 +380,61 @@ test "sideways, both halves move together and stop at the longest line" {
     let _ = update(mut s, .DiffWheel { dx: 300.0, dy: 0.0 })
     let _ = update(mut s, .Row { part: .Files, row: 1 })
     assert s.left == 0.0
+}
+
+test "a file opened while side by side can be scrolled to its end" {
+    let s = with_text("a\n", "b\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    // Here the unified view has twice as many rows.
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("b.txt", lines(200), lines(200).replace("line ", "other")) })
+    let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 100_000.0 })
+    assert s.diff_rows.count == 201 && says(scene(s), "other200")
+    // The way of showing diffs is the user's choice, not the repository's.
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert s.mode == .Split
+}
+
+test "the sideways limit follows the mode and the window" {
+    let long = ""
+    for i in 0..30u64 { long.push("word$i ") }
+    let s = with_text("a $long\n", "A $long\n")
+    let _ = update(mut s, .Mode { mode: .Split })
+    let _ = update(mut s, .DiffWheel { dx: 100_000.0, dy: 0.0 })
+    let split = s.left
+    let _ = update(mut s, .Mode { mode: .Unified })
+    let unified = s.left
+    assert split > unified && unified > 0.0
+    let _ = update(mut s, .Resized { w: 3000.0, h: 800.0 })
+    assert s.left == 0.0
+}
+
+test "line numbers of either file fit" {
+    let few = with_text("few\n", "b\n")
+    let start = only(scene(few), "few")?.x
+    let old = with_diff(painted("a.txt", lines(12_000), "x\n"))
+    let new = with_diff(painted("a.txt", "x\n", lines(12_000)))
+    // Four digits more, in two columns of numbers.
+    assert near(only(scene(old), "line 1")?.x, start + 56.0) && near(only(scene(new), "line 1")?.x, start + 56.0)
+}
+
+test "a click between two hunks clears the selection" {
+    let s = with_text(lines(100), lines(100).replace("line 50\n", "changed\n"))
+    let w = scene(s)
+    click(mut w, mut s, diff_x(s, 0.5), diff_y(s, 2))
+    assert s.selection is .Some(_)
+    click(mut w, mut s, diff_x(s, 0.5), diff_y(s, 0))
+    assert s.selection is .None
+}
+
+test "a new file mode is shown beside changed text" {
+    let run = bloodline.core.Side { mode: 0o100755, ..some_side("a.rs", "2", "b\n") }
+    let w = scene(with_diff(paint(bloodline.core.build(.Modified, some_side("a.rs", "1", "a\n"), move run, false))))
+    assert says(w, "100644") && says(w, "100755")
+    // A new file has nothing to compare its mode with.
+    let none = bloodline.core.Side { mode: 0, ..some_side("a.rs", "0", "") }
+    let added = scene(with_diff(paint(bloodline.core.build(.Added, move none, some_side("a.rs", "1", "a\n"), false))))
+    assert !says(added, "100644") && !says(scene(with_text("a\n", "b\n")), "100644")
 }
 
 test "the wheel over the diff scrolls the diff" {

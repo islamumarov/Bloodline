@@ -37,11 +37,12 @@ test "a history nobody wants any more posts nothing" { provide { Pipe } {
 priv fn read(move script: bloodline.repo.Script, move asks: Vec<Ask>) -> Vec<Answer> needs { Pipe } {
     let queue = std.sync.Channel.unbounded<Ask>()
     let out = std.sync.Channel.unbounded<Answer>()
-    for a in move asks { let _ = queue.send(move a) }
+    let wanted = Wanted.new()
+    for a in move asks { wanted.note(a); let _ = queue.send(move a) }
     queue.close()
     let got: Vec<Answer> = []
     let wake = Wake.open() ?? Wake {}
-    provide { bloodline.repo.Repo.Memory(move script) } { read_lane(queue, out, wake.write) }
+    provide { bloodline.repo.Repo.Memory(move script) } { read_lane(queue, out, wake.write, wanted) }
     while out.try_recv() is .Ok(a) { got.push(move a) }
     if got.len() > 0 { assert wake.clear() == got.len() }
     std.sync.Channel.release(move queue)
@@ -162,3 +163,27 @@ test "diffs don't wait for branches either" {
     q.close()
     q.release()
 }
+
+priv fn still_wanted(latest: std.sync.Atomic<u64>, seq: u64) -> bool { !bloodline.repo.Halt { latest, mine: seq }.stopped() }
+
+test "a click ends the reading that nobody waits for any more" {
+    let q = Queues.new()
+    let _ = hand_out([.Read(files_of(4))], q)
+    assert still_wanted(q.wanted.files, 4)
+    let _ = hand_out([.Read(diff_of(7, false))], q)
+    // The files are there already. Asking for a diff must not take them back.
+    assert still_wanted(q.wanted.files, 4) && still_wanted(q.wanted.diff, 7)
+    let _ = hand_out([.Read(diff_of(8, false))], q)
+    assert !still_wanted(q.wanted.diff, 7) && still_wanted(q.wanted.diff, 8)
+    // Another commit: its files come first, whatever the diff is doing.
+    let _ = hand_out([.Read(files_of(5))], q)
+    assert !still_wanted(q.wanted.files, 4) && !still_wanted(q.wanted.diff, 8) && still_wanted(q.wanted.files, 5)
+    q.close()
+    assert !still_wanted(q.wanted.files, 5)
+    q.release()
+}
+
+test "a diff replaced by another commit posts nothing" { provide { Pipe } {
+    let got = read(bloodline.repo.Script { files: [some_file("a.rs")], new_text: "x\n" }, [diff_of(1, false), files_of(1)])
+    assert got.len() == 1 && got[0] is .Files { seq: 1, .. }
+} }

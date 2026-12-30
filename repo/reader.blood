@@ -7,7 +7,7 @@ pub struct Reader { priv store: Option<git.object.Store> = .None, priv folder: s
 pub fn Reader.new() -> Reader { Reader {} }
 
 /// The file stored under `id`. An id of zeros stands for no file and gives no bytes.
-pub fn Reader.blob(mut r: Reader, g: Git, place: Place, id: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+pub fn Reader.blob(mut r: Reader, g: Git, place: Place, id: str, halt: Halt) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Fault } {
     let oid = git.Oid.parse(id) catch { _ => fail .Io { message: "\"$id\" is not the id of a file" } }
     if oid.is_zero() { return [] }
     if r.folder != place.common_dir { r.store = .None; r.folder = place.common_dir.clone() }
@@ -16,14 +16,17 @@ pub fn Reader.blob(mut r: Reader, g: Git, place: Place, id: str) -> Vec<u8> need
     r.store = .None
     if r.stored(place, oid) is .Some(bytes) { return bytes }
     // Git knows more places to look, and says what is wrong when there is nothing to find.
-    g.read(place.root, ["cat-file", "blob", id.clone()])?
+    g.read_while(place.root, ["cat-file", "blob", id.clone()], halt)?
 }
 
 /// The file as this app reads it by itself, or `None` when it can't.
 priv fn Reader.stored(mut r: Reader, place: Place, oid: git.Oid) -> Option<Vec<u8>> needs { std.sys.Fs } {
     if r.store is .None { r.store = open_store(place) }
-    let .Some(store) = r.store else { return .None }
-    let bytes = store.read_blob(oid) catch { _ => return .None }
+    // Taken out and put back: a store bound by a pattern is a copy, and what it loads would be lost.
+    let .Some(store) = std.mem.replace(mut r.store, .None) else { return .None }
+    let read: Option<Vec<u8>> = try store.read_blob(oid)
+    r.store = .Some(move store)
+    let .Some(bytes) = move read else { return .None }
     // The id is made from the bytes, so this shows that they are the right ones.
     if git.Oid.hash_object(oid.format(), .Blob, bytes) != oid { return .None }
     .Some(bytes)
@@ -36,14 +39,16 @@ priv fn open_store(place: Place) -> Option<git.object.Store> needs { std.sys.Fs 
 }
 
 /// Both versions of a file, compared.
-priv fn read_diff(g: Git, mut r: Reader, place: Place, change: bloodline.core.FileChange, force: bool) -> bloodline.core.FileDiff needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+priv fn read_diff(g: Git, mut r: Reader, place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    if halt.stopped() { fail .Cancelled }
     let old = bloodline.core.Side { path: (change.old_path ?? change.path).clone(), id: change.old_id.clone(), mode: change.old_mode, bytes: [] }
     let new = bloodline.core.Side { path: change.path.clone(), id: change.new_id.clone(), mode: change.new_mode, bytes: [] }
     // A submodule's id names a commit of another repository, so there's nothing to read.
     if old.mode != SUBMODULE && new.mode != SUBMODULE {
-        old.bytes = r.blob(g, place, old.id)?
-        new.bytes = r.blob(g, place, new.id)?
+        old.bytes = r.blob(g, place, old.id, halt)?
+        new.bytes = r.blob(g, place, new.id, halt)?
     }
+    if halt.stopped() { fail .Cancelled }
     bloodline.core.build(change.kind, move old, move new, force)
 }
 

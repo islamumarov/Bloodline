@@ -1,7 +1,8 @@
 /// Gets a diff ready to draw: colours, changed words and rows. A lane does this, not the window.
 namespace bloodline
 
-/// Lines are drawn up to this many columns. Finding the part in view starts at the first one.
+/// Lines are drawn up to this many columns. Finding the part in view starts at the first one. What
+/// is left out is named at the end, so two lines that differ only there don't look the same.
 priv const MAX_COLUMNS: u64 = 4_000
 
 /// Everything about a diff that doesn't change while it is on screen.
@@ -58,6 +59,16 @@ pub fn paint(move d: bloodline.core.FileDiff) -> Painted {
 
 /// How many rows there are in a mode.
 pub fn Painted.rows(p: Painted, mode: DiffMode) -> u64 { if mode == .Unified { p.unified.len() } else { p.split.len() } }
+
+/// True when a line is in one of the hunks.
+pub fn Painted.shows(p: Painted, a: bloodline.core.LineAddr) -> bool {
+    for r in p.unified {
+        if r is .Line { old_line, new_line, .. } {
+            if in_old(p.diff, a) && old_line == .Some(a.line) || in_new(p.diff, a) && new_line == .Some(a.line) { return true }
+        }
+    }
+    false
+}
 
 /// The line in a row. Side by side, `right` says in which half.
 pub fn Painted.address(p: Painted, mode: DiffMode, row: u64, right: bool) -> Option<bloodline.core.LineAddr> {
@@ -153,13 +164,32 @@ priv fn ending(line: str) -> u64 {
     if line.ends_with("\n") { line.len() - 1 } else { line.len() }
 }
 
+/// How many columns a line takes, with the note at its end if it is cut.
 priv fn columns_of(line: str) -> u64 {
+    let end = ending(line)
     let n: u64 = 0
-    for c in std.text.chars(line[0..ending(line)]) { n += if c == '\t' { TAB } else { 1 } }
-    std.num.min(n, MAX_COLUMNS)
+    let at: u64 = 0
+    while at < end {
+        if n >= MAX_COLUMNS { return n + rest_of(end - at).char_count() }
+        let d = std.text.decode_char(line, at)
+        at += d.len
+        // Nearly all of them, in files of up to 2 MB.
+        if d.c >= 0x20 && d.c < 0x7f { n += 1; continue }
+        for c in std.text.chars(visible_char(d.c)) { n += width(c) }
+    }
+    n
 }
 
-priv const TAB: u64 = 4
+priv fn rest_of(bytes: u64) -> str { " … ${size_text(bytes)} more, not shown" }
+
+/// How many columns a character is given. The font for code borrows wide ones from other fonts,
+/// where Chinese, Japanese and Korean are 1.4 to 1.6 columns wide and emoji 2.3.
+priv fn width(c: std.text.Char) -> u64 {
+    if c < 0x7f { return 1 }
+    if c >= 0xff61 && c <= 0xffdc { return 2 }
+    let n = std.text.char_width(c)
+    if n < 2 || (c >= 0x1100 && c <= 0x11ff) || (c >= 0x2e80 && c <= 0xffff) || (c >= 0x20000 && c <= 0x3ffff) { n } else { 3 }
+}
 
 /// Text in one colour. `simple` means that each character is one column wide.
 @derive(Eq, Show)
@@ -170,21 +200,34 @@ pub struct Piece { text: str, columns: u64, tok: ui.tokens.Tok, marked: bool, si
 pub fn pieces(text: str, spans: [syntax.Span], marks: [bloodline.core.Range], left: u64, room: u64) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let end = ending(text)
-    let last = std.num.min(left + room, MAX_COLUMNS)
     let at: u64 = 0
     let column: u64 = 0
+    // Half columns used up in the pane. Other alphabets are often drawn narrower than they are
+    // counted, so they use half as much. What is too much is clipped.
+    let used: u64 = 0
     let span: u64 = 0
     let mark: u64 = 0
-    while at < text.len() && column < last {
-        let d = std.text.decode_char(text, at)
+    while at < text.len() && used < room * 2 {
         while span < spans.len && spans[span].end <= at { span += 1 }
         while mark < marks.len && marks[mark].end <= at { mark += 1 }
+        if column >= MAX_COLUMNS && at < end {
+            for c in std.text.chars(rest_of(end - at)) {
+                if column >= left && used < room * 2 { add(mut out, c, .Comment, mark < marks.len); used += 2 }
+                column += 1
+            }
+            break
+        }
+        let d = std.text.decode_char(text, at)
         let tok = if span < spans.len && spans[span].start <= at { tok_of(spans[span].tone) } else { ui.tokens.Tok.Plain }
         let marked = mark < marks.len && marks[mark].start <= at
         let shown = if at < end { visible_char(d.c) } else if !marked { "" } else if d.c == '\r' { "␍" } else { "↵" }
         for c in std.text.chars(shown) {
-            if column >= left && column < last { add(mut out, c, tok, marked) }
-            column += 1
+            let wide = width(c)
+            if column >= left && used < room * 2 {
+                add(mut out, c, tok, marked)
+                used += if c < 0x7f || wide > 1 { 2 } else { wide }
+            }
+            column += wide
         }
         at += d.len
     }
@@ -199,14 +242,14 @@ priv fn add(mut out: Vec<Piece>, c: std.text.Char, tok: ui.tokens.Tok, marked: b
         if c == ' ' || blank || out[n - 1].tok == tok {
             if blank && c != ' ' { out[n - 1].tok = tok }
             out[n - 1].text.push_char(c)
-            out[n - 1].columns += 1
+            out[n - 1].columns += width(c)
             out[n - 1].simple = out[n - 1].simple && c < 0x7f
             return
         }
     }
     let text = ""
     text.push_char(c)
-    out.push(Piece { text, columns: 1, tok, marked, simple: c < 0x7f })
+    out.push(Piece { text, columns: width(c), tok, marked, simple: c < 0x7f })
 }
 
 priv fn visible_char(c: std.text.Char) -> str {

@@ -30,8 +30,12 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn refs(place: Place) -> Vec<bloodline.core.Ref> fails { Fault } { script.refs.clone() }
     fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault } { script.stashes.clone() }
     fn head(place: Place) -> Option<str> fails { Fault } { script.head.clone() }
-    fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault } { script.files.clone() }
-    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool) -> bloodline.core.FileDiff fails { Fault } {
+    fn commit_files(place: Place, id: str, first_parent: Option<str>, halt: Halt) -> Vec<bloodline.core.FileChange> fails { Fault } {
+        if halt.stopped() { fail .Cancelled }
+        script.files.clone()
+    }
+    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault } {
+        if halt.stopped() { fail .Cancelled }
         let old = side(change.old_path ?? change.path, change.old_id, change.old_mode, script.old_text)
         let new = side(change.path, change.new_id, change.new_mode, script.new_text)
         bloodline.core.build(change.kind, move old, move new, force)

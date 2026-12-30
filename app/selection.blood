@@ -52,7 +52,8 @@ priv fn between(rows: Vec<bloodline.core.Row>, old: u64, new: u64) -> Chosen {
     Chosen {}
 }
 
-/// The selected lines with their endings, in the order of the unified view.
+/// The selected lines with their endings, in the order of the unified view. The last line of a file
+/// may have none. It gets one if another line follows, or the two would become one.
 pub fn copied_text(d: bloodline.core.FileDiff, sel: LineSelection) -> str {
     let rows = d.unified()
     let c = chosen(d, rows, sel)
@@ -60,10 +61,15 @@ pub fn copied_text(d: bloodline.core.FileDiff, sel: LineSelection) -> str {
     for r in rows {
         let .Line { op, old_line, new_line, .. } = r else { continue }
         if op != .Removed && new_line is .Some(n) && c.new(n) {
-            out.push_bytes(d.new_line(n) ?? [])
+            add_line(mut out, d, d.new_line(n) ?? [])
         } else if op != .Added && old_line is .Some(n) && c.old(n) {
-            out.push_bytes(d.old_line(n) ?? [])
+            add_line(mut out, d, d.old_line(n) ?? [])
         }
     }
     std.text.from_utf8_lossy(out)
+}
+
+priv fn add_line(mut out: Vec<u8>, d: bloodline.core.FileDiff, line: [u8]) {
+    if out.len() > 0 && out[out.len() - 1] != '\n' { out.push_str(d.ending()) }
+    out.push_bytes(line)
 }
