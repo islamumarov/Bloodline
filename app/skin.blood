@@ -8,7 +8,7 @@ pub enum Skin { Classic, Vein }
 pub fn Skin.name(k: Skin) -> str { match k { .Classic => "Classic", .Vein => "Vein" } }
 
 /// The look with this name. One nobody knows, perhaps from a later version, is the usual one.
-pub fn skin_named(name: str) -> Skin { if name == "Vein" { .Vein } else { .Classic } }
+pub fn skin_named(name: str) -> Skin { if name == "Classic" { .Classic } else { .Vein } }
 
 /// The one in use. While the settings are open it is the one picked there, so closing them without
 /// saving leaves nothing to undo.
@@ -65,7 +65,7 @@ pub fn Skin.sizes(k: Skin) -> Sizes {
 }
 
 /// What a list has until it is told.
-pub fn usual_sizes() -> Sizes { Skin.Classic.sizes() }
+pub fn usual_sizes() -> Sizes { Skin.Vein.sizes() }
 
 /// Everything that differs in colour. The lines of the graph and the colours of code don't.
 @derive(Copy)

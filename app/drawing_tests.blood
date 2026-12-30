@@ -129,7 +129,7 @@ test "typing in the search field filters the list" {
 
 /// 500 commits in a line, with a branch on the last one.
 priv fn tall() -> State {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("deep", "c400")], stashes: [], head: .None })
@@ -215,7 +215,7 @@ test "characters that hide or reorder a name are shown" {
 }
 
 test "a tag on something that isn't a commit doesn't wait for ever" {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("odd", "tree")], stashes: [], head: .None })

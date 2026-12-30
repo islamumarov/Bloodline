@@ -63,7 +63,7 @@ pub fn draw_sheet(s: State, k: Look, mut v: ui.View<Msg>) {
                 v.text_box("git-about", "Git: a name, or a whole path. A new one is used from the next start.", .Fill, .Hug, k.quiet)
                 sheet_text(k, mut v, "git", "git", git, .Git)
                 v.text_box("look-about", "Appearance", .Fill, .Hug, k.quiet)
-                v.row("looks", ui.Box { h: .Hug, gap: 8.0 }) { mut v => for skin in [Skin.Classic, Skin.Vein] { look_button(k, mut v, skin, skin == look) } }
+                v.row("looks", ui.Box { h: .Hug, gap: 8.0 }) { mut v => for skin in [Skin.Vein, Skin.Classic] { look_button(k, mut v, skin, skin == look) } }
                 if !reason.is_empty() { v.text_box("reason", reason, .Fill, .Hug, wrong) }
                 v.row("buttons", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
                     k.button(mut v, "cancel", "Cancel", .Plain, true, .Cancel)

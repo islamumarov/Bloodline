@@ -14,7 +14,7 @@ pub struct Settings {
     editor: str = ""
     git: str = "git"
     /// The name of a `Skin`. Kept as text, so one from a later version doesn't spoil the file.
-    look: str = "Classic"
+    look: str = "Vein"
     width: f32 = 1280.0
     height: f32 = 800.0
 }

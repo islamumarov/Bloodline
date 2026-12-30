@@ -39,7 +39,7 @@ priv fn ids(s: State) -> str {
 }
 
 test "opening asks for the watch, whose first report asks for the status" {
-    let s = State.new()
+    let s = in_classic()
     let work = apply(mut s, .Opened { place: some_place("/r") })
     assert work.len() == 3 && work[0] is .History(_) && work[1] is .Read(.Refs { .. }) && work[2] is .Watch(.Watch { seq: 1, .. })
     let work = touch(mut s, true, false)
@@ -93,7 +93,7 @@ test "a commit made without a branch moves the history too" {
 
 /// A history of `n` commits, c0 at the bottom, in a window that shows about 15 of them.
 priv fn long(n: u64) -> State {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let _ = answer_refs(mut s, "c${n - 1}")
@@ -250,7 +250,7 @@ test "folder gone returns to Screen.Start with one message, and doesn't retry" {
 }
 
 test "a folder that can't be watched stays open, and its status is read once" {
-    let s = State.new()
+    let s = in_classic()
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let work = apply(mut s, .Failed { seq: s.watch_seq, kind: .Watch, fault: .Blocked { reason: "can't" } })
     assert s.screen == .Main && complaint(s) == "can't" && work.len() == 1 && work[0] is .Read(.Status { .. })
@@ -316,14 +316,14 @@ test "a shell that didn't work is mentioned, unless something worse is" {
     let s = opened()
     assert apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } }).len() == 0
     assert complaint(s) == "The shell x" && s.screen == .Main
-    let s = State.new()
+    let s = in_classic()
     let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "no such folder" } })
     let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
     assert complaint(s) == "no such folder"
 }
 
 test "a shell that fails before the repository is open is mentioned all the same" {
-    let s = State.new()
+    let s = in_classic()
     let _ = apply(mut s, .Failed { seq: 0, kind: .Shell, fault: .Io { message: "The shell x" } })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     assert complaint(s) == "The shell x"
@@ -392,6 +392,6 @@ test "what was read before the shell's settings arrived is read again" {
     let _ = apply(mut s, .Failed { seq: s.refs_seq, kind: .Refs, fault: .Io { message: "no" } })
     assert apply(mut s, .ShellReady).any({ w => w is .Read(.Refs { .. }) })
     // Without a repository there is nothing to read.
-    let s = State.new()
+    let s = in_classic()
     assert apply(mut s, .ShellReady).len() == 0
 }

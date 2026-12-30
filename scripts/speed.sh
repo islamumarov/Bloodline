@@ -3,9 +3,9 @@
 # open and scroll by themselves meanwhile. Leave them in front, and the computer alone.
 # It works on a copy that shares nothing with REPO, and with settings of its own.
 set -e
-[ -d "$1" ] || { echo "usage: scripts/speed.sh REPO [Classic|Vein]" >&2; exit 1; }
-look=${2:-Classic}
-case $look in Classic | Vein) ;; *) echo "no look is called $look, only Classic and Vein" >&2; exit 1 ;; esac
+[ -d "$1" ] || { echo "usage: scripts/speed.sh REPO [Vein|Classic]" >&2; exit 1; }
+look=${2:-Vein}
+case $look in Vein | Classic) ;; *) echo "no look is called $look, only Vein and Classic" >&2; exit 1 ;; esac
 repo=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 bin=$PWD/build/Bloodline.app/Contents/MacOS/Bloodline

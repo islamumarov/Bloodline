@@ -1,6 +1,14 @@
 /// The two looks, and choosing between them.
 namespace bloodline
 
+/// The state at the start, in Classic. Most tests use it, because its sizes have names.
+pub fn in_classic() -> State {
+    let s = State.new()
+    s.kept.settings.look = "Classic"
+    s.kept.saved.look = "Classic"
+    s
+}
+
 /// A state in the Vein look, as after a start with it in the settings.
 priv fn in_vein(move s: State) -> State {
     s.kept.settings.look = "Vein"
@@ -11,7 +19,7 @@ priv fn in_vein(move s: State) -> State {
 
 /// `n` commits in a line, c0 on top.
 priv fn long_line(n: u64) -> State {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let part: Vec<bloodline.core.Commit> = []
@@ -21,9 +29,9 @@ priv fn long_line(n: u64) -> State {
     s
 }
 
-test "an unknown look is Classic" {
-    assert skin_named("Vein") == .Vein && skin_named("Classic") == .Classic && skin_named("") == .Classic && skin_named("Marble") == .Classic
-    assert Settings {}.look == "Classic" && State.new().skin() == .Classic
+test "without a choice, or with one nobody knows, the look is Vein" {
+    assert skin_named("Vein") == .Vein && skin_named("Classic") == .Classic && skin_named("") == .Vein && skin_named("Marble") == .Vein
+    assert Settings {}.look == "Vein" && State.new().skin() == .Vein && in_classic().skin() == .Classic
 }
 
 test "a look is shown at once, and Cancel goes back" {
@@ -173,7 +181,7 @@ priv fn refs_at(mut s: State, seq: u64, name: str, commit: str) {
 test "the vein comes with the refs or with the commits, whichever is later" {
     let s = filled()
     assert vein_of(s) == "ooo"
-    let t = State.new()
+    let t = in_classic()
     let _ = update(mut t, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut t, .Opened { place: some_place("/r") })
     refs_at(mut t, 1, "main", "b")
@@ -227,7 +235,7 @@ test "Vein says what an empty panel is for, and Classic stays as it was" {
             all[i].fit()
             assert !says(scene(all[i]), hints[i].1) && (says(scene(all[i]), hints[i].0) || !vein)
         }
-        let s = State.new()
+        let s = in_classic()
         let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
         if vein { s = in_vein(move s) }
         assert says(scene(s), "No repositories yet") == vein && says(scene(s), "Open a folder that has one") == vein
@@ -333,7 +341,7 @@ test "the labels of buttons are in the middle of them" {
         let _ = update(mut sheet, .Run { act: .Settings })
         let form = filled()
         let _ = update(mut form, .Run { act: .NewBranch })
-        let first = State.new()
+        let first = in_classic()
         let all = [move main, move sheet, move form, move first]
         for i in 0..all.len() {
             let _ = update(mut all[i], .Resized { w: 1280.0, h: 800.0 })
@@ -457,7 +465,7 @@ test "Vein has its own dialog, its row for the current branch, and drops on the 
         assert (grounds(scene(s), p.banner) == 1) == vein
         let _ = update(mut s, .Run { act: .NewBranch })
         assert (grounds(scene(s), p.ground.with_alpha(0.72)) == 1) == vein
-        let first = State.new()
+        let first = in_classic()
         let _ = update(mut first, .Resized { w: 1000.0, h: 800.0 })
         if vein { first = in_vein(move first) }
         // In the header, over the title, and where the repositories will be.

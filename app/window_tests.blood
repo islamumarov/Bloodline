@@ -5,7 +5,7 @@ priv const HEAD: str = "1234567890123456789012345678901234567890"
 
 /// Three commits in a line, c on top, all loaded, and refs for them.
 pub fn filled() -> State {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let _ = apply(mut s, .History { seq: 1, part: [child("c", "b"), child("b", "a"), some_commit("a")] })
@@ -107,7 +107,7 @@ test "a search keeps only what matches, also in parts that come later" {
 }
 
 test "clearing search restores the selection" {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let part: Vec<bloodline.core.Commit> = []
@@ -140,7 +140,7 @@ test "picking a stash compares it with the commit it was made on" {
 }
 
 test "a branch whose commit hasn't arrived yet is filled in later" {
-    let s = State.new()
+    let s = in_classic()
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     let _ = apply(mut s, .Refs { seq: 1, refs: [some_branch("far", "z")], stashes: [], head: .None })
     assert update(mut s, .Row { part: .Sidebar, row: 1 }).len() == 0
@@ -296,7 +296,7 @@ priv fn strokes(g: bloodline.core.GraphRow) -> (u64, u64) {
 }
 
 test "a graph far too wide still draws every row" {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     // 200 branches from one commit, which merges 200 others.

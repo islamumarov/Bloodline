@@ -156,7 +156,7 @@ test "a window with a diff has its own Cmd-D" {
 }
 
 test "the start screen leads to the list of shortcuts" {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let w = scene(s)
     click_on(mut w, mut s, "Shortcuts")?

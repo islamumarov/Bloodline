@@ -23,7 +23,7 @@ pub fn some_file(path: str) -> bloodline.core.FileChange {
 
 /// A state whose repository is open and waiting for history number 1, in a 1000 by 800 window.
 priv fn opened() -> State {
-    let s = State.new()
+    let s = in_classic()
     let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     s
@@ -36,7 +36,7 @@ priv fn many(n: u64) -> Vec<bloodline.core.Commit> {
 }
 
 test "an opened repository asks for its history and refs" {
-    let s = State.new()
+    let s = in_classic()
     assert s.screen == .Start
     let work = apply(mut s, .Opened { place: some_place("/r") })
     assert s.screen == .Main && s.loading

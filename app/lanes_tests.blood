@@ -114,7 +114,7 @@ test "answers that take long are spread over several turns, and none is lost" { 
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
     let wake = Wake.open() ?? Wake {}
-    let s = State.new()
+    let s = in_classic()
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     for i in 0..5 { post(out, wake.write, .History { seq: 1, part: [some_commit("c$i")] }) }
     // Without any time to spend, a turn still takes one, and asks for another turn.
@@ -131,7 +131,7 @@ test "answers that are quick are all taken in one turn" { provide { std.sys.Host
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
     let wake = Wake.open() ?? Wake {}
-    let s = State.new()
+    let s = in_classic()
     let _ = apply(mut s, .Opened { place: some_place("/r") })
     for i in 0..5 { post(out, wake.write, .History { seq: 1, part: [some_commit("c$i")] }) }
     let _ = take_answers(mut s, wake, out, q, 1_000_000_000)
@@ -589,14 +589,14 @@ test "the folder lane answers each time it is asked" { provide { std.sys.Host, s
 test "the head start is for the repository, whatever else is answered first" { provide { std.sys.Host, std.os.Libc } {
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
-    let s = State.new()
+    let s = in_classic()
     let _ = open_path(mut s, "/r")
     let _ = out.send(.ShellReady)
     let _ = out.send(.Opened { place: some_place("/r") })
     await_open(mut s, out, q, 1_000_000_000)
     assert s.place is .Some(_) && q.histories.try_recv() is .Ok(.History { .. })
     // Nothing more to wait for once it can't be opened.
-    let lost = State.new()
+    let lost = in_classic()
     let _ = open_path(mut lost, "/x")
     let _ = out.send(.Failed { seq: 0, kind: .Open, fault: .Io { message: "gone" } })
     let before = std.sys.Clock.now()

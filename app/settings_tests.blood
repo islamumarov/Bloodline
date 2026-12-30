@@ -49,7 +49,7 @@ test "a look nobody knows doesn't spoil the rest of the file, and is kept" { pro
         let s = State.with(got)
         let _ = update(mut s, .Run { act: .Settings })
         let _ = update(mut s, .SheetSend)
-        s.skin() == .Classic && s.to_save().look == "Marble" && s.to_save().editor == "vi" && warning is .None
+        s.skin() == .Vein && s.to_save().look == "Marble" && s.to_save().editor == "vi" && warning is .None
     })
 } }
 

@@ -21,7 +21,7 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 
 ## What works today
 
-- **Commit graph.** Every branch, tag and remote in one history, with coloured lines and labels.
+- **Commit graph.** Every branch, tag and remote in one history, with coloured lines and labels. Commits are drops, and the checked-out branch runs through them as a thick red vein.
 - **Sidebar.** Branches, remotes, tags and stashes in groups that fold. Names with a `/`, such as `features/login`, are in folders. Click a branch to jump to its commit.
 - **Search.** Filter by message, author or the start of a commit id as you type.
 - **Commit details.** The changed files, renames included, and the full message.
@@ -30,21 +30,10 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Live refresh.** Commits and branches made in a terminal or an editor show up by themselves.
 - **Resizable layout.** Drag the gaps between the panels.
 - **Start screen.** Lists the repositories you opened last. Click the repository's name at the top left to get there and open another one.
-- **Settings.** Choose the look, the editor that Edit opens, and which Git to run. Panel sizes and the window size are remembered.
+- **Settings.** Choose the editor that Edit opens, and which Git to run. Panel sizes and the window size are remembered.
 
 <div align="center">
 <img src="assets/search.jpg" width="900" alt="Searching for the word ship leaves 5 of 18 commits">
-</div>
-
-## Two looks
-
-Pick one in the settings, under Appearance. A click shows it right away, Save keeps it.
-
-- **Classic.** Grey and compact, as in the other pictures. This is what you start with.
-- **Vein.** Dark red with larger text. Commits are drops, and the line of the checked-out branch runs through the graph as a thick red vein. Push turns red and says how many commits it would send.
-
-<div align="center">
-<img src="assets/vein.jpg" width="900" alt="The Vein look: a thick red line for the checked-out branch, drops for commits, and a red button that says Push 5, over the working tree and a diff">
 </div>
 
 ## The working tree
@@ -76,7 +65,7 @@ The buttons are at the top, next to how far your branch is ahead and behind.
 
 - **Fetch.** Gets what is new. With several remotes, it asks which one.
 - **Pull.** Fetches, then merges or rebases, whichever your Git settings say. Without a setting, it asks when both sides have new commits. It never overwrites a file that Git ignores.
-- **Push.** Sends the current branch. The first push asks where to if there are several remotes, and the branch follows that one from then on. If the other side has commits you don't have, it offers to pull first. It never forces a push.
+- **Push.** Sends the current branch. The button turns red and says how many commits are waiting. The first push asks where to if there are several remotes, and the branch follows that one from then on. If the other side has commits you don't have, it offers to pull first. It never forces a push.
 - **Cancel.** Ends a fetch or push that hangs. You can keep browsing and committing while one runs. Another repository can be opened once a push is done.
 - **Signing in.** Uses the SSH keys and saved passwords that Git already uses. Bloodline has no password window: if Git needs one it doesn't have, you see Git's message.
 
@@ -89,7 +78,7 @@ Measured on an 8-core Apple Silicon Mac with `scripts/speed.sh`, in a made-up re
 | Measured | Result |
 |---|---|
 | First commits on screen | on the window's 2nd frame, about 0.25 s after the start |
-| A saved file shows up as changed | after 121 to 131 ms |
+| A saved file shows up as changed | after 121 to 139 ms |
 | A diff of 1,000 lines, from the click | 34 to 49 ms, once 116 ms in nine runs |
 | Typical frame while scrolling | 8.3 ms |
 | Late frames while scrolling the history | 1.1% (an empty window: 1.0%) |
@@ -170,7 +159,5 @@ Measure a repository, on a copy of it, with:
 ```bash
 scripts/speed.sh path/to/a/repository
 ```
-
-Add `Vein` at the end to measure it in that look.
 
 After changing `assets/logo.svg`, make the app's icon again with `scripts/icon.sh`.
