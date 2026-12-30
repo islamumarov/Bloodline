@@ -37,7 +37,7 @@ test "saving a file reports files within 300 ms" { provide { std.sys.Host, std.o
         let place = Repo.open(t.root)?
         scope {
             let w = fork { watch_place(place, Halt { latest, mine: 1 }, { x => let _ = out.send(x) })? }
-            assert out.recv_timeout(5_000_000_000) is .Ok(x) && x == Touched { files: true }
+            assert out.recv_timeout(5_000_000_000) is .Ok(x) && x == Touched { files: true, git: true }
             while out.recv_timeout(400_000_000) is .Ok(_) {}
             // Other tests run at the same time, so the quickest of a few counts.
             for i in 0..5 {

@@ -98,6 +98,12 @@ Interfaces settled in Tasks 10 to 12:
 - `write_lane` takes the shell's name first. `Queues` holds `quitting` and `env_ready`; Task 17's network lane waits for the latter.
 - `Repo.Live` makes a `Git` for each call, from settings that `load_shell_env` replaces. Task 18's setting for Git's path belongs there.
 - `discard` and `unstage` fail with `Blocked` before touching anything. Task 14 shows the reason as it is.
+- `discard` moves the files aside while Git works and puts them back if it fails, because Git deletes a file before it has the new contents. Task 15's `abort` and switching leave that to Git.
+- Whoever sends a change takes its number from `State.change_seq += 1`. A change that was already waiting when another one failed doesn't take back that message.
+- `ShellReady` asks for the status again. A repository that couldn't be opened isn't tried again; Task 18 does that, since it knows the path.
+- To open a working file in Task 14: set `State.work`, call `drop_diff`, then `compare_again`. It compares one run at a time.
+- Commands that take paths as arguments start with `AS_THEY_ARE`. Paths on stdin need nothing.
+- Task 14 still has to ask before unstaging a new file that is gone from disk, since the index holds the only copy. It also has to say when an untracked folder is a repository of its own, because staging that records only a link.
 
 ## Files
 

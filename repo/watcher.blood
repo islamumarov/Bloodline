@@ -20,8 +20,8 @@ pub fn watch_place(place: Place, halt: Halt, on_change: (Touched) -> ()) needs {
     let w = watch.Watch.open(watch.Config.new()) catch { _ => fail blind() }
     defer watch.Watch.close(move w)
     attach(mut w, spots)?
-    // Anything could have changed until now. From here on, nothing is missed.
-    on_change(Touched { files: true })
+    // Anything could have changed until now, a branch too. From here on, nothing is missed.
+    on_change(Touched { files: true, git: true })
     let events: Vec<watch.Event> = []
     let lost: Vec<watch.Overflow> = []
     let ignored: Vec<str> = []

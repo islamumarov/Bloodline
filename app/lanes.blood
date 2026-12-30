@@ -40,6 +40,8 @@ pub enum Answer {
     Status { seq: u64, status: bloodline.core.Status }
     /// Something changed on disk.
     Touched { seq: u64, touched: bloodline.repo.Touched }
+    /// From now on, Git runs with the environment of the user's shell.
+    ShellReady
     /// The change with this number is made.
     Changed { seq: u64 }
     /// `seq` is 0 for work that isn't numbered.
@@ -98,7 +100,10 @@ pub fn watch_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wa
 /// `quitting` is true, the one that is running still gets finished, but no other is started.
 /// Before all of them, `shell` sets up the environment for Git. `env_ready` says when that is over.
 pub fn write_lane(shell: str, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, quitting: std.sync.Atomic<bool>, env_ready: std.sync.WaitFlag) needs { bloodline.repo.Repo, Pipe } {
-    if (try bloodline.repo.Repo.load_shell_env(shell)) is .Err(fault) && !(fault is .Cancelled) { post(out, wake, .Failed { seq: 0, kind: .Shell, fault }) }
+    match try bloodline.repo.Repo.load_shell_env(shell) {
+        .Ok(_) => post(out, wake, .ShellReady)
+        .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq: 0, kind: .Shell, fault }) }
+    }
     env_ready.notify_all()
     loop {
         let ask = asks.recv() catch { _ => break }

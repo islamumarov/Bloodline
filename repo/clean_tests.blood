@@ -285,3 +285,13 @@ test "status says where HEAD is and leaves the index alone" { provide { std.sys.
         assert (try Repo.status(t.place(), halt)) is .Err(.Cancelled)
     }
 } }
+
+test "a name that looks like a pattern is converted too" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.git(["config", "core.autocrlf", "true"])?
+    for name in [":(x)a", "[ab]"] {
+        t.write(name, "one\r\n")?
+        assert checked_side(mut t, name)?.bytes == std.bytes.of_str("one\n")
+    }
+} }

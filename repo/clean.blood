@@ -40,7 +40,7 @@ priv fn file_fault(e: std.sys.IoError) -> Fault {
 /// Whether the settings or attributes could make Git store other bytes than the file holds.
 priv fn may_convert(g: Git, place: Place, path: str, halt: Halt) -> bool needs { std.sys.Process } fails { Fault } {
     // `crlf` is the old name of `text`.
-    let out = g.read_while(place.root, ["check-attr", "-z", "text", "crlf", "eol", "filter", "ident", "working-tree-encoding", "--", path.clone()], halt)?
+    let out = g.read_while(place.root, ["-c", "core.precomposeunicode=false", "check-attr", "-z", "text", "crlf", "eol", "filter", "ident", "working-tree-encoding", "--", path.clone()], halt)?
     let parts = std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")
     let binary = false
     // Path, attribute and value, again and again.
@@ -69,11 +69,14 @@ priv fn converted(g: Git, place: Place, path: str, folder: str, halt: Halt) -> (
     let shared = "${place.common_dir}/objects".replace("\\", "\\\\").replace("\"", "\\\"")
     let env: Vec<str> = ["GIT_INDEX_FILE=$folder/index", "GIT_OBJECT_DIRECTORY=$folder/objects", "GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$shared\""]
     // No hooks, no shared half of the index in the real folder, and no refusal because of line endings.
-    let base: Vec<str> = ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", "-c", "core.fsmonitor=false"]
+    let base: Vec<str> = ["-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", "-c", "core.fsmonitor=false"]
     let add = base.clone()
-    for a in ["add", "-f", "--sparse", "--", path.clone()] { add.push(a.clone()) }
-    let _ = g.read_with(place.root, add, env, halt)?
+    // Not as an argument: this way Git finds a name in the form the index has as well as in the form
+    // it gives to new files.
+    for a in ["--literal-pathspecs", "add", "-f", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"] { add.push(a.clone()) }
+    let _ = g.read_with(place.root, add, env, halt, .Some("$path\u{0}"))?
     let list = base
+    for a in AS_THEY_ARE { list.push(a.clone()) }
     for a in ["ls-files", "-s", "-z", "--", path.clone()] { list.push(a.clone()) }
     // "100644 <id> 0<tab><path>"
     let fields = std.text.split(std.sys.decode_utf8_lossy(g.read_with(place.root, list, env, halt)?), " ")

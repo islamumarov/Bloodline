@@ -64,9 +64,10 @@ pub fn Git.read_while(g: Git, root: str, args: [str], halt: Halt) -> Vec<u8> nee
 }
 
 /// Like `read_while`, with more in Git's environment. These win over the variables Git never gets.
-fn Git.read_with(g: Git, root: str, args: [str], extra: [str], halt: Halt) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+/// `input` goes to its stdin and has to be short, since nobody reads the output meanwhile.
+fn Git.read_with(g: Git, root: str, args: [str], extra: [str], halt: Halt, input: Option<str> = .None) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let out: Vec<u8> = []
-    g.follow(root, args, extra, { => halt.stopped() || g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
+    g.follow(root, args, extra, { => halt.stopped() || g.stopped() }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) }, input)?
     out
 }
 
@@ -77,6 +78,10 @@ priv fn set(flag: std.sync.Atomic<bool>) -> bool { flag.load(.Acquire) }
 pub fn Git.run_input(g: Git, root: str, args: [str], input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     feed(g, command(g, root, args, []), args, input)?
 }
+
+/// For commands that only take paths as arguments. They mean exactly themselves, and stay in the form
+/// the index has them in: macOS has two for letters with accents, and Git would turn one into the other.
+priv const AS_THEY_ARE: [str; 3] = ["--literal-pathspecs", "-c", "core.precomposeunicode=false"]
 
 /// Like `run`, for commands that take file paths. The paths go in on stdin and mean exactly
 /// themselves, so `[id].t` never matches `i.t`. Without paths it does nothing, where Git would
@@ -97,24 +102,30 @@ pub fn Git.stream(g: Git, root: str, args: [str], halt: Halt, on_bytes: ([u8]) -
 }
 
 /// Hands over stdout until Git is done, `stopped` says so, or there are more than `most` bytes.
-priv fn Git.follow(g: Git, root: str, args: [str], extra: [str], stopped: () -> bool, most: u64, on_bytes: ([u8]) -> ()) needs { std.sys.Process } fails { Fault } {
+priv fn Git.follow(g: Git, root: str, args: [str], extra: [str], stopped: () -> bool, most: u64, on_bytes: ([u8]) -> (), input: Option<str> = .None) needs { std.sys.Process } fails { Fault } {
     if stopped() { fail .Cancelled }
-    let child = start(command(g, root, args, extra), .Null)?
+    let child = start(command(g, root, args, extra), if input is .Some(_) { .Pipe } else { .Null })?
+    if input is .Some(text) {
+        if (try hand_in(mut child, std.bytes.of_str(text))) is .Err(e) { std.sys.IoChild.abort(move child); fail e }
+    }
     let (status, words) = pump(move child, stopped, most, on_bytes)?
     check(g, args, status, words, [])?
 }
 
 priv fn feed(g: Git, cmd: std.sys.Command, args: [str], input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let child = start(cmd, .Pipe)?
-    if (try std.sys.IoChild.write_all(mut child, input)) is .Err(e) {
-        // A program may exit without reading its input. Its exit code and words say why.
-        if e.kind != .BrokenPipe { std.sys.IoChild.abort(move child); fail .Io { message: "$e" } }
-    }
-    std.sys.IoChild.close_stdin(mut child)
+    if (try hand_in(mut child, input)) is .Err(e) { std.sys.IoChild.abort(move child); fail e }
     let out: Vec<u8> = []
     let (status, words) = pump(move child, { => false }, MOST_OUTPUT, { bytes => out.push_bytes(bytes) })?
     check(g, args, status, words, out)?
     out
+}
+
+priv fn hand_in(mut child: std.sys.IoChild, input: [u8]) needs { std.sys.Process } fails { Fault } {
+    let sent = try std.sys.IoChild.write_all(mut child, input)
+    std.sys.IoChild.close_stdin(mut child)
+    // A program may exit without reading its input. Its exit code and words say why.
+    if sent is .Err(e) && e.kind != .BrokenPipe { fail .Io { message: "$e" } }
 }
 
 priv fn start(cmd: std.sys.Command, stdin: std.sys.StdinMode) -> std.sys.IoChild needs { std.sys.Process } fails { Fault } {

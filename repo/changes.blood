@@ -14,7 +14,7 @@ priv fn over_paths(g: Git, place: Place, args: [str], paths: [str]) -> Vec<str> 
     let at: u64 = 0
     while at < paths.len {
         let end = std.num.min(at + MOST_PATHS, paths.len)
-        let all: Vec<str> = ["--literal-pathspecs"]
+        let all = AS_THEY_ARE.to_vec()
         for a in args { all.push(a.clone()) }
         all.push("--")
         for p in paths[at..end] { all.push(p.clone()) }
@@ -39,8 +39,20 @@ priv fn read_index(g: Git, place: Place, paths: [str]) -> Vec<Indexed> needs { s
 
 priv fn in_conflict(path: str) -> Fault { .Blocked { reason: "$path is in conflict. Resolve it first." } }
 
-priv fn stage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Process } fails { Fault } {
-    let _ = g.run_paths(place.root, ["add", "-A"], paths)?
+priv fn stage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let there: Vec<str> = []
+    let gone: Vec<str> = []
+    for p in paths { if is_replaced(g, place, p)? { gone.push(p.clone()) } else { there.push(p.clone()) } }
+    let _ = g.run_paths(place.root, ["rm", "--cached", "-q", "-f"], gone)?
+    let _ = g.run_paths(place.root, ["add", "-A"], there)?
+}
+
+/// Whether a folder stands where this file was. To Git the path would mean everything in it, too.
+priv fn is_replaced(g: Git, place: Place, path: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    if !((try std.sys.Fs.lstat("${place.root}/$path")) is .Ok(st) && st.kind == .Dir) { return false }
+    // A repository inside this one counts as a single entry.
+    if (try std.sys.Fs.lstat("${place.root}/$path/.git")) is .Ok(_) { return false }
+    read_index(g, place, [path.clone()])?.any({ line => line.path == path && line.mode != "160000" })
 }
 
 priv fn unstage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Process } fails { Fault } {
@@ -72,7 +84,45 @@ priv fn discard_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Fs, st
         if !known.contains(path) { fail .Blocked { reason: "Git has no copy of $path, so discarding it would lose it for good." } }
         check_way(place, path)?
     }
+    let folder = aside_folder(place)?
+    let moved: Vec<u64> = []
+    let got = try swap(g, place, paths, folder, mut moved)
+    if got is .Err(_) {
+        // Whatever Git has put there by now is in the index anyway.
+        for i in moved {
+            std.sys.Fs.rename("$folder/$i", "${place.root}/${paths[i]}") catch { e => fail .Io { message: "Your files couldn't all be put back. The rest is in $folder: $e" } }
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(folder)
+    got?
+}
+
+/// Lets Git bring back the files. It deletes each one before it has the new contents, and getting
+/// those can fail: Git LFS without a network, a missing filter, a full disk. So the files wait in
+/// `folder` until it is done. `moved` says which of them are there.
+priv fn swap(g: Git, place: Place, paths: [str], folder: str, mut moved: Vec<u64>) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    for i in 0..paths.len {
+        match try std.sys.Fs.rename("${place.root}/${paths[i]}", "$folder/$i") {
+            .Ok(_) => moved.push(i)
+            .Err(e) => if e.kind != .NotFound { fail .Io { message: "${paths[i]} can't be moved: $e" } }
+        }
+    }
     let _ = g.run_paths(place.root, ["restore"], paths)?
+}
+
+/// A new folder on the disk that holds the working files, so moving them there is instant.
+priv fn aside_folder(place: Place) -> str needs { std.sys.Fs } fails { Fault } {
+    let (_, seed) = std.sys.Fs.temp_seed("bloodline")
+    let folder = "${place.git_dir}/bloodline-$seed"
+    // A linked worktree can be on another disk than its repository.
+    if disk_of(place.git_dir)? != disk_of(place.root)? { folder = "${place.root}/.bloodline-$seed" }
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail .Io { message: "$e" } }
+    folder
+}
+
+priv fn disk_of(path: str) -> u64 needs { std.sys.Fs } fails { Fault } {
+    let st = std.sys.Fs.lstat(path) catch { e => fail .Io { message: "$e" } }
+    st.dev
 }
 
 /// Git deletes whatever stands where a file has to go, even a whole folder it knows nothing about.
@@ -111,5 +161,7 @@ priv fn put_in_index(g: Git, place: Place, path: str, id: str, bytes: Vec<u8>) n
     if now.len() != 1 || now[0].path != path || now[0].stage != "0" || now[0].id != id { fail .Stale }
     // These are the bytes Git stores, so nothing must convert them again.
     let stored = std.sys.decode_utf8_lossy(g.run_input(place.root, ["hash-object", "-w", "--stdin"], bytes)?).trim().clone()
-    let _ = g.run(place.root, ["update-index", "--cacheinfo", "${now[0].mode},$stored,$path"])?
+    let args = AS_THEY_ARE.to_vec()
+    for a in ["update-index", "--cacheinfo", "${now[0].mode},$stored,$path"] { args.push(a.clone()) }
+    let _ = g.run(place.root, args)?
 }

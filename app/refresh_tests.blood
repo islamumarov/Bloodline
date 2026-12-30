@@ -330,3 +330,66 @@ test "a shell that fails before the repository is open is mentioned all the same
     let _ = apply(mut s, .Opened { place: some_place("/other") })
     assert s.failure is .None
 }
+
+test "a file that keeps changing is still compared, one run at a time" {
+    let s = filled()
+    s.work = .Some(WorkPick { path: "a", staged: false })
+    let _ = touch(mut s, true, false)
+    assert answer_status(mut s, ["a"]).len() == 1
+    let seq = s.diff_seq
+    // Three more changes while the first comparison runs. Starting over each time would never end.
+    for _ in 0..3 {
+        let _ = touch(mut s, true, false)
+        assert answer_status(mut s, ["a"]).len() == 0 && s.diff_seq == seq
+    }
+    let work = apply(mut s, .Diff { seq, painted: painted("a", "1\n", "2\n") })
+    assert s.painted is .Some(_)
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { seq: newer, .. }) && newer > seq
+    // Nothing happened during the second one, so there is no third. A failure ends a run as well.
+    assert apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "3\n") }).len() == 0
+    let _ = touch(mut s, true, false)
+    assert answer_status(mut s, ["a"]).len() == 1
+    let _ = touch(mut s, true, false)
+    let _ = answer_status(mut s, ["a"])
+    let work = apply(mut s, .Failed { seq: s.diff_seq, kind: .Diff, fault: .Stale })
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { .. })
+    // Picking a commit ends this one without an answer. The next has to start by itself again.
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    s.work = .Some(WorkPick { path: "a", staged: false })
+    let _ = touch(mut s, true, false)
+    assert answer_status(mut s, ["a"]).len() == 1
+}
+
+test "a change that was already waiting doesn't take back the message of the one that failed" {
+    let s = opened()
+    s.change_seq = 3
+    let _ = apply(mut s, .Failed { seq: 1, kind: .Change, fault: .Git { command: "git commit", output: "the hook said no", code: 1 } })
+    for seq in [2u64, 3] { let _ = apply(mut s, .Changed { seq }); assert s.failure is .Some(words) && words.contains("the hook said no") }
+    // This one was asked for with the message in view.
+    s.change_seq = 4
+    let _ = apply(mut s, .Changed { seq: 4 })
+    assert s.failure is .None
+    // Changes to the last repository may still be waiting, so the numbers go on.
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert s.change_seq == 4
+}
+
+test "what was read before the shell's settings arrived is read again" {
+    let s = opened()
+    assert apply(mut s, .ShellReady).len() == 1
+    let work = apply(mut s, .Status { seq: s.status_seq, status: some_status([]) })
+    assert work.len() == 0
+    let _ = touch(mut s, true, false)
+    let _ = apply(mut s, .Failed { seq: s.status_seq, kind: .Status, fault: .Io { message: "git-lfs: not found" } })
+    let work = apply(mut s, .ShellReady)
+    assert work.len() == 1 && work[0] is .Read(.Status { .. })
+    let _ = answer_status(mut s, [])
+    assert s.failure is .None
+    let _ = apply(mut s, .Failed { seq: s.seq, kind: .History, fault: .Io { message: "no" } })
+    assert apply(mut s, .ShellReady).any({ w => w is .History(_) })
+    let _ = apply(mut s, .Failed { seq: s.refs_seq, kind: .Refs, fault: .Io { message: "no" } })
+    assert apply(mut s, .ShellReady).any({ w => w is .Read(.Refs { .. }) })
+    // Without a repository there is nothing to read.
+    let s = State.new()
+    assert apply(mut s, .ShellReady).len() == 0
+}

@@ -97,6 +97,7 @@ priv fn drop_diff(mut s: State) {
     s.diff_seq += 1
     s.painted = .None
     s.diff_failed = false
+    s.work_run = Refresh {}
     s.diff_rows.restart(0)
 }
 
@@ -237,8 +238,15 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             if touched.git { work.append_move(ask_refs(mut s)) }
             return work
         }
+        // A filter such as Git LFS may only be found now, and without it Git fails or calls files changed.
+        .ShellReady => {
+            let work = ask_status(mut s)
+            if s.failed == .Some(.Refs) { work.append_move(ask_refs(mut s)) }
+            if s.failed == .Some(.History) { work.append_move(ask_history(mut s)) }
+            return work
+        }
         // The status comes up to date at once, without waiting for the watch to notice.
-        .Changed { .. } => { worked(mut s, .Change); return ask_status(mut s) }
+        .Changed { seq } => { if seq > s.unseen { worked(mut s, .Change) }; return ask_status(mut s) }
         .Status { seq, status } => {
             if seq != s.status_seq { return [] }
             worked(mut s, .Status)
@@ -286,6 +294,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.painted = .Some(painted)
             s.fit()
             s.hold_left()
+            return work_done(mut s)
         }
         .Failed { seq, kind, fault } => {
             let work: Vec<Do> = []
@@ -295,7 +304,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 .History => { if seq != s.seq { return [] }; s.loading = false; s.fresh = .None }
                 .Refs => { if seq != s.refs_seq { return [] }; work = refs_done(mut s) }
                 .Files => { if seq != s.files_seq { return [] }; s.files_ready = true; s.files_failed = true }
-                .Diff => { if seq != s.diff_seq { return [] }; s.diff_failed = true }
+                .Diff => { if seq != s.diff_seq { return [] }; s.diff_failed = true; work = work_done(mut s) }
                 .Status => { if seq != s.status_seq { return [] }; work = status_done(mut s) }
                 .Watch => {
                     if seq != s.watch_seq { return [] }
@@ -303,7 +312,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                     if fault is .Io { .. } { start_over(mut s, .Start) } else { work = ask_status(mut s) }
                 }
                 // Always shown, because the user asked for it. Some of it may have been done.
-                .Change => work = ask_status(mut s)
+                // Changes that wait already may work, but that doesn't make up for this one.
+                .Change => { s.unseen = std.num.max(seq, s.change_seq); work = ask_status(mut s) }
                 // Git still works, perhaps with other settings. Any other trouble matters more.
                 .Shell => if s.failure is .Some(_) { return [] }
             }
@@ -320,7 +330,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
 priv fn start_over(mut s: State, screen: Screen) {
     s = State {
         screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, mode: s.mode
-        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq + 1, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1
+        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq + 1, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1, change_seq: s.change_seq
     }
     s.fit()
 }
@@ -410,6 +420,9 @@ priv fn compare_again(mut s: State) -> Vec<Do> {
     if s.status is .Some(status) {
         for e in status.entries {
             if e.path != w.path || (if w.staged { e.staged } else { e.unstaged }) == .Same { continue }
+            // A file that is written to all the time would never be shown if each change started over.
+            if s.work_run.busy { s.work_run.again = true; return [] }
+            s.work_run.busy = true
             // The one on screen stays until the new one is there.
             s.diff_seq += 1
             return [.Read(.WorkDiff { seq: s.diff_seq, place: place.clone(), entry: e.clone(), staged: w.staged, force: w.force })]
@@ -418,6 +431,12 @@ priv fn compare_again(mut s: State) -> Vec<Do> {
     s.work = .None
     drop_diff(mut s)
     []
+}
+
+priv fn work_done(mut s: State) -> Vec<Do> {
+    let again = s.work_run.again
+    s.work_run = Refresh {}
+    if again { compare_again(mut s) } else { [] }
 }
 
 /// Works out the lines of the sidebar. Groups with nothing in them are left out.

@@ -355,3 +355,107 @@ test "discard refuses a file that was only announced" { provide { std.sys.Host }
     provide { Repo.Live("git", t.live_env()) } { assert (try Repo.discard(t.place(), ["new"])) is .Err(.Blocked { .. }) }
     assert t.read("new")? == "precious\n"
 } }
+
+/// Puts a file into the index only. A name given to Git on the command line would be composed.
+priv fn index_only(mut t: TestRepo, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    t.write("../blob", text)?
+    let id = t.git(["hash-object", "-w", "--no-filters", "../blob"])?
+    let _ = t.git(["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", "100644,$id,$path"])?
+}
+
+test "a name stored with separate accents is found like any other" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    // On other systems, Git stores names like this one as they are. On this Mac both forms are one file.
+    let name = "cafe\u{301}.txt"
+    assert t.git(["config", "core.precomposeunicode"])? == "true"
+    index_only(mut t, name, lines([], "\n"))?
+    let _ = t.git(["commit", "-q", "-m", "base"])?
+    let _ = t.git(["branch", "side"])?
+    index_only(mut t, name, lines([5], "\n"))?
+    let _ = t.git(["commit", "-q", "-m", "ours"])?
+    let _ = t.git(["symbolic-ref", "HEAD", "refs/heads/side"])?
+    index_only(mut t, name, "theirs\n")?
+    let _ = t.git(["commit", "-q", "-m", "theirs"])?
+    let _ = t.git(["checkout", "-q", "-f", "main"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        t.write(name, lines([5, 28], "\n"))?
+        Repo.stage_hunks(t.place(), diff_for(t, name, false)?, [0])?
+        assert "${t.git(["cat-file", "blob", diff_for(t, name, true)?.new.id])?}\n" == lines([5, 28], "\n")
+        // The same when Git has to convert the file first.
+        let _ = t.git(["config", "core.autocrlf", "true"])?
+        t.write(name, lines([5, 28, 15], "\r\n"))?
+        Repo.stage_hunks(t.place(), diff_for(t, name, false)?, [0])?
+        Repo.unstage_hunks(t.place(), diff_for(t, name, true)?, [0, 1])?
+        let _ = t.git(["config", "core.autocrlf", "false"])?
+        assert staged_names(mut t)?.is_empty()
+        Repo.discard(t.place(), [name.clone()])?
+        assert t.read(name)? == lines([5], "\n")
+        let _ = try t.git(["merge", "side"])
+        assert std.text.split(t.git(["ls-files", "-u"])?, "\n").len() == 3
+        assert (try Repo.unstage(t.place(), [name.clone()])) is .Err(.Blocked { .. })
+        assert std.text.split(t.git(["ls-files", "-u"])?, "\n").len() == 3
+    }
+} }
+
+test "a discard that fails leaves every file as it was" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    // Like Git LFS without a network: the old contents can't be had, and Git has deleted the file by then.
+    t.write(".gitattributes", "*.bin filter=big\n")?
+    let _ = t.git(["config", "filter.big.clean", "cat"])?
+    let _ = t.git(["config", "filter.big.smudge", "false"])?
+    let _ = t.git(["config", "filter.big.required", "true"])?
+    for name in ["a", "b.bin", "c", "gone"] { t.write(name, "old\n")? }
+    let _ = t.git(["add", "-A"])?
+    let _ = t.git(["commit", "-q", "-m", "one"])?
+    let _ = t.run("sh", ["-c", "rm gone c; echo mine > a; echo mine > b.bin; chmod +x a; ln -s a c"])?
+    let inside = std.sys.Fs.list("${t.root}/.git")?.len()
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.discard(t.place(), ["a", "b.bin", "c", "gone"])) is .Err(.Git { output, .. }) && output.contains("b.bin")
+        assert t.read("a")? == "mine\n" && t.read("b.bin")? == "mine\n"
+        assert t.run("sh", ["-c", "test -x a && readlink c && ! test -e gone && echo so"])? == "a\nso"
+        // The harmless ones can still be discarded, and nothing is left lying around.
+        Repo.discard(t.place(), ["a", "c", "gone"])?
+        assert t.read("a")? == "old\n" && t.read("c")? == "old\n" && t.read("gone")? == "old\n"
+    }
+    assert std.sys.Fs.list("${t.root}/.git")?.len() == inside
+} }
+
+test "staging that a file is gone leaves out the folder in its place" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.run("sh", ["-c", "rm a; mkdir a; echo secret > a/key"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stage(t.place(), ["a"])?
+        assert staged_names(mut t)? == "D\ta"
+        Repo.stage(t.place(), ["a/key"])?
+        assert staged_names(mut t)? == "D\ta\nA\ta/key"
+        // A submodule is a folder too, and that one is meant.
+        let _ = t.git(["init", "-q", "sub"])?
+        let _ = t.git(["-C", "sub", "commit", "-q", "--allow-empty", "-m", "s1"])?
+        Repo.stage(t.place(), ["sub/"])?
+        let _ = t.git(["commit", "-q", "-m", "two"])?
+        let _ = t.git(["-C", "sub", "commit", "-q", "--allow-empty", "-m", "s2"])?
+        Repo.stage(t.place(), ["sub"])?
+        assert staged_names(mut t)? == "M\tsub"
+        // So is one that took the place of a file.
+        let _ = t.commit("b", "1\n", "three")?
+        let _ = t.run("sh", ["-c", "rm b; mv sub b"])?
+        Repo.stage(t.place(), ["b"])?
+        assert staged_names(mut t)? == "T\tb"
+    }
+} }
+
+test "files wait on their own disk while Git brings back others" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let place = t.place()
+    let folder = aside_folder(place)?
+    assert folder.starts_with("${place.git_dir}/bloodline-") && std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700
+    std.sys.Fs.remove_tree(folder)?
+    // Moving between disks would copy. Nobody can write to /dev, so this only shows where it would go.
+    place.root = "/dev"
+    assert (try aside_folder(place)) is .Err(.Io { message }) && !message.contains(place.git_dir)
+} }

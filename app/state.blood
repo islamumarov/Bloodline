@@ -86,8 +86,14 @@ pub struct State {
     diff_seq: u64 = 0
     status_seq: u64 = 0
     watch_seq: u64 = 0
+    /// The number of the newest change that was asked for. All of them get an answer.
+    change_seq: u64 = 0
+    /// The changes up to this number were asked for before the message about a failed one was shown.
+    unseen: u64 = 0
     refs_run: Refresh = Refresh {}
     status_run: Refresh = Refresh {}
+    /// Comparing the open working file again.
+    work_run: Refresh = Refresh {}
     loading: bool = false
     /// What went wrong last, ready to show, and in what.
     failure: Option<str> = .None
