@@ -54,6 +54,8 @@ priv fn aside(w: ui.Scene<Msg>, s: State, text: str) -> Seen fails { std.NotFoun
     fail std.NotFound {}
 }
 
+priv fn says_aside(w: ui.Scene<Msg>, s: State, text: str) -> bool { (try aside(w, s, text)) is .Ok(_) }
+
 test "features/login and features/search share one folder" {
     assert tree(["features/login", "features/search", "main"], []) == "features/ 2;.features/login;.features/search;main;"
     // Also if something else is in between.
@@ -213,4 +215,33 @@ test "a deep branch in a narrow sidebar keeps room for its name" {
     let some = false
     for t in seen(w) { if t.text.starts_with("a-") && t.x < GAP + l.sidebar { some = true; assert t.room >= 60.0 && t.x + t.room <= GAP + l.sidebar } }
     assert some
+}
+
+test "the buttons name the branch they are about, also when its folder is folded" {
+    let refs = refs_named(.Remote, ["origin/main", "upstream/main"])
+    let s = with_refs(move refs)
+    assert side_text(s) == "= 2;origin/ 1;.origin/main;upstream/ 1;.upstream/main;"
+    choose(mut s, 4)
+    let w = scene(s)
+    // Two rows say "main".
+    let name = aside(w, s, "upstream/main")?
+    let button = aside(w, s, "Merge")?
+    assert name.y < button.y && button.y - name.y < 30.0 && !says_aside(w, s, "origin/main")
+    // Its row is gone now, but Merge would still merge it.
+    choose(mut s, 3)
+    assert side_text(s) == "= 2;origin/ 1;.origin/main;upstream/ 1;"
+    settle(mut w, s)
+    assert aside(w, s, "upstream/main")?.y == name.y && change_of(mut s, .Merge) is .Some(.Merge { from }) && from == "refs/remotes/upstream/main"
+    // The last row isn't under the bar.
+    let l = s.layout()
+    assert HEADER_HEIGHT + CARD_PAD + s.side_rows.view < name.y - 6.0 && s.side_rows.view > l.body / 2.0
+}
+
+test "the buttons name the stash they are about" {
+    let s = filled()
+    choose(mut s, 4)
+    let w = scene(s)
+    let rows: u64 = 0
+    for t in seen(w) { if t.text == "On main: try" && t.x < GAP + s.layout().sidebar { rows += 1 } }
+    assert rows == 2
 }

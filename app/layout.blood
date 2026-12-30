@@ -13,8 +13,8 @@ pub const CARD_PAD: f32 = 6.0
 pub const TITLE_HEIGHT: f32 = 28.0
 /// The line that says what is unfinished.
 pub const BANNER_HEIGHT: f32 = 38.0
-/// The buttons under the sidebar.
-pub const SIDE_BAR: f32 = 28.0
+/// Under the sidebar: the name of what is picked there, and the buttons for it.
+pub const SIDE_BAR: f32 = 48.0
 priv const LEAST_DIFF: f32 = 160.0
 priv const MOST_MESSAGE: f32 = 220.0
 

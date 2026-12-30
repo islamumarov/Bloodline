@@ -7,9 +7,14 @@ pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
         v.col("parts", ui.Box { h: .Fill }) { mut v =>
             draw_side_rows(s, k, mut v)
             let .Some(on) = s.chosen else { return }
-            v.row("bar", ui.Box { h: .Fixed { pt: SIDE_BAR }, gap: 2.0, align: .End, pad: ui.Insets { left: 2.0 }, style: k.line }) { mut v =>
-                let menu: Menu = if on is .Stash { .. } { .Stash } else { .Branch }
-                for a in ACTIONS { if a.menu == .Some(menu) { why.push(act_button(s, k, mut v, a.act, .Quiet)) } }
+            v.col("bar", ui.Box { h: .Fixed { pt: SIDE_BAR }, gap: 4.0, justify: .End, pad: ui.Insets { left: 2.0 }, style: k.line }) { mut v =>
+                // Its row can be out of sight, in a folded folder, or say no more than "main".
+                let name = if s.chosen_ref() is .Some(r) { r.name.clone() } else if s.chosen_stash() is .Some(t) { t.message.clone() } else { "" }
+                v.row("what", ui.Box { h: .Hug, pad: ui.Insets { left: 6.0, right: 8.0 } }) { mut v => k.name(mut v, "name", name, s.layout().sidebar - 2.0 * CARD_PAD - 16.0, k.quiet) }
+                v.row("buttons", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                    let menu: Menu = if on is .Stash { .. } { .Stash } else { .Branch }
+                    for a in ACTIONS { if a.menu == .Some(menu) { why.push(act_button(s, k, mut v, a.act, .Quiet)) } }
+                }
             }
         }
         if !why.is_empty() {
