@@ -28,7 +28,7 @@ pub fn read_args(args: [str]) -> Options {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Pipe } {
+    provide { std.sys.Host, std.os.Libc, Pipe } {
         let options = read_args(std.os.args())
         let env: Vec<str> = []
         for entry in std.sys.Env.vars() { let (key, value) = entry; env.push("$key=$value") }
@@ -38,7 +38,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pipe, ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let q = Queues.new()
     let out = std.sync.Channel.unbounded<Answer>()
     let s = State.new()
@@ -57,6 +57,8 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
         let reader = fork { read_lane(q.reads, out, wake.write, q.wanted) }
         let lister = fork { read_lane(q.files, out, wake.write, q.wanted) }
         let historian = fork { history_lane(q.histories, out, wake.write, q.latest) }
+        let checker = fork { read_lane(q.statuses, out, wake.write, q.wanted) }
+        let watcher = fork { watch_lane(q.watches, out, wake.write, q.wanted.watch, { place, halt, report => try bloodline.repo.watch_place(place, halt, report) }) }
         // Opening the window blocks this thread for about 200 ms. With the repository known first,
         // Git reads the history meanwhile and the rows are there almost at once.
         if out.recv_timeout(HEAD_START_NS) is .Ok(a) { let _ = hand_out(apply(mut s, move a), q) }
@@ -65,7 +67,7 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
         while r.next(mut s,
             { s, mut sh =>
                 sh.window(.Main, "Bloodline", 1200.0, 800.0)
-                sh.on_change({ info => .Resized { w: info.w, h: info.h } })
+                sh.on_change({ info => .Resized { w: info.w, h: info.h, focused: info.focused } })
                 sh.on_close(.Quit)
                 sh.fd(wake.read, .Wake)
                 if testing { sh.frame() }
@@ -106,6 +108,8 @@ priv fn run(options: Options, wake: Wake) -> u8 needs { bloodline.repo.Repo, Pip
         let _ = std.tasks.Task.join(move reader)
         let _ = std.tasks.Task.join(move lister)
         let _ = std.tasks.Task.join(move historian)
+        let _ = std.tasks.Task.join(move checker)
+        let _ = std.tasks.Task.join(move watcher)
     }
     q.release()
     std.sync.Channel.release(move out)

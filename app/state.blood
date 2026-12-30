@@ -14,6 +14,21 @@ pub enum Group { Branches, Remotes, Tags, Stashes }
 @derive(Copy)
 pub enum SideRow { Title { group: Group, count: u64 }, Ref { at: u64 }, Stash { at: u64 }, Detached }
 
+/// A file in the working tree whose changes are on screen, staged or not. `force` as in `Ask`.
+pub struct WorkPick { path: str, staged: bool, force: bool = false }
+
+/// One kind of reading that starts again when something changes on disk. There is never more than
+/// one at a time: if something changes meanwhile, another follows.
+@derive(Copy)
+pub struct Refresh { busy: bool = false, again: bool = false }
+
+/// A history that is read again. It takes the old one's place once the screen can be filled.
+pub struct Fresh {
+    commits: Vec<bloodline.core.Commit> = []
+    lines: Vec<bloodline.core.GraphRow> = []
+    graph: bloodline.core.Graph = bloodline.core.Graph.new(MAX_LANES)
+}
+
 /// Everything the window draws.
 pub struct State {
     screen: Screen = .Start
@@ -28,6 +43,7 @@ pub struct State {
     /// The commits a search leaves, as places in `commits`.
     query: str = ""
     found: Vec<u64> = []
+    fresh: Option<Fresh> = .None
 
     refs: Vec<bloodline.core.Ref> = []
     stashes: Vec<bloodline.core.Stash> = []
@@ -47,6 +63,10 @@ pub struct State {
     files_failed: bool = false
     file_rows: RowList = RowList {}
 
+    /// The branch and the changed files, once they have been read.
+    status: Option<bloodline.core.Status> = .None
+    work: Option<WorkPick> = .None
+
     /// The picked file, as a place in `files`, and what changed in it once that is ready.
     file: Option<u64> = .None
     painted: Option<Painted> = .None
@@ -64,9 +84,16 @@ pub struct State {
     refs_seq: u64 = 0
     files_seq: u64 = 0
     diff_seq: u64 = 0
+    status_seq: u64 = 0
+    watch_seq: u64 = 0
+    refs_run: Refresh = Refresh {}
+    status_run: Refresh = Refresh {}
     loading: bool = false
-    /// What went wrong last, ready to show.
+    /// What went wrong last, ready to show, and in what.
     failure: Option<str> = .None
+    failed: Option<Kind> = .None
+    /// Whether the window is in front. True from the start, so opening it isn't coming back.
+    focused: bool = true
 
     panes: Panes = Panes {}
     /// While a divider is dragged: how big its part was, and all sizes to go back to.
@@ -91,7 +118,8 @@ pub enum Msg {
     Wake
     Wheel { part: Part, dy: f32 }
     DiffWheel { dx: f32, dy: f32 }
-    Resized { w: f32, h: f32 }
+    /// The window has another size, or came to the front or went to the back.
+    Resized { w: f32, h: f32, focused: bool = true }
     /// A click on a row of a list.
     Row { part: Part, row: u64 }
     /// A click on a row of the diff. Side by side, `right` is the half it was in. With `extend` the
@@ -109,4 +137,4 @@ pub enum Msg {
 }
 
 /// Work `update` and `apply` hand to `main`, which owns the lanes.
-pub enum Do { Read(Ask), History(Ask), Quit }
+pub enum Do { Read(Ask), History(Ask), Watch(Ask), Quit }

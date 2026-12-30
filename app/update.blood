@@ -21,7 +21,19 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             // Writing nothing would empty the clipboard.
             if !text.is_empty() { s.clip = .Some(text) }
         } }
-        .Resized { w, h } => { s.size = ui.Size { w, h }; s.fit() }
+        .Resized { w, h, focused } => {
+            let back = focused && !s.focused
+            s.focused = focused
+            s.size = ui.Size { w, h }
+            s.fit()
+            // Something may have been missed. What is being read right now is new enough.
+            if back {
+                let work: Vec<Do> = []
+                if !s.status_run.busy { work.append_move(ask_status(mut s)) }
+                if !s.refs_run.busy { work.append_move(ask_refs(mut s)) }
+                return work
+            }
+        }
         .Row { part, row } => return match part {
             .Sidebar => side_click(mut s, row)
             .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone(), .None) } else { [] }
@@ -58,6 +70,7 @@ priv fn select(mut s: State, id: str) {
     s.files_failed = false
     s.file_rows.restart(0)
     s.file = .None
+    s.work = .None
     drop_diff(mut s)
     s.failure = .None
     s.fit()
@@ -178,31 +191,61 @@ priv fn has(c: bloodline.core.Commit, q: str) -> bool {
 pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
     match move a {
         .Opened { place } => {
-            // Only the window and the numbers live on, so late answers are still recognised.
-            let seq = s.seq + 1
-            let refs_seq = s.refs_seq + 1
-            s = State { screen: .Main, size: s.size, panes: s.panes, now: s.now, seq, refs_seq, files_seq: s.files_seq + 1, diff_seq: s.diff_seq + 1, mode: s.mode, loading: true }
-            s.fit()
-            let history = Ask.History { seq, place: place.clone() }
-            let refs = Ask.Refs { seq: refs_seq, place: place.clone() }
+            start_over(mut s, .Main)
+            s.loading = true
+            s.refs_run.busy = true
+            let work: Vec<Do> = [
+                .History(.History { seq: s.seq, place: place.clone() })
+                .Read(.Refs { seq: s.refs_seq, place: place.clone() })
+                // Its first report asks for the status.
+                .Watch(.Watch { seq: s.watch_seq, place: place.clone() })
+            ]
             s.place = .Some(place)
-            return [.History(move history), .Read(move refs)]
+            return work
         }
         .History { seq, part } => {
             if seq != s.seq { return [] }
+            if std.mem.replace(mut s.fresh, .None) is .Some(f) {
+                for c in part { let row = f.graph.push(c.id, c.parents); f.lines.push(move row) }
+                f.commits.append_move(move part)
+                // Further down, or in a search, the rows on screen may be the last to arrive.
+                let full = s.query.is_empty() && s.rows.at_top() && f.commits.len() > s.rows.shown().end
+                s.fresh = .Some(f)
+                if !full { return [] }
+                s.loading = true
+                return show_fresh(mut s)
+            }
             let from = s.commits.len()
             for c in part { let row = s.graph.push(c.id, c.parents); s.lines.push(move row) }
             s.commits.append_move(move part)
             filter(mut s, from)
             s.rows.count = if s.query.is_empty() { s.commits.len() } else { s.found.len() }
-            // A branch may have been picked before its commit arrived.
-            if s.pick is .Commit { id } && s.picked is .None {
-                for i in from..s.commits.len() { if s.commits[i].id == id { let c = s.commits[i].clone(); let work = pick(mut s, move c, .None); reveal_pick(mut s); return work } }
-            }
+            return pick_late(mut s, from)
         }
-        .HistoryDone { seq } => { if seq == s.seq { s.loading = false } }
+        .HistoryDone { seq } => {
+            if seq != s.seq { return [] }
+            s.loading = false
+            worked(mut s, .History)
+            return show_fresh(mut s)
+        }
+        .Touched { seq, touched } => {
+            if seq != s.watch_seq { return [] }
+            let work = ask_status(mut s)
+            if touched.git { work.append_move(ask_refs(mut s)) }
+            return work
+        }
+        .Status { seq, status } => {
+            if seq != s.status_seq { return [] }
+            worked(mut s, .Status)
+            s.status = .Some(status)
+            let work = compare_again(mut s)
+            work.append_move(status_done(mut s))
+            return work
+        }
         .Refs { seq, refs, stashes, head } => {
             if seq != s.refs_seq { return [] }
+            worked(mut s, .Refs)
+            let moved = s.refs_ready && tips(refs, head) != tips(s.refs, s.head)
             s.labels = std.Map.new()
             for i in 0..refs.len() {
                 // Only the first few are drawn. The current branch must be one of them.
@@ -216,9 +259,13 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.head = head
             s.refs_ready = true
             list_side(mut s)
+            let work = refs_done(mut s)
+            if moved { work.append_move(ask_history(mut s)) }
+            return work
         }
         .Files { seq, files } => {
             if seq != s.files_seq { return [] }
+            worked(mut s, .Files)
             s.file_rows.restart(files.len())
             s.files = files
             s.files_ready = true
@@ -227,22 +274,140 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         .Diff { seq, painted } => {
             if seq != s.diff_seq { return [] }
             if s.selection is .Some(sel) && !(painted.shows(sel.from) && painted.shows(sel.to)) { s.selection = .None }
-            s.diff_rows.restart(painted.rows(s.mode))
+            worked(mut s, .Diff)
+            // The same file, compared again, stays where it is.
+            if s.painted is .None { s.diff_rows.restart(0) }
+            s.diff_rows.count = painted.rows(s.mode)
             s.painted = .Some(painted)
+            s.fit()
+            s.hold_left()
         }
         .Failed { seq, kind, fault } => {
+            let work: Vec<Do> = []
             // Opening isn't numbered, so its failure always counts.
             match kind {
                 .Open => {}
-                .History => { if seq != s.seq { return [] }; s.loading = false }
-                .Refs => { if seq != s.refs_seq { return [] } }
+                .History => { if seq != s.seq { return [] }; s.loading = false; s.fresh = .None }
+                .Refs => { if seq != s.refs_seq { return [] }; work = refs_done(mut s) }
                 .Files => { if seq != s.files_seq { return [] }; s.files_ready = true; s.files_failed = true }
                 .Diff => { if seq != s.diff_seq { return [] }; s.diff_failed = true }
+                .Status => { if seq != s.status_seq { return [] }; work = status_done(mut s) }
+                .Watch => {
+                    if seq != s.watch_seq { return [] }
+                    // The folder is gone, and everything on screen with it.
+                    if fault is .Io { .. } { start_over(mut s, .Start) } else { work = ask_status(mut s) }
+                }
             }
             s.failure = .Some(explain(fault))
+            s.failed = .Some(kind)
             s.fit()
+            return work
         }
     }
+    []
+}
+
+/// Forgets the repository. Only the window and the numbers live on, so late answers are recognised.
+priv fn start_over(mut s: State, screen: Screen) {
+    s = State {
+        screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, mode: s.mode
+        seq: s.seq + 1, refs_seq: s.refs_seq + 1, files_seq: s.files_seq + 1, diff_seq: s.diff_seq + 1, status_seq: s.status_seq + 1, watch_seq: s.watch_seq + 1
+    }
+    s.fit()
+}
+
+/// Takes back the message about something that works again.
+priv fn worked(mut s: State, kind: Kind) {
+    if s.failed == .Some(kind) { s.failure = .None; s.failed = .None; s.fit() }
+}
+
+priv fn ask_status(mut s: State) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    if s.status_run.busy { s.status_run.again = true; return [] }
+    s.status_run.busy = true
+    s.status_seq += 1
+    [.Read(.Status { seq: s.status_seq, place: place.clone() })]
+}
+
+priv fn status_done(mut s: State) -> Vec<Do> {
+    let again = s.status_run.again
+    s.status_run = Refresh {}
+    if again { ask_status(mut s) } else { [] }
+}
+
+priv fn ask_refs(mut s: State) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    if s.refs_run.busy { s.refs_run.again = true; return [] }
+    s.refs_run.busy = true
+    s.refs_seq += 1
+    [.Read(.Refs { seq: s.refs_seq, place: place.clone() })]
+}
+
+priv fn refs_done(mut s: State) -> Vec<Do> {
+    let again = s.refs_run.again
+    s.refs_run = Refresh {}
+    if again { ask_refs(mut s) } else { [] }
+}
+
+/// The commits a history starts from. As long as these are the same, so is the history.
+priv fn tips(refs: [bloodline.core.Ref], head: Option<str>) -> Vec<str> {
+    let ids: std.Map<str, bool> = std.Map.new()
+    for r in refs { ids.insert(r.commit.clone(), true) }
+    if head is .Some(id) { ids.insert(id.clone(), true) }
+    let out = ids.keys()
+    out.sort()
+    out
+}
+
+priv fn ask_history(mut s: State) -> Vec<Do> {
+    let .Some(place) = s.place else { return [] }
+    s.seq += 1
+    s.fresh = .Some(Fresh {})
+    [.History(.History { seq: s.seq, place: place.clone() })]
+}
+
+/// Puts the history that was read again on screen, if there is one, without moving what is shown.
+priv fn show_fresh(mut s: State) -> Vec<Do> {
+    let .Some(f) = std.mem.replace(mut s.fresh, .None) else { return [] }
+    let at_top = s.rows.at_top()
+    let first = s.rows.shown().anchor
+    let id = if s.commit_at(first) is .Some(at) { s.commits[at].id.clone() } else { "" }
+    let Fresh { commits, lines, graph } = move f
+    s.commits = commits
+    s.lines = lines
+    s.graph = graph
+    s.found = []
+    filter(mut s, 0)
+    let count = if s.query.is_empty() { s.commits.len() } else { s.found.len() }
+    s.rows.replace(count, first)
+    if at_top { s.rows.restart(count) } else {
+        for row in 0..count { if s.commit_at(row) is .Some(at) && s.commits[at].id == id { s.rows.replace(count, row); break } }
+    }
+    pick_late(mut s, 0)
+}
+
+/// A branch may have been picked before its commit arrived. Looks for it from `from` on.
+priv fn pick_late(mut s: State, from: u64) -> Vec<Do> {
+    if s.pick is .Commit { id } && s.picked is .None {
+        for i in from..s.commits.len() { if s.commits[i].id == id { let c = s.commits[i].clone(); let work = pick(mut s, move c, .None); reveal_pick(mut s); return work } }
+    }
+    []
+}
+
+/// Compares the open working file again, or closes it when nothing of it is changed any more.
+priv fn compare_again(mut s: State) -> Vec<Do> {
+    let .Some(w) = s.work else { return [] }
+    let .Some(place) = s.place else { return [] }
+    if s.status is .Some(status) {
+        for e in status.entries {
+            if e.path != w.path || (if w.staged { e.staged } else { e.unstaged }) == .Same { continue }
+            // The one on screen stays until the new one is there.
+            s.diff_seq += 1
+            return [.Read(.WorkDiff { seq: s.diff_seq, place: place.clone(), entry: e.clone(), staged: w.staged, force: w.force })]
+        }
+    }
+    s.work = .None
+    drop_diff(mut s)
     []
 }
 

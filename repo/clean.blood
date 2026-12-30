@@ -61,7 +61,11 @@ priv fn may_convert(g: Git, place: Place, path: str, halt: Halt) -> bool needs {
 priv fn converted(g: Git, place: Place, path: str, folder: str, halt: Halt) -> (str, Vec<u8>) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
     std.sys.Fs.create_dir_mode("$folder/objects", 0o700) catch { e => fail .Io { message: "$e" } }
     // Before the first `git add` there is no index.
-    if (try std.sys.Fs.copy_file("${place.git_dir}/index", "$folder/index")) is .Err(e) && e.kind != .NotFound { fail .Io { message: "$e" } }
+    // Read and written, not copied: macOS tells a watcher that a file changed when it is cloned.
+    match try std.sys.Fs.read("${place.git_dir}/index") {
+        .Ok(index) => std.sys.Fs.write("$folder/index", index) catch { e => fail .Io { message: "$e" } }
+        .Err(e) => if e.kind != .NotFound { fail .Io { message: "$e" } }
+    }
     let shared = "${place.common_dir}/objects".replace("\\", "\\\\").replace("\"", "\\\"")
     let env: Vec<str> = ["GIT_INDEX_FILE=$folder/index", "GIT_OBJECT_DIRECTORY=$folder/objects", "GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$shared\""]
     // No hooks, no shared half of the index in the real folder, and no refusal because of line endings.

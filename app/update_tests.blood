@@ -40,7 +40,7 @@ test "an opened repository asks for its history and refs" {
     assert s.screen == .Start
     let work = apply(mut s, .Opened { place: some_place("/r") })
     assert s.screen == .Main && s.loading
-    assert work.len() == 2 && work[0] is .History(.History { seq: 1, place }) && place.root == "/r"
+    assert work.len() == 3 && work[0] is .History(.History { seq: 1, place }) && place.root == "/r"
     assert work[1] is .Read(.Refs { seq: 1, place: other }) && other.root == "/r"
 }
 

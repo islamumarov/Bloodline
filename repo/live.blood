@@ -49,6 +49,13 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         reader.with({ mut kept => kept = move r })
         got?
     }
+    fn ignored(place: Place, paths: Vec<str>) -> Vec<str> {
+        let input: Vec<u8> = []
+        for p in paths { input.push_str(p); input.push(0) }
+        // It fails when nothing is ignored, and for files in submodules, which it knows nothing about.
+        let out = git.run_input(place.root, ["check-ignore", "-z", "--stdin"], input) catch { _ => return [] }
+        std.text.split(std.sys.decode_utf8_lossy(out), "\u{0}")
+    }
     fn stop() { git.stop() }
 }
 

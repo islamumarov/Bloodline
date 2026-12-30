@@ -1,0 +1,120 @@
+/// Tells when a repository changes on disk, whoever changed it.
+namespace bloodline.repo
+
+/// `files` means that the status may be another one, `git` that branches, tags, stashes, HEAD or the
+/// settings changed.
+@derive(Copy, Eq, Show)
+pub struct Touched { files: bool = false, git: bool = false }
+
+/// How long a watch may take to notice that nobody needs it any more.
+priv const WAIT_MS: u64 = 200
+/// The most paths Git is asked about at once. It compares each with the whole index.
+priv const MOST_ASKED: u64 = 100
+
+/// Calls `on_change` once the watch is on, then for every change on disk, until `halt` says stop. Fails
+/// with `Io` when the folder is gone, and with `Blocked` when it can't be watched.
+pub fn watch_place(place: Place, halt: Halt, on_change: (Touched) -> ()) needs { Repo, std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let spots: Vec<str> = [real_dir(place.root)?, real_dir(place.common_dir)?, real_dir(place.git_dir)?]
+    // The rules for ignored files are left to Git. The package reads them only once, and it would
+    // also hide files that are tracked although a rule matches them.
+    let w = watch.Watch.open(watch.Config.new()) catch { _ => fail blind() }
+    defer watch.Watch.close(move w)
+    attach(mut w, spots)?
+    // Anything could have changed until now. From here on, nothing is missed.
+    on_change(Touched { files: true })
+    let events: Vec<watch.Event> = []
+    let lost: Vec<watch.Overflow> = []
+    let ignored: Vec<str> = []
+    while !halt.stopped() {
+        events.clear()
+        lost.clear()
+        let _ = w.next_batch(mut events, WAIT_MS) catch { _ => fail blind() }
+        let _ = w.take_overflow(mut lost)
+        if events.len() == 0 && lost.len() == 0 { continue }
+        for dir in spots { if !((try std.sys.Fs.exists(dir)) is .Ok(true)) { fail gone(dir) } }
+        let t = Touched {}
+        // Too much happened to tell what, or a folder was replaced, which ends its watch.
+        if lost.len() > 0 { attach(mut w, spots)?; t = Touched { files: true, git: true } }
+        let paths: Vec<str> = []
+        for e in events { sort_out(spots, e.path, mut t, mut paths) }
+        // What Git ignores may depend on any of these.
+        if t.files || t.git || paths.any({ p => p.ends_with(".gitignore") }) { ignored = [] }
+        if !t.files && any_shown(place, mut ignored, move paths) { t.files = true }
+        if t.files || t.git { on_change(t) }
+    }
+}
+
+priv fn blind() -> Fault { .Blocked { reason: "This folder can't be watched. Changes show up when you come back to the window." } }
+priv fn gone(dir: str) -> Fault { .Io { message: "$dir isn't there any more" } }
+
+/// The watcher names every path by its real folders.
+priv fn real_dir(dir: str) -> str needs { std.sys.Fs } fails { Fault } { std.sys.Fs.resolve(dir) catch { _ => fail gone(dir) } }
+
+/// Starts watching what isn't watched yet. A folder inside another one needs no watch of its own.
+priv fn attach(mut w: watch.Watch, spots: [str]) needs { std.sys.Fs } fails { Fault } {
+    let on: Vec<str> = []
+    for dir in spots {
+        if on.any({ o => within(dir, o) }) { continue }
+        if w.attach(dir) is .None { fail blind() }
+        on.push(dir.clone())
+    }
+}
+
+priv fn within(path: str, dir: str) -> bool { path == dir || path.starts_with("$dir/") }
+
+/// Says what a changed path stands for. `spots` starts with the working folder. Paths in there go to
+/// `paths`, for Git to judge.
+priv fn sort_out(spots: [str], path: str, mut t: Touched, mut paths: Vec<str>) {
+    // One may lie in the other, so the innermost folder counts.
+    let dir = ""
+    for d in spots { if within(path, d) && d.len() > dir.len() { dir = d.clone() } }
+    if dir.is_empty() { t = Touched { files: true, git: true }; return }
+    if path == dir { return }
+    let rest = path[dir.len() + 1..path.len()].clone()
+    if dir == spots[0] { paths.push(rest); return }
+    // Only names that matter are listed. Git and its helpers write others while somebody just looks.
+    if rest.ends_with(".lock") { return }
+    if rest == "index" || rest.starts_with("info/") || is_submodule_state(rest) { t.files = true }
+    for name in ["HEAD", "packed-refs", "config", "config.worktree", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] { if rest == name { t.git = true } }
+    for name in ["refs/", "reftable/", "rebase-merge", "rebase-apply"] { if rest.starts_with(name) { t.git = true } }
+}
+
+/// Whether this decides how a submodule shows up in the status.
+priv fn is_submodule_state(rest: str) -> bool {
+    rest.starts_with("modules/") && !rest.contains("/objects/") && (rest.ends_with("/HEAD") || rest.ends_with("/index") || rest.contains("/refs/"))
+}
+
+/// Whether Git would show any of these files. `ignored` keeps the folders known to be ignored, so a
+/// build that writes there again and again doesn't start Git each time.
+priv fn any_shown(place: Place, mut ignored: Vec<str>, move paths: Vec<str>) -> bool needs { Repo } {
+    let left: Vec<str> = []
+    for p in paths { if !ignored.any({ dir => within(p, dir) }) { left.push(p.clone()) } }
+    if left.len() == 0 { return false }
+    // Thousands of files are usually a few folders.
+    while left.len() > MOST_ASKED {
+        let folders: std.Map<str, bool> = std.Map.new()
+        for p in left {
+            let up = folder_of(p)
+            if up.is_empty() { return true }
+            folders.insert(up, true)
+        }
+        left = folders.keys()
+    }
+    let asked: std.Map<str, bool> = std.Map.new()
+    for p in left {
+        let up = folder_of(p)
+        while !up.is_empty() { let next = folder_of(up); asked.insert(up, true); up = next }
+    }
+    let all = asked.keys()
+    for p in left { all.push(p.clone()) }
+    let hidden: std.Map<str, bool> = std.Map.new()
+    for p in Repo.ignored(place, all) { hidden.insert(p.clone(), true) }
+    for dir in asked.keys() { if hidden.contains(dir) { ignored.push(dir.clone()) } }
+    left.any({ p => !hidden.contains(p) })
+}
+
+/// Empty for something that lies at the top.
+priv fn folder_of(path: str) -> str {
+    let end = std.text.rfind(path, "/") ?? 0
+    path[0..end].clone()
+}

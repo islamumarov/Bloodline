@@ -1,0 +1,222 @@
+namespace bloodline.repo
+
+/// What one watch reported after `steps`, all put together, and how it ended.
+priv struct Seen { files: bool = false, git: bool = false, end: Result<(), Fault> = .Ok(()) }
+
+/// Watches the repository at `path` while `steps` change something.
+priv fn seen(mut t: TestRepo, path: str, steps: (mut TestRepo) -> Result<(), std.sys.IoError>) -> Seen needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, Fault } {
+    let latest = std.sync.Atomic.new<u64>(1)
+    let out = std.sync.Channel.unbounded<Touched>()
+    defer std.sync.Channel.release(move out)
+    let s = Seen {}
+    provide { Repo.Live("git", t.live_env()) } {
+        let place = Repo.open(path)?
+        scope {
+            let w = fork { watch_place(place, Halt { latest, mine: 1 }, { x => let _ = out.send(x) })? }
+            // The first report says that the watch is on. macOS may still tell of the time before it.
+            while out.recv_timeout(400_000_000) is .Ok(_) {}
+            let done = steps(mut t)
+            while out.recv_timeout(500_000_000) is .Ok(x) { s.files = s.files || x.files; s.git = s.git || x.git }
+            latest.store(2, .Release)
+            s.end = std.tasks.Task.join(move w)
+            done?
+        }
+    }
+    s
+}
+
+test "saving a file reports files within 300 ms" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let latest = std.sync.Atomic.new<u64>(1)
+    let out = std.sync.Channel.unbounded<Touched>()
+    defer std.sync.Channel.release(move out)
+    let best = std.u64.MAX
+    provide { Repo.Live("git", t.live_env()) } {
+        let place = Repo.open(t.root)?
+        scope {
+            let w = fork { watch_place(place, Halt { latest, mine: 1 }, { x => let _ = out.send(x) })? }
+            assert out.recv_timeout(5_000_000_000) is .Ok(x) && x == Touched { files: true }
+            while out.recv_timeout(400_000_000) is .Ok(_) {}
+            // Other tests run at the same time, so the quickest of a few counts.
+            for i in 0..5 {
+                let before = std.sys.Clock.now()
+                let _ = try t.write("a", "$i\n")
+                if out.recv_timeout(3_000_000_000) is .Ok(x) { assert x.files && !x.git; best = std.num.min(best, std.sys.Clock.now() - before) }
+                while out.recv_timeout(200_000_000) is .Ok(_) {}
+            }
+            latest.store(2, .Release)
+            assert std.tasks.Task.join(move w) is .Ok(_)
+        }
+    }
+    assert best < 300_000_000
+} }
+
+test "a commit from the terminal reports git" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let root = t.root.clone()
+    let s = seen(mut t, root, { mut t => try { let _ = t.git(["commit", "-q", "--allow-empty", "-m", "two"])? } })?
+    assert s.git && s.end is .Ok(_)
+} }
+
+test "branches, tags, stashes and settings report git" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let root = t.root.clone()
+    assert seen(mut t, root, { mut t => try { let _ = t.git(["branch", "x"])? } })?.git
+    assert seen(mut t, root, { mut t => try { let _ = t.git(["pack-refs", "--all"])? } })?.git
+    assert seen(mut t, root, { mut t => try { let _ = t.git(["config", "branch.x.merge", "refs/heads/main"])? } })?.git
+    t.write("a", "2\n")?
+    let _ = t.git(["stash"])?
+    t.write("a", "3\n")?
+    let _ = t.git(["stash"])?
+    assert seen(mut t, root, { mut t => try { let _ = t.git(["stash", "drop", "stash@{1}"])? } })?.git
+} }
+
+test "staging reports files but not git, as no branch moved" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("a", "2\n")?
+    let root = t.root.clone()
+    let s = seen(mut t, root, { mut t => try { let _ = t.git(["add", "a"])? } })?
+    assert s.files && !s.git
+} }
+
+test "an ignored file reports nothing, even many of them" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/app/out/deep")?
+    let _ = t.commit(".gitignore", "*.log\nout/\n", "one")?
+    let root = t.root.clone()
+    let s = seen(mut t, root, { mut t => try {
+        // `write` goes through a file with another name, which no rule covers.
+        let _ = t.run("sh", ["-c", "echo > a.log; echo > app/out/b; for i in $$(seq 150); do mkdir app/out/deep/$$i; echo > app/out/deep/$$i/f; done"])?
+    } })?
+    assert !s.files && !s.git
+} }
+
+test "a tracked file that a rule would ignore still counts" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    t.write("kept.log", "1")?
+    let _ = t.git(["add", "-f", "kept.log"])?
+    let _ = t.commit(".gitignore", "*.log\nout/\n", "one")?
+    let root = t.root.clone()
+    assert seen(mut t, root, { mut t => try { t.write("kept.log", "2")? } })?.files
+} }
+
+test "a changed rule counts at once" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    std.sys.Fs.make_dir_all("${t.root}/out")?
+    let _ = t.commit(".gitignore", "out/\n", "one")?
+    let latest = std.sync.Atomic.new<u64>(1)
+    let out = std.sync.Channel.unbounded<Touched>()
+    defer std.sync.Channel.release(move out)
+    provide { Repo.Live("git", t.live_env()) } {
+        let place = Repo.open(t.root)?
+        scope {
+            let w = fork { watch_place(place, Halt { latest, mine: 1 }, { x => let _ = out.send(x) })? }
+            while out.recv_timeout(400_000_000) is .Ok(_) {}
+            let _ = try t.write("out/a", "1")
+            assert out.recv_timeout(500_000_000) is .Err(_)
+            let _ = try t.write(".gitignore", "\n")
+            assert out.recv_timeout(3_000_000_000) is .Ok(_)
+            while out.recv_timeout(400_000_000) is .Ok(_) {}
+            let _ = try t.write("out/a", "2")
+            assert out.recv_timeout(3_000_000_000) is .Ok(x) && x.files
+            latest.store(2, .Release)
+            assert std.tasks.Task.join(move w) is .Ok(_)
+        }
+    }
+} }
+
+test "changes under .git/objects and *.lock report nothing" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let root = t.root.clone()
+    let s = seen(mut t, root, { mut t => try {
+        t.write("big", "x")?
+        let _ = t.git(["hash-object", "-w", "a"])?
+        std.sys.Fs.remove("${t.root}/big")?
+    } })?
+    // The working file came and went, which counts. The object doesn't.
+    assert !s.git
+    let s = seen(mut t, root, { mut t => try {
+        let _ = t.run("sh", ["-c", "cd .git; mkdir -p objects/ab; echo > objects/ab/cd; touch index.lock HEAD.lock refs/heads/main.lock"])?
+        // Git's own helpers write here while somebody only looks.
+        let _ = t.run("sh", ["-c", "cd .git; mkdir -p fsmonitor--daemon/cookies lfs/tmp; echo > fsmonitor--daemon/cookies/1; echo > lfs/tmp/1"])?
+    } })?
+    assert !s.files && !s.git
+    // Outside `.git`, such a name is a file like any other.
+    assert seen(mut t, root, { mut t => try { t.write("Cargo.lock", "1")? } })?.files
+} }
+
+test "in a linked worktree, both git_dir and common_dir are watched" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.git(["worktree", "add", "-q", "-b", "side", "../side"])?
+    let side = "${t.base}/side"
+    // Its own HEAD and index lie in its git_dir, the branches in common_dir.
+    let own = seen(mut t, side, { mut t => try { let _ = t.git(["-C", "../side", "checkout", "-q", "--detach"])? } })?
+    assert own.git
+    let shared = seen(mut t, side, { mut t => try { let _ = t.git(["branch", "other"])? } })?
+    assert shared.git && !shared.files
+    let index = seen(mut t, side, { mut t => try { let _ = t.git(["-C", "../side", "rm", "-q", "--cached", "a"])? } })?
+    assert index.files && !index.git
+    // Another worktree's files are none of its business.
+    let other = seen(mut t, side, { mut t => try { t.write("a", "2\n")?; let _ = t.git(["add", "a"])? } })?
+    assert !other.git
+} }
+
+test "deleting the folder ends the watch with .Io" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let root = t.root.clone()
+    let s = seen(mut t, root, { mut t => try { std.sys.Fs.rename(t.root, "${t.base}/elsewhere")? } })?
+    assert s.end is .Err(.Io { message }) && message.contains("/repo")
+    std.sys.Fs.rename("${t.base}/elsewhere", t.root)?
+    let s = seen(mut t, root, { mut t => try { std.sys.Fs.remove_tree("${t.root}/.git")? } })?
+    assert s.end is .Err(.Io { .. })
+} }
+
+test "deleting everything ends the watch too" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let root = t.root.clone()
+    assert seen(mut t, root, { mut t => try { std.sys.Fs.remove_tree(t.root)? } })?.end is .Err(.Io { .. })
+} }
+
+test "looking at the repository doesn't report a change, or it would never end" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.git(["config", "core.autocrlf", "input"])?
+    t.write("a", "2\r\n")?
+    let root = t.root.clone()
+    let latest = std.sync.Atomic.new<u64>(1)
+    let s = seen(mut t, root, { mut t =>
+        provide { Repo.Live("git", t.live_env()) } {
+            let halt = Halt { latest, mine: 1 }
+            let look: Result<(), Fault> = try {
+                let place = Repo.open(t.root)?
+                let status = Repo.status(place, halt)?
+                let _ = Repo.work_diff(place, status.entries[0], false, false, halt)?
+                let _ = Repo.refs(place)?
+                let _ = Repo.stashes(place)?
+                Repo.history(place, halt, { move _ => {} })?
+            }
+            if look is .Err(e) { .Err(std.sys.IoError { kind: .Invalid, path: "$e" }) } else { .Ok(()) }
+        }
+    })?
+    assert !s.files && !s.git
+} }

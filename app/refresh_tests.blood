@@ -1,0 +1,295 @@
+/// Refreshing by itself when the repository changes on disk.
+namespace bloodline
+
+pub fn some_entry(path: str) -> bloodline.core.Entry {
+    bloodline.core.Entry { path: path.clone(), unstaged: .Modified, head_mode: 0o100644, index_mode: 0o100644, work_mode: 0o100644, head_id: "1", index_id: "1" }
+}
+
+priv fn some_status(paths: [str]) -> bloodline.core.Status {
+    let s = bloodline.core.Status { branch: .Some("main") }
+    for p in paths { s.entries.push(some_entry(p)) }
+    s
+}
+
+/// Reports that something changed on disk.
+priv fn touch(mut s: State, files: bool, git: bool) -> Vec<Do> {
+    let seq = s.watch_seq
+    apply(mut s, .Touched { seq, touched: bloodline.repo.Touched { files, git } })
+}
+
+/// Answers the newest request for the status.
+priv fn answer_status(mut s: State, paths: [str]) -> Vec<Do> {
+    let seq = s.status_seq
+    apply(mut s, .Status { seq, status: some_status(paths) })
+}
+
+/// Answers the newest request for branches: `main` on `tip`, and `old` where it was.
+priv fn answer_refs(mut s: State, tip: str) -> Vec<Do> {
+    let main = some_branch("main", tip)
+    main.current = true
+    let seq = s.refs_seq
+    apply(mut s, .Refs { seq, refs: [move main, some_branch("old", "a")], stashes: [], head: .Some(tip.clone()) })
+}
+
+/// The ids in the history, top first.
+priv fn ids(s: State) -> str {
+    let out = ""
+    for c in s.commits { out.push(c.id) }
+    out
+}
+
+test "opening asks for the watch, whose first report asks for the status" {
+    let s = State.new()
+    let work = apply(mut s, .Opened { place: some_place("/r") })
+    assert work.len() == 3 && work[0] is .History(_) && work[1] is .Read(.Refs { .. }) && work[2] is .Watch(.Watch { seq: 1, .. })
+    let work = touch(mut s, true, false)
+    assert work.len() == 1 && work[0] is .Read(.Status { seq, .. }) && seq == s.status_seq
+    assert answer_status(mut s, ["a"]).len() == 0
+    assert s.status is .Some(st) && st.entries.len() == 1
+}
+
+test "ten changes in a row lead to at most two status runs" {
+    let s = filled()
+    let runs: u64 = 0
+    for _ in 0..10 { runs += touch(mut s, true, false).len() }
+    assert runs == 1
+    // The files changed while the first run was looking at them.
+    assert answer_status(mut s, ["a"]).len() == 1
+    assert answer_status(mut s, ["a"]).len() == 0
+}
+
+test "a change in .git also asks for branches and stashes, one run at a time" {
+    let s = filled()
+    let work = touch(mut s, false, true)
+    assert work.len() == 2 && work[0] is .Read(.Status { .. }) && work[1] is .Read(.Refs { seq: 2, .. })
+    for _ in 0..10 { assert touch(mut s, false, true).len() == 0 }
+    let work = answer_refs(mut s, "c")
+    // Nothing moved, so the history stays. But there was a change meanwhile.
+    assert work.len() == 1 && work[0] is .Read(.Refs { seq: 3, .. })
+    assert answer_refs(mut s, "c").len() == 0
+}
+
+test "the history is read again once a branch or HEAD moved" {
+    let s = filled()
+    let _ = touch(mut s, false, true)
+    let work = answer_refs(mut s, "d")
+    assert work.len() == 1 && work[0] is .History(.History { seq: 2, .. })
+    // Until it is there, the old one stays.
+    assert ids(s) == "cba" && !s.loading
+    let _ = apply(mut s, .History { seq: 2, part: [child("d", "c"), child("c", "b"), child("b", "a"), some_commit("a")] })
+    let _ = apply(mut s, .HistoryDone { seq: 2 })
+    assert ids(s) == "dcba" && s.lines.len() == 4 && s.rows.count == 4 && !s.loading
+    // Checking out another branch there moves nothing.
+    let _ = touch(mut s, false, true)
+    assert answer_refs(mut s, "d").len() == 0
+}
+
+test "a commit made without a branch moves the history too" {
+    let s = filled()
+    let _ = touch(mut s, false, true)
+    let work = apply(mut s, .Refs { seq: s.refs_seq, refs: [some_branch("main", "c"), some_branch("old", "a")], stashes: [], head: .Some("d") })
+    assert work.len() == 1 && work[0] is .History(_)
+}
+
+/// A history of `n` commits, c0 at the bottom, in a window that shows about 15 of them.
+priv fn long(n: u64) -> State {
+    let s = State.new()
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0 })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let _ = answer_refs(mut s, "c${n - 1}")
+    let _ = apply(mut s, .History { seq: 1, part: commits_from(n, 0) })
+    let _ = apply(mut s, .HistoryDone { seq: 1 })
+    s
+}
+
+/// Commits from `top - 1` down to `end`, each the child of the next.
+priv fn commits_from(top: u64, end: u64) -> Vec<bloodline.core.Commit> {
+    let out: Vec<bloodline.core.Commit> = []
+    let i = top
+    while i > end { i -= 1; out.push(if i == 0 { some_commit("c0") } else { child("c$i", "c${i - 1}") }) }
+    out
+}
+
+priv fn moved(mut s: State, tip: str) { let _ = touch(mut s, false, true); let _ = answer_refs(mut s, tip) }
+
+test "at the top, a new commit shows up as soon as the screen can be filled" {
+    let s = long(200)
+    moved(mut s, "c200")
+    let _ = apply(mut s, .History { seq: 2, part: commits_from(201, 196) })
+    assert s.commits[0].id == "c199"
+    let _ = apply(mut s, .History { seq: 2, part: commits_from(196, 100) })
+    assert s.commits[0].id == "c200" && s.rows.shown().anchor == 0 && s.loading && s.commits.len() == 101
+    let _ = apply(mut s, .History { seq: 2, part: commits_from(100, 0) })
+    let _ = apply(mut s, .HistoryDone { seq: 2 })
+    assert s.commits.len() == 201 && s.lines.len() == 201 && s.rows.count == 201 && !s.loading
+}
+
+test "further down, the rows on screen don't move" {
+    let s = long(200)
+    let _ = update(mut s, .Wheel { part: .History, dy: 100.0 * ROW_HEIGHT + 7.0 })
+    let top = s.rows.shown().top
+    assert s.commits[s.rows.shown().anchor].id == "c99"
+    moved(mut s, "c201")
+    let _ = apply(mut s, .History { seq: 2, part: commits_from(202, 50) })
+    assert s.commits.len() == 200
+    let _ = apply(mut s, .History { seq: 2, part: commits_from(50, 0) })
+    let _ = apply(mut s, .HistoryDone { seq: 2 })
+    assert s.commits.len() == 202 && s.commits[s.rows.shown().anchor].id == "c99" && s.rows.shown().top == top
+    // The one that was on top is gone: the list stays about where it was.
+    moved(mut s, "x")
+    let _ = apply(mut s, .History { seq: 3, part: [some_commit("x")] })
+    let _ = apply(mut s, .HistoryDone { seq: 3 })
+    assert s.commits.len() == 1 && s.rows.shown().anchor == 0
+}
+
+test "a search and what is picked outlast a refresh" {
+    let s = long(200)
+    let _ = update(mut s, .Search { text: "c15" })
+    assert s.found.len() == 11
+    let _ = update(mut s, .Row { part: .History, row: 3 })
+    let picked = s.commits[s.found[3]].id.clone()
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("a")] })
+    moved(mut s, "c200")
+    let _ = apply(mut s, .History { seq: 2, part: commits_from(201, 100) })
+    assert s.found.len() == 11 && s.commits.len() == 200
+    let _ = apply(mut s, .HistoryDone { seq: 2 })
+    assert s.commits.len() == 101 && s.found.len() == 10 && s.rows.count == 10 && s.query == "c15"
+    assert s.pick == .Commit { id: picked.clone() } && s.files.len() == 1 && s.commits[s.found[3]].id == picked
+}
+
+test "a branch picked before its commit arrived is found after a refresh too" {
+    let s = long(20)
+    moved(mut s, "c20")
+    // The sidebar knows the new commit before the history does.
+    let _ = update(mut s, .Row { part: .Sidebar, row: 1 })
+    assert s.pick == .Commit { id: "c20" } && s.picked is .None
+    let work = apply(mut s, .History { seq: 2, part: commits_from(21, 0) })
+    assert s.picked is .Some(c) && c.id == "c20" && work.len() == 1 && work[0] is .Read(.Files { id: "c20", .. })
+}
+
+test "a refresh that fails keeps the old history" {
+    let s = filled()
+    moved(mut s, "d")
+    let _ = apply(mut s, .History { seq: 2, part: [some_commit("d")] })
+    let _ = apply(mut s, .Failed { seq: 2, kind: .History, fault: .Io { message: "no" } })
+    assert ids(s) == "cba" && s.failure == .Some("no") && !s.loading
+}
+
+test "an open working file is compared again after each status" {
+    let s = filled()
+    s.work = .Some(WorkPick { path: "b", staged: false })
+    let _ = touch(mut s, true, false)
+    let work = answer_status(mut s, ["a", "b"])
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { seq, entry, staged: false, force: false, .. }) && entry.path == "b" && seq == s.diff_seq
+    let painted = paint(bloodline.core.build(.Modified, some_side("b", "1", "1\n2\n"), some_side("b", "2", "1\n3\n"), false))
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted })
+    let _ = touch(mut s, true, false)
+    let _ = answer_status(mut s, ["b"])
+    // The old one stays on screen until the new one is there.
+    assert s.painted is .Some(_)
+    // Its last change was undone, so there is nothing left to compare.
+    let _ = touch(mut s, true, false)
+    assert answer_status(mut s, ["a"]).len() == 0
+    assert s.work is .None && s.painted is .None
+}
+
+test "a staged file stays open only while something of it is staged" {
+    let s = filled()
+    s.work = .Some(WorkPick { path: "a", staged: true, force: true })
+    let _ = touch(mut s, true, false)
+    let seq = s.status_seq
+    let both = some_entry("a")
+    both.staged = .Modified
+    let work = apply(mut s, .Status { seq, status: bloodline.core.Status { entries: [move both] } })
+    assert work.len() == 1 && work[0] is .Read(.WorkDiff { staged: true, force: true, .. })
+    let _ = touch(mut s, true, false)
+    // Only the working file differs now.
+    assert answer_status(mut s, ["a"]).len() == 0 && s.work is .None
+}
+
+test "a compared file that changes keeps its place on screen" {
+    let s = filled()
+    s.work = .Some(WorkPick { path: "a", staged: false })
+    let old = ""
+    for i in 0..500 { old.push("$i\n") }
+    let first = paint(bloodline.core.build(.Added, some_side("a", "1", ""), some_side("a", "2", old), false))
+    let _ = touch(mut s, true, false)
+    let _ = answer_status(mut s, ["a"])
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: first })
+    let _ = update(mut s, .DiffWheel { dx: 0.0, dy: 200.0 * LINE_HEIGHT })
+    let at = s.diff_rows.shown().anchor
+    assert at == 200
+    let _ = touch(mut s, true, false)
+    let _ = answer_status(mut s, ["a"])
+    let again = paint(bloodline.core.build(.Added, some_side("a", "1", ""), some_side("a", "3", "$old!\n"), false))
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: again })
+    assert s.diff_rows.shown().anchor == at && s.diff_rows.count == 502
+    // Much shorter now: it ends at the last line and not in the void.
+    let _ = touch(mut s, true, false)
+    let _ = answer_status(mut s, ["a"])
+    let short = paint(bloodline.core.build(.Added, some_side("a", "1", ""), some_side("a", "4", "1\n"), false))
+    let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: short })
+    assert s.diff_rows.shown().anchor == 0
+}
+
+test "folder gone returns to Screen.Start with one message, and doesn't retry" {
+    let s = filled()
+    let _ = touch(mut s, true, true)
+    let (status_seq, refs_seq, watch_seq) = (s.status_seq, s.refs_seq, s.watch_seq)
+    let gone = apply(mut s, .Failed { seq: watch_seq, kind: .Watch, fault: .Io { message: "/r isn't there any more" } })
+    assert gone.len() == 0 && s.screen == .Start && s.place is .None && s.failure == .Some("/r isn't there any more")
+    assert s.commits.len() == 0 && s.size.w == 1000.0
+    // What was still running fails as well. Nobody needs to hear that.
+    let _ = apply(mut s, .Failed { seq: status_seq, kind: .Status, fault: .Io { message: "status" } })
+    let _ = apply(mut s, .Failed { seq: refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
+    assert s.failure == .Some("/r isn't there any more")
+    let _ = update(mut s, .Resized { w: 1000.0, h: 800.0, focused: false })
+    assert update(mut s, .Resized { w: 1000.0, h: 800.0, focused: true }).len() == 0
+}
+
+test "a folder that can't be watched stays open, and its status is read once" {
+    let s = State.new()
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    let work = apply(mut s, .Failed { seq: s.watch_seq, kind: .Watch, fault: .Blocked { reason: "can't" } })
+    assert s.screen == .Main && s.failure == .Some("can't") && work.len() == 1 && work[0] is .Read(.Status { .. })
+    // Good news about something else doesn't take this away.
+    let _ = answer_status(mut s, [])
+    assert s.failure == .Some("can't")
+}
+
+test "coming back to the window looks once, in case something was missed" {
+    let s = filled()
+    assert update(mut s, .Resized { w: 900.0, h: 800.0, focused: true }).len() == 0
+    assert update(mut s, .Resized { w: 900.0, h: 800.0, focused: false }).len() == 0
+    let work = update(mut s, .Resized { w: 900.0, h: 800.0, focused: true })
+    assert work.len() == 2 && work[0] is .Read(.Status { .. }) && work[1] is .Read(.Refs { .. })
+    let _ = update(mut s, .Resized { w: 900.0, h: 800.0, focused: false })
+    // Both are being read already, and once is enough.
+    assert update(mut s, .Resized { w: 900.0, h: 800.0, focused: true }).len() == 0
+    assert answer_status(mut s, []).len() == 0 && answer_refs(mut s, "c").len() == 0
+}
+
+test "a failed read is forgotten once the next one works" {
+    let s = filled()
+    let _ = touch(mut s, true, false)
+    let _ = touch(mut s, true, false)
+    let work = apply(mut s, .Failed { seq: s.status_seq, kind: .Status, fault: .Io { message: "locked" } })
+    // Something changed meanwhile, so it is worth another try.
+    assert s.failure == .Some("locked") && work.len() == 1 && work[0] is .Read(.Status { .. })
+    let _ = answer_status(mut s, [])
+    assert s.failure is .None
+    // Another failure isn't answered by a status.
+    let _ = apply(mut s, .Failed { seq: s.refs_seq, kind: .Refs, fault: .Io { message: "refs" } })
+    let _ = touch(mut s, true, false)
+    let _ = answer_status(mut s, [])
+    assert s.failure == .Some("refs")
+}
+
+test "reports from the repository that was open before are ignored" {
+    let s = filled()
+    let old = s.watch_seq
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    assert apply(mut s, .Touched { seq: old, touched: bloodline.repo.Touched { files: true, git: true } }).len() == 0
+    let _ = apply(mut s, .Failed { seq: old, kind: .Watch, fault: .Io { message: "gone" } })
+    assert s.screen == .Main && s.failure is .None
+}

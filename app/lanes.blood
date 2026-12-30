@@ -11,10 +11,14 @@ pub enum Ask {
     Files { seq: u64, place: bloodline.repo.Place, id: str, parent: Option<str>, untracked: Option<str> }
     /// `force` shows the file even when it is large.
     Diff { seq: u64, place: bloodline.repo.Place, change: bloodline.core.FileChange, force: bool }
+    Status { seq: u64, place: bloodline.repo.Place }
+    /// The same as `Diff`, for a file that isn't committed yet.
+    WorkDiff { seq: u64, place: bloodline.repo.Place, entry: bloodline.core.Entry, staged: bool, force: bool }
+    Watch { seq: u64, place: bloodline.repo.Place }
 }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Open, History, Refs, Files, Diff }
+pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch }
 
 pub enum Answer {
     Opened { place: bloodline.repo.Place }
@@ -23,12 +27,24 @@ pub enum Answer {
     Refs { seq: u64, refs: Vec<bloodline.core.Ref>, stashes: Vec<bloodline.core.Stash>, head: Option<str> }
     Files { seq: u64, files: Vec<bloodline.core.FileChange> }
     Diff { seq: u64, painted: Painted }
+    Status { seq: u64, status: bloodline.core.Status }
+    /// Something changed on disk.
+    Touched { seq: u64, touched: bloodline.repo.Touched }
     /// `seq` is 0 for work that isn't numbered.
     Failed { seq: u64, kind: Kind, fault: bloodline.repo.Fault }
 }
 
 pub fn Ask.kind(a: Ask) -> Kind {
-    match a { .Open { .. } => .Open, .History { .. } => .History, .Refs { .. } => .Refs, .Files { .. } => .Files, .Diff { .. } => .Diff }
+    match a {
+        .Open { .. } => .Open
+        .History { .. } => .History
+        .Refs { .. } => .Refs
+        .Files { .. } => .Files
+        // Both end up in the same place on screen.
+        .Diff { .. } | .WorkDiff { .. } => .Diff
+        .Status { .. } => .Status
+        .Watch { .. } => .Watch
+    }
 }
 
 /// Queues an answer, then wakes the window to come and get it.
@@ -53,7 +69,19 @@ pub fn history_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, 
     }
 }
 
-/// Does the short reads until `asks` is closed. Files and diffs stop early, without an answer, once
+/// Watches one repository after the other until `asks` is closed. `watch` is `repo.watch_place`, or
+/// something for a test. It ends once `latest` holds another number.
+pub fn watch_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, latest: std.sync.Atomic<u64>, watch: (bloodline.repo.Place, bloodline.repo.Halt, (bloodline.repo.Touched) -> ()) -> Result<(), bloodline.repo.Fault>) needs { Pipe } {
+    loop {
+        let ask = asks.recv() catch { _ => break }
+        if move ask is .Watch { seq, place } {
+            let halt = bloodline.repo.Halt { latest, mine: seq }
+            if watch(place, halt, { touched => post(out, wake, .Touched { seq, touched }) }) is .Err(fault) { post(out, wake, .Failed { seq, kind: .Watch, fault: move fault }) }
+        }
+    }
+}
+
+/// Does the short reads until `asks` is closed. The status, files and diffs stop early, without an answer, once
 /// `wanted` holds another number: somebody clicked on, and the next one shouldn't have to wait.
 pub fn read_lane(asks: std.sync.Channel<Ask>, out: std.sync.Channel<Answer>, wake: i32, wanted: Wanted) needs { bloodline.repo.Repo, Pipe } {
     loop {
@@ -93,8 +121,22 @@ priv fn answer(ask: Ask, out: std.sync.Channel<Answer>, wake: i32, wanted: Wante
                 .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Diff, fault }) }
             }
         }
-        // The other lane's work.
-        .History { .. } => {}
+        .WorkDiff { seq, place, entry, staged, force } => {
+            let halt = bloodline.repo.Halt { latest: wanted.diff, mine: seq }
+            match try bloodline.repo.Repo.work_diff(place, entry, staged, force, halt) {
+                .Ok(d) => post(out, wake, .Diff { seq, painted: paint(move d) })
+                .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Diff, fault }) }
+            }
+        }
+        .Status { seq, place } => {
+            let halt = bloodline.repo.Halt { latest: wanted.status, mine: seq }
+            match try bloodline.repo.Repo.status(place, halt) {
+                .Ok(status) => post(out, wake, .Status { seq, status })
+                .Err(fault) => if !(fault is .Cancelled) { post(out, wake, .Failed { seq, kind: .Status, fault }) }
+            }
+        }
+        // Other lanes' work.
+        .History { .. } | .Watch { .. } => {}
     }
 }
 
@@ -110,17 +152,24 @@ priv fn read_refs(seq: u64, place: bloodline.repo.Place) -> Answer needs { blood
     .Refs { seq, refs, stashes, head: bloodline.repo.Repo.head(place)? }
 }
 
-/// The numbers of the list of files and of the diff the window waits for now.
-pub struct Wanted { files: std.sync.Atomic<u64>, diff: std.sync.Atomic<u64> }
+/// The numbers of what the window waits for now, and of the watch that is on.
+pub struct Wanted {
+    files: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    diff: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    status: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    watch: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+}
 
-pub fn Wanted.new() -> Wanted { Wanted { files: std.sync.Atomic.new<u64>(0), diff: std.sync.Atomic.new<u64>(0) } }
+pub fn Wanted.new() -> Wanted { Wanted {} }
 
 /// Takes note of a request before it is sent, so an older one still running stops and makes way.
 pub fn Wanted.note(w: Wanted, ask: Ask) {
     match ask {
         // Another commit was picked, so the file on screen goes too.
         .Files { seq, .. } => { w.files.store(seq, .Release); w.diff.store(0, .Release) }
-        .Diff { seq, .. } => w.diff.store(seq, .Release)
+        .Diff { seq, .. } | .WorkDiff { seq, .. } => w.diff.store(seq, .Release)
+        .Status { seq, .. } => w.status.store(seq, .Release)
+        .Watch { seq, .. } => w.watch.store(seq, .Release)
         _ => {}
     }
 }
@@ -130,13 +179,15 @@ pub struct Queues {
     reads: std.sync.Channel<Ask>
     files: std.sync.Channel<Ask>
     histories: std.sync.Channel<Ask>
+    statuses: std.sync.Channel<Ask>
+    watches: std.sync.Channel<Ask>
     /// The number of the history wanted now.
     latest: std.sync.Atomic<u64>
     wanted: Wanted
 }
 
 pub fn Queues.new() -> Queues {
-    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
+    Queues { reads: std.sync.Channel.unbounded<Ask>(), files: std.sync.Channel.unbounded<Ask>(), histories: std.sync.Channel.unbounded<Ask>(), statuses: std.sync.Channel.unbounded<Ask>(), watches: std.sync.Channel.unbounded<Ask>(), latest: std.sync.Atomic.new<u64>(0), wanted: Wanted.new() }
 }
 
 /// Lets each lane end once its queue is empty.
@@ -145,16 +196,22 @@ pub fn Queues.close(q: Queues) {
     q.latest.store(std.u64.MAX, .Release)
     q.wanted.files.store(std.u64.MAX, .Release)
     q.wanted.diff.store(std.u64.MAX, .Release)
+    q.wanted.status.store(std.u64.MAX, .Release)
+    q.wanted.watch.store(std.u64.MAX, .Release)
     q.reads.close()
     q.files.close()
     q.histories.close()
+    q.statuses.close()
+    q.watches.close()
 }
 
 pub fn Queues.release(move q: Queues) {
-    let Queues { reads, files, histories, .. } = move q
+    let Queues { reads, files, histories, statuses, watches, .. } = move q
     std.sync.Channel.release(move reads)
     std.sync.Channel.release(move files)
     std.sync.Channel.release(move histories)
+    std.sync.Channel.release(move statuses)
+    std.sync.Channel.release(move watches)
 }
 
 /// Gives work to the lanes. True means quit.
@@ -162,8 +219,12 @@ pub fn hand_out(move work: Vec<Do>, q: Queues) -> bool {
     let quit = false
     for w in move work {
         match move w {
-            // Counting how far branches are ahead can take seconds. Files don't wait for that.
-            .Read(ask) => { q.wanted.note(ask); let _ = if ask is .Files { .. } | .Diff { .. } { q.files.send(move ask) } else { q.reads.send(move ask) } }
+            // Counting how far branches are ahead can take seconds. Nothing else waits for that.
+            .Read(ask) => {
+                q.wanted.note(ask)
+                let _ = match ask.kind() { .Files | .Diff => q.files.send(move ask), .Status => q.statuses.send(move ask), _ => q.reads.send(move ask) }
+            }
+            .Watch(ask) => { q.wanted.note(ask); let _ = q.watches.send(move ask) }
             .History(ask) => {
                 // Set before sending, so a history still running stops and makes way.
                 if ask is .History { seq, .. } { q.latest.store(seq, .Release) }

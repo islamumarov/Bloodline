@@ -183,6 +183,65 @@ test "a click ends the reading that nobody waits for any more" {
     q.release()
 }
 
+priv fn canned(touches: [bloodline.repo.Touched], place: bloodline.repo.Place, halt: bloodline.repo.Halt, report: (bloodline.repo.Touched) -> ()) fails { bloodline.repo.Fault } {
+    for t in touches { if halt.stopped() { return }; report(t) }
+    if !halt.stopped() { fail .Io { message: "${place.root} isn't there any more" } }
+}
+
+/// Runs the watch lane over one request. The watch reports `touches`, then fails.
+priv fn watched(latest: std.sync.Atomic<u64>, touches: Vec<bloodline.repo.Touched>) -> Vec<Answer> needs { Pipe } {
+    let queue = std.sync.Channel.unbounded<Ask>()
+    let out = std.sync.Channel.unbounded<Answer>()
+    let _ = queue.send(.Watch { seq: 3, place: some_place("/r") })
+    queue.close()
+    let got: Vec<Answer> = []
+    let wake = Wake.open() ?? Wake {}
+    watch_lane(queue, out, wake.write, latest, { place, halt, report => try canned(touches, place, halt, report) })
+    while out.try_recv() is .Ok(a) { got.push(move a) }
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move out)
+    got
+}
+
+test "watch_lane passes on every report, then why it ended" { provide { Pipe } {
+    let latest = std.sync.Atomic.new<u64>(3)
+    let got = watched(latest, [bloodline.repo.Touched { files: true }, bloodline.repo.Touched { git: true }])
+    assert got.len() == 3
+    assert got[0] is .Touched { seq: 3, touched } && touched.files && !touched.git
+    assert got[1] is .Touched { seq: 3, touched } && touched.git
+    assert got[2] is .Failed { seq: 3, kind: .Watch, fault: .Io { .. } }
+} }
+
+test "a watch for a repository that isn't open any more ends quietly" { provide { Pipe } {
+    let latest = std.sync.Atomic.new<u64>(4)
+    assert watched(latest, [bloodline.repo.Touched { files: true }]).len() == 0
+} }
+
+test "the status has a lane of its own, and so has the watch" {
+    let q = Queues.new()
+    let _ = hand_out([.Read(.Status { seq: 5, place: some_place("/r") }), .Watch(.Watch { seq: 6, place: some_place("/r") })], q)
+    assert q.statuses.try_recv() is .Ok(.Status { seq: 5, .. }) && q.watches.try_recv() is .Ok(.Watch { seq: 6, .. })
+    assert q.reads.try_recv() is .Err(_) && q.files.try_recv() is .Err(_)
+    assert still_wanted(q.wanted.status, 5) && still_wanted(q.wanted.watch, 6)
+    // Closing the window ends both.
+    q.close()
+    assert !still_wanted(q.wanted.status, 5) && !still_wanted(q.wanted.watch, 6)
+    q.release()
+}
+
+test "read_lane reads the status, and a changed file with the other diffs" { provide { Pipe } {
+    let entry = some_entry("a.rs")
+    let script = bloodline.repo.Script { status: bloodline.core.Status { branch: .Some("main"), entries: [entry.clone()] }, old_text: "a\n", new_text: "b\n" }
+    let got = read(move script, [.Status { seq: 1, place: some_place("/r") }, diff_of(4, false), .WorkDiff { seq: 5, place: some_place("/r"), entry, staged: false, force: false }])
+    assert got.len() == 2
+    assert got[0] is .Status { seq: 1, status } && status.entries[0].path == "a.rs"
+    assert got[1] is .Diff { seq: 5, painted } && painted.diff.new.path == "a.rs"
+    let q = Queues.new()
+    let _ = hand_out([.Read(.WorkDiff { seq: 5, place: some_place("/r"), entry: some_entry("a.rs"), staged: false, force: false })], q)
+    assert q.files.try_recv() is .Ok(.WorkDiff { .. }) && still_wanted(q.wanted.diff, 5)
+    q.release()
+} }
+
 test "a diff replaced by another commit posts nothing" { provide { Pipe } {
     let got = read(bloodline.repo.Script { files: [some_file("a.rs")], new_text: "x\n" }, [diff_of(1, false), files_of(1)])
     assert got.len() == 1 && got[0] is .Files { seq: 1, .. }

@@ -51,5 +51,6 @@ pub layer Repo.Memory(move script: Script): Repo {
         let new = side(entry.path, if staged { entry.index_id } else { "work" }, entry.index_mode, script.new_text)
         bloodline.core.build(if staged { entry.staged } else { entry.unstaged }, move old, move new, force)
     }
+    fn ignored(place: Place, paths: Vec<str>) -> Vec<str> { [] }
     fn stop() {}
 }

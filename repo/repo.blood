@@ -22,6 +22,8 @@ pub shareable service Repo {
     /// One of those files: HEAD against the index if `staged`, else the index against the file. The
     /// new side holds what Git would store, so Windows endings don't show up as changes.
     fn work_diff(place: Place, entry: bloodline.core.Entry, staged: bool, force: bool, halt: Halt) -> bloodline.core.FileDiff fails { Fault }
+    /// Which of these paths Git ignores. Tracked files never count. May leave some out when in doubt.
+    fn ignored(place: Place, paths: Vec<str>) -> Vec<str>
     /// Ends everything that only reads, now and from now on. For closing the window.
     fn stop()
 }
