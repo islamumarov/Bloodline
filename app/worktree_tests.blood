@@ -183,13 +183,14 @@ test "staging everything leaves conflicts alone" {
 test "the message clears only after the commit succeeds" {
     let s = working([file_entry("a", .Modified, .Same)])
     typed(mut s, "one")
-    let work = update(mut s, .Commit)
+    let work = update(mut s, .Run { act: .Commit })
     assert the_change(work) is .Some(.Commit { message: "one", amend: false }) && s.message.text == "one"
     // It is being made, so a second click does nothing.
-    assert update(mut s, .Commit).len() == 0
+    assert update(mut s, .Run { act: .Commit }).len() == 0
     let _ = apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault: .Git { command: "git commit", output: "the hook said no", code: 1 } })
     assert s.message.text == "one"
-    let again = update(mut s, .Commit)
+    let _ = answer_refs(mut s, "c")
+    let again = update(mut s, .Run { act: .Commit })
     assert again.len() == 1
     let _ = answer_status(mut s, [])
     let work = apply(mut s, .Changed { seq: s.change_seq, refs: true })
@@ -201,7 +202,7 @@ test "the message clears only after the commit succeeds" {
 test "what is typed during a commit stays" {
     let s = working([file_entry("a", .Modified, .Same)])
     typed(mut s, "one")
-    let _ = update(mut s, .Commit)
+    let _ = update(mut s, .Run { act: .Commit })
     typed(mut s, " two")
     let _ = apply(mut s, .Changed { seq: s.change_seq, refs: true })
     assert s.message.text == "one two" && s.committing is .None
@@ -218,13 +219,13 @@ test "the message survives picking another commit" {
 
 test "Commit is off with an empty message or nothing staged" {
     let s = working([file_entry("a", .Modified, .Same)])
-    assert why_no_commit(s) is .Some(_) && update(mut s, .Commit).len() == 0
+    assert why_no_commit(s) is .Some(_) && update(mut s, .Run { act: .Commit }).len() == 0
     typed(mut s, " \n")
     assert why_no_commit(s) is .Some(_)
     typed(mut s, "one")
     assert why_no_commit(s) is .None
     let _ = report(mut s, [file_entry("a", .Same, .Modified)])
-    assert why_no_commit(s) is .Some(_) && update(mut s, .Commit).len() == 0
+    assert why_no_commit(s) is .Some(_) && update(mut s, .Run { act: .Commit }).len() == 0
     // Amending may change nothing but the message.
     let _ = update(mut s, .Amend)
     assert why_no_commit(s) is .None
@@ -250,7 +251,7 @@ test "turning on Amend fills in the last message only when the box is empty" {
     typed(mut s, "mine")
     let _ = update(mut s, .Amend)
     assert s.amend is .Some(_) && s.message.text == "mine"
-    assert the_change(update(mut s, .Commit)) is .Some(.Commit { message: "mine", amend: true })
+    assert the_change(update(mut s, .Run { act: .Commit })) is .Some(.Commit { message: "mine", amend: true })
     let _ = apply(mut s, .Changed { seq: s.change_seq, refs: true })
     assert s.amend is .None && s.message.text == ""
     // What was filled in and then changed is the user's.
@@ -435,10 +436,10 @@ test "the box shows why Commit and Amend are off" {
 
 test "a working file can be opened in the editor" {
     let s = with_hunks(1)
-    let work = update(mut s, .Edit)
+    let work = update(mut s, .Run { act: .EditFile })
     assert work.len() == 1 && work[0] is .Read(.Edit { path: "/r/a" })
     let s = working([file_entry("a", .Deleted, .Same)])
     let _ = update(mut s, .Row { part: .Files, row: 1 })
     // There is nothing to open.
-    assert update(mut s, .Edit).len() == 0
+    assert update(mut s, .Run { act: .EditFile }).len() == 0
 }

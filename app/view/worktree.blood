@@ -79,9 +79,8 @@ pub fn draw_commit_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 let amend = v.scope_id().child("amend")
                 k.tick(mut v, "amend", "Amend", s.amend is .Some(_), block is .None, .Amend)
                 if v.hover_within(amend) { why = block }
-                let reason = why_no_commit(s)
-                k.one_line(mut v, "reason", reason ?? "", .Fill, k.quiet)
-                k.button(mut v, "commit", "Commit", .Main, reason is .None, .Commit)
+                k.one_line(mut v, "reason", why_not(s, .Commit), .Fill, k.quiet)
+                let _ = act_button(s, k, mut v, .Commit, .Main)
             }
         }
         // Over the message, where there is room for a sentence.

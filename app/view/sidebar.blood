@@ -1,13 +1,31 @@
 namespace bloodline
 
+/// The list, and the buttons for what is picked in it.
 pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
+    let why = ""
+    v.stack("sides", ui.Box { h: .Fill }) { mut v =>
+        v.col("parts", ui.Box { h: .Fill }) { mut v =>
+            draw_side_rows(s, k, mut v)
+            let .Some(on) = s.chosen else { return }
+            v.row("bar", ui.Box { h: .Fixed { pt: SIDE_BAR }, gap: 2.0, align: .End, pad: ui.Insets { left: 2.0 }, style: k.line }) { mut v =>
+                let menu: Menu = if on is .Stash { .. } { .Stash } else { .Branch }
+                for a in ACTIONS { if a.menu == .Some(menu) { why.push(act_button(s, k, mut v, a.act, .Quiet)) } }
+            }
+        }
+        if !why.is_empty() {
+            v.col("why", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: SIDE_BAR } }) { mut v => k.tip(mut v, "tip", why) }
+        }
+    }
+}
+
+priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
     let current = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
     // What is left of the card beside the mark and the padding.
     let room = s.layout().sidebar - 2.0 * CARD_PAD - 34.0
     let at = s.side_rows.shown()
     v.list("refs", ui.Box { h: .Fill }, at) { mut v =>
         for row in at.first..at.end {
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: k.row }) { mut v =>
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else { k.row } }) { mut v =>
                 match s.side[row] {
                     .Title { group, count } => {
                         v.system_symbol("fold", if s.folded.contains(group) { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.theme.subtle })
@@ -35,5 +53,13 @@ pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
             }
             v.on_click(.Row { part: .Sidebar, row })
         }
+    }
+}
+
+priv fn is_chosen(s: State, row: SideRow) -> bool {
+    match row {
+        .Ref { at } => s.chosen is .Some(.Ref { full }) && s.refs[at].full == full
+        .Stash { at } => s.chosen is .Some(.Stash { commit }) && s.stashes[at].commit == commit
+        _ => false
     }
 }

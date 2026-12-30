@@ -53,12 +53,21 @@ pub fn State.open_entry(s: State) -> Option<bloodline.core.Entry> {
     .None
 }
 
-/// Shows the working tree in the lower half, with its first file.
+/// Shows the working tree in the lower half, with its first file if none is open.
 fn pick_worktree(mut s: State) -> Vec<Do> {
-    if s.pick == .WorkingTree { return [] }
-    leave(mut s, .WorkingTree)
+    if s.pick == .WorkingTree && s.work is .Some(_) { return [] }
+    if s.pick != .WorkingTree { leave(mut s, .WorkingTree) }
     s.file_rows.restart(s.work_rows.len())
     for row in 0..s.work_rows.len() { if s.work_rows[row] is .File { .. } { return open_work(mut s, row) } }
+    []
+}
+
+/// Opens the first file that has to be sorted out.
+fn show_conflict(mut s: State) -> Vec<Do> {
+    if s.pick != .WorkingTree { leave(mut s, .WorkingTree); s.file_rows.restart(s.work_rows.len()) }
+    for row in 0..s.work_rows.len() {
+        if s.work_at(row) is .Some((e, _)) && e.conflict { s.file_rows.reveal(row); return open_work(mut s, row) }
+    }
     []
 }
 
@@ -76,19 +85,19 @@ fn open_work(mut s: State, row: u64) -> Vec<Do> {
 /// Sends work that changes something, with a number of its own.
 fn go(mut s: State, move d: Do) -> Vec<Do> {
     match move d {
-        .Write(.Change { place, change, .. }) => { s.change_seq += 1; [.Write(.Change { seq: s.change_seq, place, change })] }
+        .Write(.Change { place, change, .. }) => { s.change_seq += 1; if change.moves() { s.moving_seq = s.change_seq }; [.Write(.Change { seq: s.change_seq, place, change })] }
         other => [move other]
     }
 }
 
-priv fn change(mut s: State, move c: Change) -> Vec<Do> {
+fn change(mut s: State, move c: Change) -> Vec<Do> {
     let .Some(place) = s.place else { return [] }
     let work = Do.Write(.Change { seq: 0, place: place.clone(), change: move c })
     go(mut s, move work)
 }
 
 /// The same after a yes.
-priv fn change_after(mut s: State, title: str, body: str, verb: str, move c: Change) -> Vec<Do> {
+fn change_after(mut s: State, title: str, body: str, verb: str, move c: Change) -> Vec<Do> {
     let .Some(place) = s.place else { return [] }
     s.confirm = .Some(Confirm { title: title.clone(), body: body.clone(), verb: verb.clone(), then: .Write(.Change { seq: 0, place: place.clone(), change: move c }) })
     []
@@ -180,6 +189,7 @@ pub fn can_edit(s: State) -> bool {
 /// Why Commit is off, if it is.
 pub fn why_no_commit(s: State) -> Option<str> {
     if s.committing is .Some(_) { return .Some("Committing") }
+    if s.is_busy() { return .Some("Git is still at work.") }
     if s.status is .None { return .Some("Reading the files") }
     if s.conflicts > 0 { return .Some("There are conflicts") }
     // The result of a merge can be what was there before.
@@ -191,15 +201,11 @@ pub fn why_no_commit(s: State) -> Option<str> {
 pub fn why_no_amend_now(s: State) -> Option<str> {
     if !s.refs_ready { return .Some("The branches are still being read.") }
     if s.amend_block is .Some(reason) { return .Some(reason.clone()) }
-    match s.unfinished {
-        .Some(.Merge) => .Some("Finish the merge first.")
-        .Some(.CherryPick) => .Some("Finish the cherry-pick first.")
-        _ => .None
-    }
+    // In the middle of the others, Git allows it.
+    if s.unfinished is .Some(kind) && (kind == .Merge || kind == .CherryPick) { .Some("Finish the ${noun(kind)} first.") } else { .None }
 }
 
 fn commit(mut s: State) -> Vec<Do> {
-    if why_no_commit(s) is .Some(_) { return [] }
     let message = s.message.text.clone()
     let work = change(mut s, .Commit { message: message.clone(), amend: s.amend is .Some(_) })
     s.committing = .Some(Committing { seq: s.change_seq, message })

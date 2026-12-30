@@ -28,10 +28,22 @@ pub enum Change {
     StageHunks { d: bloodline.core.FileDiff, chosen: Vec<u64> }
     UnstageHunks { d: bloodline.core.FileDiff, chosen: Vec<u64> }
     Commit { message: str, amend: bool }
+    /// From here on, as in `Repo`.
+    Switch { r: bloodline.core.Ref }
+    CreateBranch { name: str, at: str, switch: bool }
+    DeleteBranch { name: str, force: bool }
+    Merge { from: str }
+    Resume { kind: bloodline.repo.UnfinishedKind }
+    Abort { kind: bloodline.repo.UnfinishedKind }
+    StashSave { message: str, untracked: bool }
+    StashApply { s: bloodline.core.Stash, drop: bool }
+    StashDrop { s: bloodline.core.Stash }
 }
 
-/// Whether it can move branches or HEAD, and not just files.
-priv fn Change.moves(c: Change) -> bool { c is .Commit { .. } }
+/// Whether it can change branches, HEAD or stashes, and not just files.
+fn Change.moves(c: Change) -> bool {
+    !(c is .Stage { .. } || c is .Unstage { .. } || c is .Discard { .. } || c is .StageHunks { .. } || c is .UnstageHunks { .. })
+}
 
 @derive(Copy, Eq, Show)
 pub enum Kind { Open, History, Refs, Files, Diff, Status, Watch, Change, Shell, Edit }
@@ -133,6 +145,15 @@ priv fn make(place: bloodline.repo.Place, change: Change) needs { bloodline.repo
         .StageHunks { d, chosen } => bloodline.repo.Repo.stage_hunks(place, d, chosen)?
         .UnstageHunks { d, chosen } => bloodline.repo.Repo.unstage_hunks(place, d, chosen)?
         .Commit { message, amend } => bloodline.repo.Repo.commit(place, message, amend)?
+        .Switch { r } => bloodline.repo.Repo.switch_to(place, r)?
+        .CreateBranch { name, at, switch } => bloodline.repo.Repo.create_branch(place, name, at, switch)?
+        .DeleteBranch { name, force } => bloodline.repo.Repo.delete_branch(place, name, force)?
+        .Merge { from } => bloodline.repo.Repo.merge(place, from)?
+        .Resume { kind } => bloodline.repo.Repo.resume(place, kind)?
+        .Abort { kind } => bloodline.repo.Repo.abort(place, kind)?
+        .StashSave { message, untracked } => bloodline.repo.Repo.stash_save(place, message, untracked)?
+        .StashApply { s, drop } => bloodline.repo.Repo.stash_apply(place, s, drop)?
+        .StashDrop { s } => bloodline.repo.Repo.stash_drop(place, s)?
     }
 }
 

@@ -7,8 +7,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
             draw_header(s, k, mut v)
             draw_notice(s, k, mut v)
+            draw_banner(s, k, mut v)
             if s.screen == .Main { draw_body(s, k, mut v) }
         }
+        draw_menu(s, k, mut v)
+        draw_form(s, k, mut v)
         draw_confirm(s, k, mut v)
     }
 }
@@ -23,7 +26,11 @@ priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
                 let r = s.refs[i]
                 v.text("track", if r.gone { "upstream is gone" } else { "↑${r.ahead} ↓${r.behind}" }, k.quiet)
             }
-            v.text("count", count_text(s), k.quiet)
+            // Why one of the buttons is off has the place of the count while the pointer is there.
+            let why = ""
+            for act in [Act.NewBranch, Act.StashSave] { if v.is_hovered(v.scope_id().child("$act")) { why = why_not(s, act) } }
+            v.text("count", if why.is_empty() { count_text(s) } else { why }, k.quiet)
+            for act in [Act.NewBranch, Act.StashSave] { let _ = act_button(s, k, mut v, act, .Plain) }
             v.field("search", "Search message, author or id", s.query, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 28.0 }, style: field_style(mut v, k, s.query.is_empty()) }, { move text => Msg.Search { text } })
         }
     }
@@ -50,17 +57,17 @@ priv fn count_text(s: State) -> str {
 priv fn draw_body(s: State, k: Look, mut v: ui.View<Msg>) {
     let l = s.layout()
     v.row("body", ui.Box { h: .Fixed { pt: l.body }, pad: ui.Insets { left: GAP, right: GAP } }) { mut v =>
-        card(k, mut v, "sidebar", .Fixed { pt: l.sidebar }, .Fill, .Sidebar) { mut v => draw_sidebar(s, k, mut v) }
+        card(k, mut v, "sidebar", .Fixed { pt: l.sidebar }, .Fill, .Sidebar, s.side_rows, 0.0) { mut v => draw_sidebar(s, k, mut v) }
         divider(s, mut v, .Sidebar)
         v.col("main", ui.Box { h: .Fill }) { mut v =>
-            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History) { mut v =>
+            card(k, mut v, "history", .Fill, .Fixed { pt: l.history }, .History, s.rows, ROW_HEIGHT) { mut v =>
                 draw_worktree_row(s, k, mut v)
                 draw_history(s, k, mut v)
             }
             divider(s, mut v, .History)
             v.row("details", ui.Box { h: .Fixed { pt: l.details } }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed { pt: l.files }, h: .Fill, gap: GAP }) { mut v =>
-                    card(k, mut v, "files", .Fill, .Fill, .Files) { mut v => draw_files(s, k, mut v) }
+                    card(k, mut v, "files", .Fill, .Fill, .Files, s.file_rows, TITLE_HEIGHT) { mut v => draw_files(s, k, mut v) }
                     v.col("message", ui.Box { h: .Fixed { pt: l.message }, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => if s.pick == .WorkingTree { draw_commit_box(s, k, mut v) } else { draw_message(s, k, mut v) } }
                 }
                 divider(s, mut v, .Files)
@@ -71,10 +78,15 @@ priv fn draw_body(s: State, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
-/// A raised panel around a list, which scrolls with the wheel.
-priv fn card(k: Look, mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, part: Part, body: (mut ui.View<Msg>) -> ()) {
+/// A raised panel around a list, which scrolls with the wheel and has a menu for each row. `above`
+/// is how far down in the panel the list starts.
+priv fn card(k: Look, mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, part: Part, list: RowList, above: f32, body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { w, h, pad: ui.Insets.xy(CARD_PAD, CARD_PAD), style: k.card }) { mut v => body(mut v) }
-    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Wheel { part, dy }), _ => .Pass } }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.Wheel { part, dy })
+        .Down { button: .Right, .. } => if list.row_at(e.y - CARD_PAD - above) is .Some(row) { .Send(.Menu { part, row, x: e.rect.x + e.x, y: e.rect.y + e.y }) } else { .Pass }
+        _ => .Pass
+    } }
 }
 
 /// The gap after a part, which resizes it.

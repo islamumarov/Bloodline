@@ -38,6 +38,13 @@ pub fn RowList.reveal(mut l: RowList, row: u64) {
     if l.offset > top { l.move_to(top) }
 }
 
+/// The row at `y` from the top of the list, if there is one.
+pub fn RowList.row_at(l: RowList, y: f32) -> Option<u64> {
+    if y < 0.0 || y >= l.view { return .None }
+    let row = ((l.offset + (y * UNIT).to_i64()) / l.unit()).to_u64()
+    if row < l.count { .Some(row) } else { .None }
+}
+
 /// Another list of the same height, with `row` where the first row on screen was.
 pub fn RowList.replace(mut l: RowList, count: u64, row: u64) {
     l.count = count

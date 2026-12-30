@@ -35,7 +35,7 @@ pub fn settle(mut w: ui.Scene<Msg>, s: State) {
 
 /// Feeds the window one mouse event and draws again.
 pub fn mouse(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
-    w.input_with(mut s, ev, { s, mut v => draw(s, mut v) }, { mut s, move m, move cmds => let _ = update(mut s, move m); cmds })
+    w.input_with(mut s, ev, { s, mut v => draw(s, mut v) }, { mut s, move m, move cmds => let _ = update(mut s, move m); give_focus(mut s, mut cmds); cmds })
     settle(mut w, s)
 }
 

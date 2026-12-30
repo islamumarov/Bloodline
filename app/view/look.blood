@@ -48,6 +48,13 @@ pub fn Look.button(k: Look, mut v: ui.View<Msg>, key: str, label: str, tone: Ton
     v.button_box(key, label, .Hug, .Fixed { pt: if small { 18.0 } else { 26.0 } }, style, move msg)
 }
 
+/// The button of an action. While the pointer is on one that is off, it gives the reason.
+pub fn act_button(s: State, k: Look, mut v: ui.View<Msg>, act: Act, tone: Tone) -> str {
+    let why = why_not(s, act)
+    k.button(mut v, "$act", label_of(act), tone, why.is_empty(), .Run { act })
+    if v.is_hovered(v.last_id()) { why } else { "" }
+}
+
 /// A box to tick, and its name.
 pub fn Look.tick(k: Look, mut v: ui.View<Msg>, key: str, label: str, ticked: bool, on: bool, move msg: Msg) {
     let edge = v.style(ui.Style { bg: .Some(if ticked { k.theme.accent } else { k.theme.bg }), border: .Some(if ticked { k.theme.accent } else { k.theme.subtle }), border_w: 1.0, radius: 4.0 })

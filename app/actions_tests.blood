@@ -1,0 +1,432 @@
+/// What the menus, the buttons of the sidebar and the banner offer, when it is off and why, and
+/// what is asked first.
+namespace bloodline
+
+/// The change that `act` leads to, without a question.
+priv fn change_of(mut s: State, act: Act) -> Option<Change> { the_change(update(mut s, .Run { act })) }
+
+/// Clicks on a row of the sidebar. In `filled`, 1 is main, 2 is old and 4 is the stash.
+priv fn choose(mut s: State, row: u64) { let _ = update(mut s, .Row { part: .Sidebar, row }) }
+
+/// Why something is off, or nothing if it is on.
+priv fn why(s: State, act: Act) -> str { match enabled(s, act) { .Ok(_) => "", .Err(reason) => reason } }
+
+/// Says that the newest change is made, or has failed.
+priv fn made(mut s: State) -> Vec<Do> { apply(mut s, .Changed { seq: s.change_seq, refs: true }) }
+priv fn failed(mut s: State, move fault: bloodline.repo.Fault) -> Vec<Do> { apply(mut s, .Failed { seq: s.change_seq, kind: .Change, fault }) }
+
+priv fn conflict(path: str) -> bloodline.core.Entry {
+    let e = file_entry(path, .Unmerged, .Unmerged)
+    e.conflict = true
+    e
+}
+
+/// Presses the right button and lets it go.
+priv fn right_click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    mouse_with(mut w, mut s, .Down { x, y }, ui.engine.InputMeta { button: .Right })
+    mouse_with(mut w, mut s, .Up { x, y }, ui.engine.InputMeta { button: .Right })
+}
+
+test "every Act appears once in ACTIONS" {
+    let acts: [Act; 27] = [
+        .OpenRepo, .Refresh, .Search, .WorkingTree, .ToggleDiffMode, .Copy, .StageToggle, .Discard, .Commit, .NewBranch, .Switch, .Merge, .DeleteBranch,
+        .StashSave, .StashApply, .StashPop, .StashDrop, .Continue, .Abort, .EditFile, .MarkResolved, .Fetch, .Pull, .Push, .Cancel, .Settings, .Shortcuts,
+    ]
+    for act in acts {
+        let n: u64 = 0
+        for a in ACTIONS { if a.act == act { n += 1; assert !a.label.is_empty() } }
+        assert n == 1
+    }
+}
+
+test "no two share a shortcut" {
+    for i in 0..ACTIONS.len() {
+        let .Some((key, mods)) = ACTIONS[i].key else { continue }
+        for j in 0..i { if ACTIONS[j].key is .Some((other, with)) { assert !(other == key && with == mods) } }
+    }
+}
+
+test "delete is off for the current branch" {
+    let s = filled()
+    assert why(s, .Switch) != "" && why(s, .Merge) != "" && why(s, .DeleteBranch) != ""
+    choose(mut s, 1)
+    assert why(s, .DeleteBranch) == "You are on this branch." && why(s, .Switch) != "" && why(s, .Merge) != ""
+    assert update(mut s, .Run { act: .DeleteBranch }).len() == 0
+    choose(mut s, 2)
+    assert why(s, .DeleteBranch) == "" && why(s, .Switch) == "" && why(s, .Merge) == ""
+    assert change_of(mut s, .DeleteBranch) is .Some(.DeleteBranch { name: "old", force: false })
+}
+
+test "a picked branch is switched to and merged by its full name" {
+    let s = filled()
+    choose(mut s, 2)
+    assert change_of(mut s, .Merge) is .Some(.Merge { from: "refs/heads/old" })
+    // Git is at it, so a second click does nothing.
+    assert why(s, .Merge) != "" && why(s, .Switch) != "" && why(s, .Commit) != "" && change_of(mut s, .Merge) is .None
+    // Both the history and the branches can be different now.
+    let work = made(mut s)
+    assert work.any({ d => d is .Read(.Refs { .. }) }) && work.any({ d => d is .Read(.Status { .. }) })
+    assert change_of(mut s, .Switch) is .Some(.Switch { r }) && r.full == "refs/heads/old"
+    // Also after a failure: a rebase can stop further along than it was.
+    let _ = answer_refs(mut s, "c")
+    assert failed(mut s, .Git { command: "git switch", output: "no", code: 1 }).any({ d => d is .Read(.Refs { .. }) })
+    assert why(s, .Switch) != "" || s.chosen is .Some(_)
+}
+
+test "remote branches can be switched to and merged, tags only merged" {
+    let s = filled()
+    let remote = bloodline.core.Ref { full: "refs/remotes/origin/x", name: "origin/x", kind: .Remote, commit: "b" }
+    let tag = bloodline.core.Ref { full: "refs/tags/v1", name: "v1", kind: .Tag, commit: "a" }
+    let main = some_branch("main", "c")
+    main.current = true
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [move main, move remote, move tag], stashes: [], head: .Some("c") })
+    choose(mut s, 3)
+    assert why(s, .Switch) == "" && why(s, .Merge) == "" && why(s, .DeleteBranch) != ""
+    choose(mut s, 5)
+    assert why(s, .Switch) != "" && why(s, .Merge) == "" && why(s, .DeleteBranch) != ""
+}
+
+test "Unmerged leads to a confirm before force" {
+    let s = filled()
+    choose(mut s, 2)
+    assert change_of(mut s, .DeleteBranch) is .Some(_)
+    let _ = failed(mut s, .Unmerged { branch: "old" })
+    assert s.failure is .None && s.confirm is .Some(c) && c.title.contains("old")
+    assert the_change(update(mut s, .Confirm)) is .Some(.DeleteBranch { name: "old", force: true })
+}
+
+test "an answer never replaces a question that is open" {
+    let s = filled()
+    choose(mut s, 2)
+    assert change_of(mut s, .DeleteBranch) is .Some(_)
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)])
+    let _ = update(mut s, .Discard { path: "a" })
+    let _ = failed(mut s, .Unmerged { branch: "old" })
+    // Somebody may be about to click on "Discard".
+    assert s.confirm is .Some(c) && c.verb == "Discard" && complaint(s).contains("old")
+}
+
+test "the banner shows Merge in progress, 2 conflicts" {
+    let s = working([conflict("a"), conflict("b"), file_entry("c", .Modified, .Same)])
+    assert !says(scene(s), "in progress")
+    let height = s.rows.view
+    let _ = report(mut s, [conflict("a"), conflict("b"), file_entry("c", .Modified, .Same)], .Some(.Merge))
+    assert says(scene(s), "Merge in progress, 2 conflicts") && s.rows.view < height
+    let _ = report(mut s, [conflict("a")], .Some(.CherryPick))
+    assert says(scene(s), "Cherry-pick in progress, 1 conflict")
+    let _ = report(mut s, [], .Some(.Rebase))
+    assert says(scene(s), "Rebase in progress")
+    let _ = report(mut s, [])
+    assert !says(scene(s), "in progress") && s.rows.view == height
+}
+
+test "Continue is off while conflicts remain" {
+    let s = working([])
+    assert why(s, .Continue) != "" && why(s, .Abort) != ""
+    let _ = report(mut s, [conflict("a")], .Some(.Rebase))
+    assert why(s, .Continue) == "There are conflicts" && change_of(mut s, .Continue) is .None && why(s, .Abort) == ""
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Rebase))
+    assert change_of(mut s, .Continue) is .Some(.Resume { kind: .Rebase })
+    assert why(s, .Continue) != "" && why(s, .Abort) != ""
+}
+
+test "Continue takes the message from the box if there is one" {
+    let s = working([])
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Merge))
+    typed(mut s, "Bring in old")
+    assert change_of(mut s, .Continue) is .Some(.Commit { message: "Bring in old", amend: false })
+    let _ = made(mut s)
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Merge))
+    assert s.message.text == "" && change_of(mut s, .Continue) is .Some(.Resume { kind: .Merge })
+}
+
+test "nothing else is started in the middle of a merge" {
+    let s = working([])
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)], .Some(.Merge))
+    choose(mut s, 2)
+    assert why(s, .Switch) == "Finish the merge first." && why(s, .Merge) == "Finish the merge first." && why(s, .StashSave) == "Finish the merge first."
+    choose(mut s, 4)
+    assert why(s, .StashPop) == "Finish the merge first." && why(s, .StashDrop) == ""
+}
+
+test "Mark resolved stages the file" {
+    let s = working([conflict("a"), file_entry("b", .Same, .Modified)])
+    let _ = update(mut s, .Row { part: .Files, row: 3 })
+    assert why(s, .MarkResolved) != ""
+    let _ = update(mut s, .Row { part: .Files, row: 2 })
+    assert why(s, .StageToggle) != "" && why(s, .Discard) != "" && says(scene(s), "Mark resolved")
+    assert change_of(mut s, .MarkResolved) is .Some(.Stage { paths }) && paths == ["a"]
+}
+
+test "dropping a stash and aborting ask first" {
+    let s = working([])
+    assert why(s, .StashDrop) != "" && why(s, .StashApply) != "" && why(s, .StashPop) != ""
+    choose(mut s, 4)
+    assert update(mut s, .Run { act: .StashDrop }).len() == 0 && s.confirm is .Some(c) && c.title.contains("On main: try")
+    assert the_change(update(mut s, .Confirm)) is .Some(.StashDrop { s: stash }) && stash.commit == "s"
+    let _ = made(mut s)
+    let _ = report(mut s, [conflict("a")], .Some(.Merge))
+    assert update(mut s, .Run { act: .Abort }).len() == 0 && s.confirm is .Some(c) && c.title == "Abort the merge?"
+    let _ = update(mut s, .Cancel)
+    assert s.confirm is .None
+    let _ = update(mut s, .Run { act: .Abort })
+    assert the_change(update(mut s, .Confirm)) is .Some(.Abort { kind: .Merge })
+}
+
+test "a stash is applied and popped, and leaves the screen when it is gone" {
+    let s = working([])
+    choose(mut s, 4)
+    assert change_of(mut s, .StashApply) is .Some(.StashApply { s: stash, drop: false }) && stash.name == "stash@{0}"
+    let _ = made(mut s)
+    assert change_of(mut s, .StashPop) is .Some(.StashApply { drop: true, .. })
+    let _ = made(mut s)
+    let _ = update(mut s, .Run { act: .StashDrop })
+    let _ = update(mut s, .Confirm)
+    let _ = failed(mut s, .Stale)
+    assert complaint(s) == "The stashes changed. Check them and try again."
+    // `answer_refs` has none.
+    let _ = answer_refs(mut s, "c")
+    assert s.chosen is .None && s.pick == .WorkingTree
+}
+
+test "after a conflict of one's own making the first one is opened" {
+    let s = working([])
+    choose(mut s, 2)
+    let _ = update(mut s, .Run { act: .Merge })
+    let _ = failed(mut s, .Git { command: "git merge", output: "CONFLICT", code: 1 })
+    let _ = apply(mut s, .Status { seq: s.status_seq, status: bloodline.core.Status { branch: .Some("main"), entries: [file_entry("a", .Modified, .Same), conflict("z")] }, unfinished: .Some(.Merge) })
+    assert s.pick == .WorkingTree && s.work is .Some(w) && w.path == "z"
+    // Later ones, or those from the terminal, leave alone what is on screen.
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = report(mut s, [conflict("a"), conflict("z")], .Some(.Merge))
+    assert s.pick == .Commit { id: "b" }
+}
+
+test "a new branch starts at the picked commit" {
+    let s = working([])
+    let _ = update(mut s, .Run { act: .NewBranch })
+    assert s.form is .Some(f) && f.at == "c" && f.tick
+    let _ = update(mut s, .Cancel)
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = update(mut s, .Run { act: .NewBranch })
+    let w = scene(s)
+    assert s.form is .Some(f) && f.at == "b" && says(w, "New branch") && says(w, "Starts at b, subject of b")
+    // Nobody wants to work on from a stash.
+    let _ = update(mut s, .Cancel)
+    choose(mut s, 4)
+    let _ = update(mut s, .Run { act: .NewBranch })
+    assert s.form is .Some(f) && f.at == "c"
+    let _ = update(mut s, .Cancel)
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    let _ = update(mut s, .Run { act: .NewBranch })
+    settle(mut w, s)
+    // Without a name there is nothing to do.
+    assert update(mut s, .FormSend).len() == 0 && s.form is .Some(_)
+    let _ = update(mut s, .FormText { text: " fix/it " })
+    click_on(mut w, mut s, "Switch to it")?
+    assert the_change(update(mut s, .FormSend)) is .Some(.CreateBranch { name: "fix/it", at: "b", switch: false }) && s.form is .None
+}
+
+test "a refused name comes back to be corrected" {
+    let s = working([])
+    let _ = update(mut s, .Run { act: .NewBranch })
+    let _ = update(mut s, .FormText { text: "bad name" })
+    let _ = update(mut s, .FormSend)
+    let _ = failed(mut s, .Blocked { reason: "Git can't use it." })
+    assert s.form is .Some(f) && f.text == "bad name" && says(scene(s), "Git can't use it.")
+    // Something else that was still waiting fails. The name isn't refused by that.
+    let _ = update(mut s, .Cancel)
+    let _ = report(mut s, [file_entry("a", .Same, .Modified)])
+    let _ = update(mut s, .Stage { path: "a" })
+    let earlier = s.change_seq
+    let _ = update(mut s, .Run { act: .NewBranch })
+    let _ = update(mut s, .FormText { text: "good" })
+    let _ = update(mut s, .FormSend)
+    let _ = apply(mut s, .Failed { seq: earlier, kind: .Change, fault: .Stale })
+    assert s.form is .None && complaint(s).contains("The file changed")
+    let _ = failed(mut s, .Blocked { reason: "Git can't use it." })
+    assert s.form is .Some(f) && f.text == "good"
+    let _ = update(mut s, .FormSend)
+    let _ = made(mut s)
+    assert s.form is .None && s.failure is .None
+    // A later failure isn't about this one.
+    choose(mut s, 2)
+    let _ = update(mut s, .Run { act: .DeleteBranch })
+    let _ = failed(mut s, .Git { command: "git branch", output: "no", code: 1 })
+    assert s.form is .None && complaint(s).contains("no")
+}
+
+test "stashing asks for a message, and takes new files if there is nothing else" {
+    let s = working([])
+    assert why(s, .StashSave) == "Nothing has changed."
+    let _ = report(mut s, [file_entry("a", .Same, .Modified), file_entry("b", .Same, .Untracked)])
+    let _ = update(mut s, .Run { act: .StashSave })
+    assert s.form is .Some(f) && !f.tick && says(scene(s), "New files too")
+    let _ = update(mut s, .FormText { text: "later" })
+    assert the_change(update(mut s, .FormSend)) is .Some(.StashSave { message: "later", untracked: false })
+    let _ = made(mut s)
+    let _ = report(mut s, [file_entry("b", .Same, .Untracked)])
+    let _ = update(mut s, .Run { act: .StashSave })
+    // Git needs no message.
+    assert the_change(update(mut s, .FormSend)) is .Some(.StashSave { message: "", untracked: true })
+    let _ = made(mut s)
+    let _ = report(mut s, [conflict("a")])
+    assert why(s, .StashSave) == "There are conflicts"
+}
+
+test "the field of a form has the keyboard, Enter sends it and Escape closes it" {
+    let s = working([])
+    let w = scene(s)
+    click_on(mut w, mut s, "New branch")?
+    assert s.form is .Some(_) && !s.wants_focus && w.focused() == form_field()
+    mouse(mut w, mut s, .Commit { text: "fix" })
+    assert s.form is .Some(f) && f.text == "fix"
+    mouse(mut w, mut s, .Key { key: .Enter })
+    assert s.form is .None && s.change_seq == 1
+    let _ = made(mut s)
+    settle(mut w, s)
+    click_on(mut w, mut s, "New branch")?
+    mouse(mut w, mut s, .Key { key: .Escape })
+    assert s.form is .None && s.change_seq == 1
+}
+
+test "the buttons under the sidebar are about what is picked there" {
+    let s = filled()
+    let w = scene(s)
+    let rows = s.side_rows.view
+    assert !says(w, "Delete") && !says(w, "Drop")
+    choose(mut s, 2)
+    settle(mut w, s)
+    assert says(w, "Switch") && says(w, "Merge") && says(w, "Delete") && !says(w, "Drop") && s.side_rows.view < rows
+    click_on(mut w, mut s, "Switch")?
+    assert s.change_seq == 1
+    let _ = made(mut s)
+    choose(mut s, 4)
+    settle(mut w, s)
+    assert says(w, "Apply") && says(w, "Pop") && says(w, "Drop") && !says(w, "Delete")
+    // They go with the choice.
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    settle(mut w, s)
+    assert !says(w, "Drop") && s.side_rows.view == rows
+    choose(mut s, 4)
+    let _ = update(mut s, .Run { act: .WorkingTree })
+    assert s.chosen is .None && s.side_rows.view == rows
+}
+
+test "a button that is off says why under the pointer" {
+    let s = filled()
+    choose(mut s, 1)
+    let w = scene(s)
+    assert !says(w, "You are on this branch.")
+    let at = only(w, "Delete")?
+    mouse(mut w, mut s, .Move { x: at.x + 2.0, y: at.y })
+    let tip = only(w, "You are on this branch.")?
+    assert tip.y < at.y && tip.y > at.y - 60.0 && tip.room > 150.0
+}
+
+test "a right click picks what is under it and opens its menu there" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    let w = scene(s)
+    let l = s.layout()
+    // The second branch in the sidebar.
+    let y = HEADER_HEIGHT + CARD_PAD + 2.5 * ROW_HEIGHT
+    right_click(mut w, mut s, 60.0, y)
+    assert s.menu is .Some(m) && m.menu == .Branch && m.x == 60.0 && m.y == y && s.chosen == .Some(.Ref { full: "refs/heads/old" })
+    assert says(w, "Merge into main")
+    // Anything else waits, and a click next to it closes it.
+    assert update(mut s, .Row { part: .History, row: 0 }).len() == 0
+    mouse(mut w, mut s, .Key { key: .Escape })
+    assert s.menu is .None
+    right_click(mut w, mut s, 60.0, y)
+    click(mut w, mut s, 600.0, 600.0)
+    assert s.menu is .None && s.chosen is .Some(_)
+    // The second commit. The working tree is above them.
+    let x = l.sidebar + 2.0 * GAP + 200.0
+    right_click(mut w, mut s, x, HEADER_HEIGHT + CARD_PAD + 2.5 * ROW_HEIGHT)
+    assert s.menu is .Some(m) && m.menu == .Commit && s.pick == .Commit { id: "b" }
+    click_on(mut w, mut s, "New branch here")?
+    assert s.menu is .None && s.form is .Some(f) && f.at == "b"
+    let _ = update(mut s, .Cancel)
+    settle(mut w, s)
+    // A row that isn't there has no menu.
+    right_click(mut w, mut s, x, HEADER_HEIGHT + CARD_PAD + 7.5 * ROW_HEIGHT)
+    assert s.menu is .None
+}
+
+test "the menu of a changed file" {
+    let s = working([file_entry("a", .Same, .Modified), file_entry("n", .Same, .Untracked)])
+    let _ = update(mut s, .Worktree)
+    let w = scene(s)
+    let l = s.layout()
+    let y = HEADER_HEIGHT + l.history + GAP + CARD_PAD + TITLE_HEIGHT + 3.5 * ROW_HEIGHT
+    right_click(mut w, mut s, l.sidebar + 60.0, y)
+    assert s.menu is .Some(m) && m.menu == .File && s.work is .Some(open) && open.path == "n"
+    // Off, with the reason under the pointer. A click on it does nothing.
+    let at = only(w, "Discard changes")?
+    mouse(mut w, mut s, .Move { x: at.x + 2.0, y: at.y })
+    assert says(w, "Git has no copy of a new file.")
+    click_on(mut w, mut s, "Discard changes")?
+    assert s.menu is .Some(_) && s.confirm is .None
+    click_on(mut w, mut s, "Stage")?
+    assert s.menu is .None && s.change_seq == 1
+    // The files of a commit can't be changed.
+    let _ = made(mut s)
+    let _ = update(mut s, .Row { part: .History, row: 0 })
+    let _ = apply(mut s, .Files { seq: s.files_seq, files: [some_file("x")] })
+    settle(mut w, s)
+    right_click(mut w, mut s, l.sidebar + 60.0, HEADER_HEIGHT + l.history + GAP + CARD_PAD + TITLE_HEIGHT + 0.5 * ROW_HEIGHT)
+    assert s.menu is .None
+}
+
+test "a menu near an edge stays inside the window" {
+    let s = filled()
+    choose(mut s, 2)
+    s.menu = .Some(OpenMenu { menu: .Branch, x: 990.0, y: 795.0 })
+    let w = scene(s)
+    // All of it is there, with room for a reason below.
+    let at = only(w, "Merge into main")?
+    assert at.x + 200.0 < 1000.0 && at.y + ROW_HEIGHT < 760.0
+    // Another size could leave it anywhere.
+    let _ = update(mut s, .Resized { w: 900.0, h: 700.0 })
+    assert s.menu is .None
+}
+
+test "the menu of a commit copies its id" {
+    let s = filled()
+    let _ = update(mut s, .Menu { part: .History, row: 1, x: 400.0, y: 100.0 })
+    let _ = update(mut s, .Run { act: .Copy })
+    assert s.clip == .Some("b") && s.menu is .None
+    // The shortcut means the lines of the diff, whatever other menu is open.
+    s.clip = .None
+    let _ = update(mut s, .Menu { part: .Sidebar, row: 2, x: 10.0, y: 100.0 })
+    let _ = update(mut s, .Run { act: .Copy })
+    assert s.clip is .None
+}
+
+test "refresh asks for everything again" {
+    let s = working([])
+    let work = update(mut s, .Run { act: .Refresh })
+    assert work.any({ d => d is .Read(.Status { .. }) }) && work.any({ d => d is .Read(.Refs { .. }) })
+}
+
+test "a click finds the row it is on, and none below the last" {
+    let l = RowList { height: 24.0 }
+    l.resize(100.0)
+    l.replace(3, 0)
+    assert l.row_at(-1.0) is .None && l.row_at(0.0) == .Some(0) && l.row_at(23.9) == .Some(0) && l.row_at(24.1) == .Some(1) && l.row_at(73.0) is .None
+    l.replace(50, 10)
+    assert l.row_at(1.0) == .Some(10) && l.row_at(101.0) is .None
+}
+
+test "the working tree's row opens its first file, also if it is shown already" {
+    let s = working([file_entry("a", .Same, .Modified)])
+    assert s.pick == .WorkingTree && s.work is .None
+    let _ = update(mut s, .Worktree)
+    assert s.work is .Some(w) && w.path == "a"
+    // One that is open stays.
+    let _ = report(mut s, [file_entry("a", .Same, .Modified), file_entry("b", .Same, .Modified)])
+    let _ = update(mut s, .Row { part: .Files, row: 3 })
+    let _ = update(mut s, .Worktree)
+    assert s.work is .Some(w) && w.path == "b"
+}

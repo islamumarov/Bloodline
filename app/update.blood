@@ -2,8 +2,7 @@ namespace bloodline
 
 /// Changes the state for something the user did. Touches nothing outside it.
 pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
-    // A question has to be answered before anything else. The caret is told that it is gone.
-    if s.confirm is .Some(_) && !(m is .Resized { .. } || m is .Confirm || m is .Cancel || m is .Quit || m is .Typed { t: .Focus { .. } }) { return [] }
+    if !is_allowed(s, m) { return [] }
     match move m {
         .Wake => {}
         .Wheel { part, dy } => match part {
@@ -27,23 +26,24 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
         .Discard { path } => return discard(mut s, path)
         .MoveAll { staged } => return if staged { unstage(mut s, .None) } else { stage(mut s, .None) }
         .MoveHunk { hunk, of } => return move_hunk(mut s, hunk, of)
-        .Edit => return edit_file(s)
+        .Run { act } => return perform(mut s, act)
+        .Menu { part, row, x, y } => return open_menu(mut s, part, row, x, y)
+        .CloseMenu => s.menu = .None
+        .FormText { text } => { if std.mem.replace(mut s.form, .None) is .Some(f) { s.form = .Some(Form { act: f.act, text, tick: f.tick, at: f.at.clone(), about: f.about.clone(), reason: f.reason.clone() }) } }
+        .FormTick => { if std.mem.replace(mut s.form, .None) is .Some(f) { f.tick = !f.tick; s.form = .Some(f) } }
+        .FormSend => return send_form(mut s)
         .Typed { t } => type_in(mut s, move t)
         .Amend => switch_amend(mut s)
-        .Commit => return commit(mut s)
         .Confirm => { if std.mem.replace(mut s.confirm, .None) is .Some(c) { let Confirm { then, .. } = move c; return go(mut s, move then) } }
-        .Cancel => s.confirm = .None
+        .Cancel => { s.confirm = .None; s.form = .None }
         .CopyNotice => { if s.failure is .Some(n) { s.clip = .Some(n.text().trim_end().clone()) } }
         .CloseNotice => { s.failure = .None; s.failed = .None; s.fit() }
-        .Copy => { if s.painted is .Some(p) && s.selection is .Some(sel) {
-            let text = copied_text(p.diff, sel)
-            // Writing nothing would empty the clipboard.
-            if !text.is_empty() { s.clip = .Some(text) }
-        } }
         .Resized { w, h, focused } => {
             let back = focused && !s.focused
             s.focused = focused
             s.size = ui.Size { w, h }
+            // It could end up outside.
+            s.menu = .None
             s.fit()
             // Something may have been missed. What is being read right now is new enough.
             if back {
@@ -53,17 +53,42 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
                 return work
             }
         }
-        .Row { part, row } => return match part {
-            .Sidebar => side_click(mut s, row)
-            .History => if s.commit_at(row) is .Some(at) { pick(mut s, s.commits[at].clone(), .None) } else { [] }
-            .Files => if s.pick == .WorkingTree { open_work(mut s, row) } else { pick_file(mut s, row) }
-        }
+        .Row { part, row } => return click_row(mut s, part, row)
         .Search { text } => search(mut s, text)
         .Drag { part, kind, by } => s.drag(part, kind, by)
         .Over { part } => s.over = part
         .Quit => return [.Quit]
     }
     []
+}
+
+/// A question or a form has to be answered before anything else, and an open menu closed. The caret
+/// is told that it is gone.
+priv fn is_allowed(s: State, m: Msg) -> bool {
+    if m is .Resized { .. } || m is .Quit || m is .Wake || m is .Typed { t: .Focus { .. } } { return true }
+    if s.confirm is .Some(_) { return m is .Confirm || m is .Cancel }
+    if s.form is .Some(_) { return m is .FormText { .. } || m is .FormTick || m is .FormSend || m is .Cancel }
+    s.menu is .None || m is .Run { .. } || m is .CloseMenu
+}
+
+fn click_row(mut s: State, part: Part, row: u64) -> Vec<Do> {
+    match part {
+        .Sidebar => side_click(mut s, row)
+        .History => {
+            let .Some(at) = s.commit_at(row) else { return [] }
+            choose_side(mut s, .None)
+            pick(mut s, s.commits[at].clone(), .None)
+        }
+        .Files => if s.pick == .WorkingTree { open_work(mut s, row) } else { pick_file(mut s, row) }
+    }
+}
+
+fn copy_lines(mut s: State) {
+    let .Some(p) = s.painted else { return }
+    let .Some(sel) = s.selection else { return }
+    let text = copied_text(p.diff, sel)
+    // Writing nothing would empty the clipboard.
+    if !text.is_empty() { s.clip = .Some(text) }
 }
 
 /// Shows a commit in the lower half. Its files have to be read first.
@@ -92,6 +117,7 @@ fn leave(mut s: State, move to: Pick) {
     s.file_rows.restart(0)
     s.file = .None
     s.work = .None
+    choose_side(mut s, .None)
     drop_diff(mut s)
     // Other messages aren't about what was picked.
     if s.failed == .Some(.Files) || s.failed == .Some(.Diff) { s.failure = .None; s.failed = .None }
@@ -132,7 +158,7 @@ priv fn select_line(mut s: State, row: u64, right: bool, extend: bool) {
 }
 
 /// Shows the same lines the other way, with the first one on screen still first.
-priv fn switch_mode(mut s: State, mode: DiffMode) {
+fn switch_mode(mut s: State, mode: DiffMode) {
     if s.mode == mode { return }
     s.mode = mode
     if s.painted is .Some(p) { s.diff_rows.replace(p.rows(mode), p.same_row(s.diff_rows.shown().anchor, mode)) }
@@ -150,14 +176,25 @@ priv fn side_click(mut s: State, row: u64) -> Vec<Do> {
             list_side(mut s)
             []
         }
-        .Ref { at } => { let id = s.refs[at].commit.clone(); jump(mut s, id) }
-        .Detached => { let id = s.head.clone() ?? ""; jump(mut s, id) }
+        .Ref { at } => {
+            let id = s.refs[at].commit.clone()
+            let to = SidePick.Ref { full: s.refs[at].full.clone() }
+            let work = jump(mut s, id)
+            choose_side(mut s, .Some(to))
+            s.side_rows.reveal(row)
+            work
+        }
+        .Detached => { let id = s.head.clone() ?? ""; choose_side(mut s, .None); jump(mut s, id) }
         .Stash { at } => {
             // A stash is a commit too, but the history leaves it out.
             let t = s.stashes[at]
             let c = bloodline.core.Commit { id: t.commit.clone(), parents: [t.base.clone()], author: "", email: "", time: t.time, subject: t.message.clone(), message: t.message.clone() }
             let untracked = t.untracked.clone()
-            pick(mut s, move c, untracked)
+            let to = SidePick.Stash { commit: t.commit.clone() }
+            let work = pick(mut s, move c, untracked)
+            choose_side(mut s, .Some(to))
+            s.side_rows.reveal(row)
+            work
         }
     }
 }
@@ -271,6 +308,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         // The status comes up to date at once, without waiting for the watch to notice.
         .Changed { seq, refs } => {
             if seq > s.unseen { worked(mut s, .Change) }
+            s.answered = std.num.max(s.answered, seq)
             committed(mut s, seq, true)
             let work = ask_status(mut s)
             if refs { work.append_move(ask_refs(mut s)) }
@@ -282,8 +320,15 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             s.status = .Some(status)
             s.unfinished = unfinished
             list_work(mut s)
+            // The banner may have come or gone.
+            s.fit()
             if why_no_amend_now(s) is .Some(_) { stop_amending(mut s) }
             let work = compare_again(mut s)
+            if s.look_for_conflicts {
+                // One that was asked for before the failure may know nothing of them yet.
+                if s.conflicts > 0 || !s.status_run.again { s.look_for_conflicts = false }
+                if s.conflicts > 0 { work.append_move(show_conflict(mut s)) }
+            }
             work.append_move(status_done(mut s))
             return work
         }
@@ -309,6 +354,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             list_side(mut s)
             let work = refs_done(mut s)
             if moved { work.append_move(ask_history(mut s)) }
+            work.append_move(check_choice(mut s))
             return work
         }
         .Files { seq, files } => {
@@ -350,12 +396,21 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
                 }
                 // Always shown, because the user asked for it. Some of it may have been done.
                 // Changes that wait already may work, but that doesn't make up for this one.
-                .Change => { s.unseen = std.num.max(seq, s.change_seq); s.hunks_sent = false; committed(mut s, seq, false); work = ask_status(mut s) }
+                .Change => {
+                    s.unseen = std.num.max(seq, s.change_seq)
+                    s.answered = std.num.max(s.answered, seq)
+                    s.hunks_sent = false
+                    committed(mut s, seq, false)
+                    work = ask_status(mut s)
+                    if seq == s.moving_seq { s.look_for_conflicts = true; work.append_move(ask_refs(mut s)) }
+                    if try_again(mut s, seq, fault) { return work }
+                }
                 // Git still works, perhaps with other settings. Any other trouble matters more.
                 .Shell => if s.failure is .Some(_) { return [] }
                 .Edit => {}
             }
-            s.failure = .Some(explain(fault))
+            // Of those that aren't about files, only the ones for stashes can come too late.
+            s.failure = .Some(if fault is .Stale && kind == .Change && seq == s.moving_seq { Notice { output: "The stashes changed. Check them and try again." } } else { explain(fault) })
             s.failed = .Some(kind)
             s.fit()
             return work
@@ -378,7 +433,7 @@ priv fn worked(mut s: State, kind: Kind) {
     if s.failed == .Some(kind) { s.failure = .None; s.failed = .None; s.fit() }
 }
 
-priv fn ask_status(mut s: State) -> Vec<Do> {
+fn ask_status(mut s: State) -> Vec<Do> {
     let .Some(place) = s.place else { return [] }
     if s.status_run.busy { s.status_run.again = true; return [] }
     s.status_run.busy = true
@@ -392,7 +447,7 @@ priv fn status_done(mut s: State) -> Vec<Do> {
     if again { ask_status(mut s) } else { [] }
 }
 
-priv fn ask_refs(mut s: State) -> Vec<Do> {
+fn ask_refs(mut s: State) -> Vec<Do> {
     let .Some(place) = s.place else { return [] }
     if s.refs_run.busy { s.refs_run.again = true; return [] }
     s.refs_run.busy = true

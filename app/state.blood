@@ -95,6 +95,16 @@ pub struct State {
     committing: Option<Committing> = .None
     confirm: Option<Confirm> = .None
 
+    /// What the buttons under the sidebar are about.
+    chosen: Option<SidePick> = .None
+    menu: Option<OpenMenu> = .None
+    form: Option<Form> = .None
+    sent: Option<Sent> = .None
+    /// The field of the form should get the keyboard. Only the window can give it.
+    wants_focus: bool = false
+    /// Something of the user's own has just failed, perhaps with conflicts. If so, they are shown.
+    look_for_conflicts: bool = false
+
     /// The picked file, as a place in `files`, and what changed in it once that is ready.
     file: Option<u64> = .None
     painted: Option<Painted> = .None
@@ -122,6 +132,9 @@ pub struct State {
     watch_seq: u64 = 0
     /// The number of the newest change that was asked for. All of them get an answer.
     change_seq: u64 = 0
+    /// The newest one that can move branches, and the newest one that has been answered.
+    moving_seq: u64 = 0
+    answered: u64 = 0
     /// The changes up to this number were asked for before the message about a failed one was shown.
     unseen: u64 = 0
     refs_run: Refresh = Refresh {}
@@ -178,17 +191,20 @@ pub enum Msg {
     MoveAll { staged: bool }
     /// Stages a hunk, or unstages it, of the diff with this number.
     MoveHunk { hunk: u64, of: u64 }
-    /// Opens the working file on screen in the user's editor.
-    Edit
+    Run { act: Act }
+    /// A right click on a row, at this point of the window.
+    Menu { part: Part, row: u64, x: f32, y: f32 }
+    CloseMenu
     Typed { t: Typing }
     Amend
-    Commit
-    /// The answers to a question.
+    FormText { text: str }
+    FormTick
+    FormSend
+    /// The answers to a question. `Cancel` closes a form, too.
     Confirm
     Cancel
     CopyNotice
     CloseNotice
-    Copy
     Search { text: str }
     Drag { part: Part, kind: ui.DragKind, by: f32 }
     /// The pointer moved onto a divider or off it.

@@ -27,9 +27,11 @@ priv fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
     mouse(mut w, mut s, .Up { x, y })
 }
 
-/// Presses the button with Shift held. `Scene.input_with` has no way to say that a key is down.
-priv fn shift_press(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
-    let (driver, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, .Down { x, y }, 0, ui.engine.InputMeta { mods: ui.Mods { shift: true } })
+priv fn shift_press(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) { mouse_with(mut w, mut s, .Down { x, y }, ui.engine.InputMeta { mods: ui.Mods { shift: true } }) }
+
+/// Like `mouse`, with a key held or another button. `Scene.input_with` has no way to say that.
+priv fn mouse_with(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input, meta: ui.engine.InputMeta) {
+    let (driver, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0, meta)
     loop {
         match move pump {
             .Done => break
@@ -189,7 +191,7 @@ test "a selection that is no longer on screen is cleared, and copying nothing le
     // Even with a selection that shows nowhere, an empty text never goes to the clipboard.
     let hidden = bloodline.core.LineAddr { path: "a.rs", content: "later", line: 10 }
     s.selection = .Some(LineSelection { from: hidden.clone(), to: hidden })
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip is .None
 }
 
@@ -208,16 +210,16 @@ test "a selection stays only while both its ends are there" {
 test "clicking selects a line, shift-clicking more of them, copying takes them" {
     let s = with_text("a\nb\nc\n", "a\nB\nc\n")
     // Rows: gap, a, -b, +B, c
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip is .None
     let _ = update(mut s, .Line { row: 2, right: false, extend: false })
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip == .Some("b\n")
     let _ = update(mut s, .Line { row: 4, right: false, extend: true })
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip == .Some("b\nB\nc\n")
     let _ = update(mut s, .Line { row: 1, right: false, extend: false })
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip == .Some("a\n")
     // Nothing to select there.
     let _ = update(mut s, .Line { row: 0, right: false, extend: false })
@@ -231,14 +233,14 @@ test "side by side, each half selects its own version" {
     let _ = update(mut s, .Mode { mode: .Split })
     let w = scene(s)
     click(mut w, mut s, diff_x(s, 0.25), diff_y(s, 2))
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip == .Some("b\n")
     click(mut w, mut s, diff_x(s, 0.75), diff_y(s, 2))
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip == .Some("B\n")
     let _ = update(mut s, .Line { row: 1, right: false, extend: false })
     let _ = update(mut s, .Line { row: 3, right: false, extend: true })
-    let _ = update(mut s, .Copy)
+    let _ = update(mut s, .Run { act: .Copy })
     assert s.clip == .Some("a\nb\nc\n")
     // The left half has no fourth line.
     click(mut w, mut s, diff_x(s, 0.25), diff_y(s, 4))

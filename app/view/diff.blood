@@ -9,6 +9,7 @@ priv const MODE_BUTTON: f32 = 62.0
 /// Room for both file modes.
 priv const MODES: f32 = 140.0
 priv const EDIT_BUTTON: f32 = 40.0
+priv const RESOLVED_BUTTON: f32 = 92.0
 /// The line between the two halves.
 priv const SEAM: f32 = 1.0
 
@@ -99,13 +100,15 @@ pub fn draw_diff(s: State, k: Look, mut v: ui.View<Msg>) {
         if s.work_rows.len() > 0 { note(k, mut v, "Pick a file to see its changes") }
         return
     }
+    let torn = s.pick == .WorkingTree && s.open_entry() is .Some(e) && e.conflict
     let has_lines = s.painted is .Some(p) && p.unified.len() > 0
     let modes = if s.painted is .Some(p) { new_mode(p.diff) } else { "" }
-    let room = s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON - (if modes.is_empty() { 0.0 } else { MODES }) - (if can_edit(s) { EDIT_BUTTON } else { 0.0 })
+    let room = s.layout().diff - 2.0 * CARD_PAD - 24.0 - 2.0 * MODE_BUTTON - (if modes.is_empty() { 0.0 } else { MODES }) - (if can_edit(s) { EDIT_BUTTON } else { 0.0 }) - (if torn { RESOLVED_BUTTON } else { 0.0 })
     v.row("title", ui.Box { h: .Fixed { pt: TITLE_HEIGHT }, gap: 2.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
         k.name(mut v, "file", title, room, k.plain)
         if !modes.is_empty() { v.text_box("modes", modes, .Fixed { pt: MODES }, .Hug, k.quiet) }
-        if can_edit(s) { k.button(mut v, "edit", "Edit", .Quiet, true, .Edit) }
+        if torn { let _ = act_button(s, k, mut v, .MarkResolved, .Quiet) }
+        if can_edit(s) { let _ = act_button(s, k, mut v, .EditFile, .Quiet) }
         if has_lines {
             mode_button(s, k, mut v, "Unified", .Unified)
             mode_button(s, k, mut v, "Split", .Split)
@@ -182,7 +185,7 @@ priv fn draw_lines(s: State, p: Painted, k: Look, mut v: ui.View<Msg>) {
     let left = s.left.to_u64()
     // What a button above each hunk says, if there is one.
     let does = if !s.has_hunk_buttons() { "" } else if s.work is .Some(w) && w.staged { "Unstage hunk" } else { "Stage hunk" }
-    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Run { act: .Copy })
     v.list("lines", ui.Box { h: .Fill, style: c.grounds[0] }, at) { mut v =>
         for row in at.first..at.end {
             if s.mode == .Unified {

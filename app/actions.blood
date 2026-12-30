@@ -1,0 +1,287 @@
+/// Everything the user can do. Buttons, menus and shortcuts all go through this list, so an action
+/// has one name everywhere, and is off everywhere for the same reason.
+namespace bloodline
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    OpenRepo, Refresh, Search, WorkingTree, ToggleDiffMode, Copy, StageToggle, Discard, Commit,
+    NewBranch, Switch, Merge, DeleteBranch, StashSave, StashApply, StashPop, StashDrop, Continue, Abort,
+    EditFile, MarkResolved, Fetch, Pull, Push, Cancel, Settings, Shortcuts
+}
+
+/// What a menu was opened on.
+@derive(Copy, Eq)
+pub enum Menu { Commit, Branch, File, Stash }
+
+pub struct Action { act: Act, label: str, menu: Option<Menu> = .None, button: bool = false, key: Option<(ui.KeyIn, ui.Mods)> = .None }
+
+/// In the order the menus show them.
+pub const ACTIONS: [Action; 27] = [
+    Action { act: .OpenRepo, label: "Open repository" },
+    Action { act: .Refresh, label: "Refresh" },
+    Action { act: .Search, label: "Search" },
+    Action { act: .WorkingTree, label: "Working tree", button: true },
+    Action { act: .ToggleDiffMode, label: "Unified or split diff", button: true },
+    Action { act: .Switch, label: "Switch", menu: .Some(.Branch), button: true },
+    Action { act: .Merge, label: "Merge", menu: .Some(.Branch), button: true },
+    Action { act: .DeleteBranch, label: "Delete", menu: .Some(.Branch), button: true },
+    Action { act: .NewBranch, label: "New branch", menu: .Some(.Commit), button: true },
+    Action { act: .Copy, label: "Copy", menu: .Some(.Commit) },
+    Action { act: .StageToggle, label: "Stage or unstage", menu: .Some(.File), button: true },
+    Action { act: .MarkResolved, label: "Mark resolved", menu: .Some(.File), button: true },
+    Action { act: .EditFile, label: "Edit", menu: .Some(.File), button: true },
+    Action { act: .Discard, label: "Discard changes", menu: .Some(.File), button: true },
+    Action { act: .Commit, label: "Commit", button: true },
+    Action { act: .StashSave, label: "Stash", button: true },
+    Action { act: .StashApply, label: "Apply", menu: .Some(.Stash), button: true },
+    Action { act: .StashPop, label: "Pop", menu: .Some(.Stash), button: true },
+    Action { act: .StashDrop, label: "Drop", menu: .Some(.Stash), button: true },
+    Action { act: .Continue, label: "Continue", button: true },
+    Action { act: .Abort, label: "Abort", button: true },
+    Action { act: .Fetch, label: "Fetch" },
+    Action { act: .Pull, label: "Pull" },
+    Action { act: .Push, label: "Push" },
+    Action { act: .Cancel, label: "Cancel" },
+    Action { act: .Settings, label: "Settings" },
+    Action { act: .Shortcuts, label: "Shortcuts" },
+]
+
+/// What is picked in the sidebar. Its row can change with every refresh, so it goes by name.
+@derive(Eq)
+pub enum SidePick { Ref { full: str }, Stash { commit: str } }
+
+/// A menu, and the point of the window it was opened at.
+@derive(Copy)
+pub struct OpenMenu { menu: Menu, x: f32, y: f32 }
+
+/// What has to be filled in before an action: a name or a message, and a choice. `at` is the commit
+/// a branch starts at. `reason` says what was wrong with it the last time.
+pub struct Form { act: Act, text: str = "", tick: bool, at: str = "", about: str, reason: str = "" }
+
+/// Whether it can be sent. Git needs no message for a stash.
+pub fn Form.is_ready(f: Form) -> bool { f.act == .StashSave || !f.text.trim().is_empty() }
+
+/// A form on its way. If Git refuses it, it comes back.
+pub struct Sent { seq: u64, form: Form }
+
+/// Longer reasons are cut, or the form would outgrow the window.
+priv const LONGEST_REASON: u64 = 400
+
+pub fn State.chosen_ref(s: State) -> Option<bloodline.core.Ref> {
+    if s.chosen is .Some(.Ref { full }) { for r in s.refs { if r.full == full { return .Some(r.clone()) } } }
+    .None
+}
+
+pub fn State.chosen_stash(s: State) -> Option<bloodline.core.Stash> {
+    if s.chosen is .Some(.Stash { commit }) { for t in s.stashes { if t.commit == commit { return .Some(t.clone()) } } }
+    .None
+}
+
+/// Whether Git is still at something that can move branches. Those go one at a time: what the next
+/// one would do depends on how this one ends.
+pub fn State.is_busy(s: State) -> bool { s.moving_seq > s.answered }
+
+/// `.Err` says why not.
+pub fn enabled(s: State, act: Act) -> Result<(), str> {
+    let reason = why_not(s, act)
+    if reason.is_empty() { .Ok(()) } else { .Err(reason) }
+}
+
+/// Why an action is off, or nothing if it is on.
+fn why_not(s: State, act: Act) -> str {
+    if s.place is .None { return "No repository is open." }
+    match act {
+        .Refresh | .WorkingTree | .ToggleDiffMode => ""
+        .Copy => if (s.menu is .Some(m) && m.menu == .Commit) || s.selection is .Some(_) { "" } else { "Nothing is selected." }
+        .StageToggle | .Discard | .EditFile | .MarkResolved => why_not_file(s, act)
+        .Commit => why_no_commit(s) ?? ""
+        .NewBranch | .Switch | .Merge | .DeleteBranch | .StashSave | .StashApply | .StashPop | .StashDrop | .Continue | .Abort => if s.is_busy() { "Git is still at work." } else { why_not_branch(s, act) }
+        .OpenRepo | .Search | .Fetch | .Pull | .Push | .Cancel | .Settings | .Shortcuts => "Bloodline can't do this yet."
+    }
+}
+
+priv fn why_not_file(s: State, act: Act) -> str {
+    let .Some(e) = s.open_entry() else { return "Pick a changed file first." }
+    let staged = s.work is .Some(w) && w.staged
+    if !e.readable { return "Its name isn't valid UTF-8, so it can only be changed in the terminal." }
+    match act {
+        .MarkResolved => if e.conflict { "" } else { "It has no conflict." }
+        .EditFile => if can_edit(s) { "" } else if e.submodule { "It is a folder." } else { "The file is deleted." }
+        .Discard => {
+            if e.conflict { return "Solve the conflict first." }
+            if staged { return "It is staged. Unstage it first." }
+            if e.submodule { return "It is a repository of its own. Undo the change in there." }
+            if is_discardable(e) { "" } else { "Git has no copy of a new file." }
+        }
+        _ => if e.conflict { "Solve the conflict first, then mark it as resolved." } else { "" }
+    }
+}
+
+priv fn why_not_branch(s: State, act: Act) -> str {
+    let undone = if s.unfinished is .Some(kind) { "Finish the ${noun(kind)} first." } else { "" }
+    match act {
+        .NewBranch => if s.head is .Some(_) { "" } else { "There is no commit yet." }
+        .Continue => if s.unfinished is .None { "Nothing is in progress." } else if s.status is .None { "Reading the files" } else if s.conflicts > 0 { "There are conflicts" } else { "" }
+        .Abort => if s.unfinished is .None { "Nothing is in progress." } else { "" }
+        .StashSave => {
+            if s.head is .None { return "There is no commit yet." }
+            if !undone.is_empty() { return undone }
+            if s.conflicts > 0 { return "There are conflicts" }
+            if s.status is .Some(status) && status.entries.len() > 0 { "" } else { "Nothing has changed." }
+        }
+        .StashApply | .StashPop => if s.chosen_stash() is .None { "Pick a stash first." } else if s.conflicts > 0 && undone.is_empty() { "There are conflicts" } else { undone }
+        .StashDrop => if s.chosen_stash() is .None { "Pick a stash first." } else { "" }
+        _ => {
+            let .Some(r) = s.chosen_ref() else { return "Pick a branch first." }
+            if r.current { return "You are on this branch." }
+            if act == .DeleteBranch { return if r.kind == .Branch { "" } else { "Only local branches can be deleted here." } }
+            if act == .Switch && r.kind == .Tag { return "A tag isn't a branch. Start a new branch there instead." }
+            undone
+        }
+    }
+}
+
+/// How Git calls it.
+fn noun(kind: bloodline.repo.UnfinishedKind) -> str { match kind { .Merge => "merge", .Rebase => "rebase", .CherryPick => "cherry-pick", .Revert => "revert" } }
+
+/// What the banner says, if something is unfinished.
+pub fn State.banner(s: State) -> Option<str> {
+    let .Some(kind) = s.unfinished else { return .None }
+    let what = match kind { .Merge => "Merge", .Rebase => "Rebase", .CherryPick => "Cherry-pick", .Revert => "Revert" }
+    .Some(if s.conflicts == 0 { "$what in progress" } else if s.conflicts == 1 { "$what in progress, 1 conflict" } else { "$what in progress, ${s.conflicts} conflicts" })
+}
+
+pub fn label_of(act: Act) -> str {
+    for a in ACTIONS { if a.act == act { return a.label.clone() } }
+    ""
+}
+
+/// In a menu there is room to say what exactly it does.
+pub fn menu_label(s: State, act: Act) -> str {
+    match act {
+        .Copy => "Copy commit id"
+        .NewBranch => "New branch here"
+        .StageToggle => if s.work is .Some(w) && w.staged { "Unstage" } else { "Stage" }
+        .Merge => if current_branch(s) is .Some(i) { "Merge into ${visible(s.refs[i].name)}" } else { "Merge" }
+        _ => label_of(act)
+    }
+}
+
+/// Picks what is under the pointer and opens its menu there.
+fn open_menu(mut s: State, part: Part, row: u64, x: f32, y: f32) -> Vec<Do> {
+    let on: Option<Menu> = match part {
+        .Sidebar => if row >= s.side.len() { .None } else { match s.side[row] { .Ref { .. } => .Some(.Branch), .Stash { .. } => .Some(.Stash), _ => .None } }
+        .History => if s.commit_at(row) is .Some(_) { .Some(.Commit) } else { .None }
+        .Files => if s.pick == .WorkingTree && s.work_at(row) is .Some(_) { .Some(.File) } else { .None }
+    }
+    let .Some(menu) = on else { return [] }
+    let work = click_row(mut s, part, row)
+    s.menu = .Some(OpenMenu { menu, x, y })
+    work
+}
+
+/// Does what a button, a menu or a shortcut stands for.
+fn perform(mut s: State, act: Act) -> Vec<Do> {
+    if !why_not(s, act).is_empty() { return [] }
+    let on_commit = std.mem.replace(mut s.menu, .None) is .Some(m) && m.menu == .Commit
+    match act {
+        .Refresh => { let work = ask_status(mut s); work.append_move(ask_refs(mut s)); work }
+        .WorkingTree => pick_worktree(mut s)
+        .ToggleDiffMode => { switch_mode(mut s, if s.mode == .Split { .Unified } else { .Split }); [] }
+        .Copy => {
+            if on_commit { if s.pick is .Commit { id } { s.clip = .Some(id.clone()) } } else { copy_lines(mut s) }
+            []
+        }
+        .StageToggle | .MarkResolved => {
+            let .Some(w) = s.work else { return [] }
+            let path = w.path.clone()
+            if w.staged { unstage(mut s, .Some(path)) } else { stage(mut s, .Some(path)) }
+        }
+        .Discard => { let path = if s.work is .Some(w) { w.path.clone() } else { "" }; discard(mut s, path) }
+        .EditFile => edit_file(s)
+        .Commit => commit(mut s)
+        .NewBranch => { new_branch(mut s); [] }
+        .StashSave => { new_stash(mut s); [] }
+        .Switch => if s.chosen_ref() is .Some(r) { change(mut s, .Switch { r: r.clone() }) } else { [] }
+        .Merge => if s.chosen_ref() is .Some(r) { change(mut s, .Merge { from: r.full.clone() }) } else { [] }
+        .DeleteBranch => if s.chosen_ref() is .Some(r) { change(mut s, .DeleteBranch { name: r.name.clone(), force: false }) } else { [] }
+        .StashApply | .StashPop => if s.chosen_stash() is .Some(t) { change(mut s, .StashApply { s: t.clone(), drop: act == .StashPop }) } else { [] }
+        .StashDrop => {
+            let .Some(t) = s.chosen_stash() else { return [] }
+            change_after(mut s, "Drop the stash \"${visible(t.message)}\"?", "The changes in it are lost. This can't be undone.", "Drop", .StashDrop { s: t.clone() })
+        }
+        .Continue => {
+            let .Some(kind) = s.unfinished else { return [] }
+            // Git would take a message of its own and leave the one in the box.
+            if kind == .Merge && why_no_commit(s) is .None { return commit(mut s) }
+            change(mut s, .Resume { kind })
+        }
+        .Abort => {
+            let .Some(kind) = s.unfinished else { return [] }
+            change_after(mut s, "Abort the ${noun(kind)}?", "The files go back to how they were before. What you did to solve conflicts is lost.", "Abort ${noun(kind)}", .Abort { kind })
+        }
+        _ => []
+    }
+}
+
+/// The picked commit, or else the last one.
+priv fn new_branch(mut s: State) {
+    let at = s.head.clone() ?? ""
+    // A stash is a commit, but nobody wants to work on from there.
+    if s.pick is .Commit { id } && !(s.chosen is .Some(.Stash { .. })) { at = id.clone() }
+    let about = "Starts at ${short(at)}"
+    if place_of(s, at) is .Some(i) { about = "$about, ${visible(s.commits[i].subject)}" }
+    show_form(mut s, Form { act: .NewBranch, tick: true, at, about })
+}
+
+priv fn new_stash(mut s: State) {
+    // With only new files, there would be nothing to stash without them.
+    let only_new = if s.status is .Some(status) { !status.entries.any({ e => e.unstaged != .Untracked }) } else { false }
+    show_form(mut s, Form { act: .StashSave, tick: only_new, about: "Puts your changes aside. The files go back to the last commit." })
+}
+
+priv fn show_form(mut s: State, move f: Form) {
+    s.form = .Some(f)
+    s.wants_focus = true
+}
+
+fn send_form(mut s: State) -> Vec<Do> {
+    if !(s.form is .Some(f) && f.is_ready()) { return [] }
+    let f = std.mem.replace(mut s.form, .None) ?? return []
+    let text = f.text.trim().clone()
+    let work = if f.act == .NewBranch { change(mut s, .CreateBranch { name: text, at: f.at.clone(), switch: f.tick }) } else { change(mut s, .StashSave { message: text, untracked: f.tick }) }
+    s.sent = .Some(Sent { seq: s.change_seq, form: move f })
+    work
+}
+
+/// Asks again, or for another try, when that can help. Says whether it did.
+fn try_again(mut s: State, seq: u64, fault: bloodline.repo.Fault) -> bool {
+    let form: Option<Form> = if s.sent is .Some(it) && it.seq == seq { .Some(it.form.clone()) } else { .None }
+    if form is .Some(_) { s.sent = .None }
+    // Somebody may be about to click on what is there already.
+    if s.confirm is .Some(_) || s.form is .Some(_) || s.menu is .Some(_) { return false }
+    if fault is .Unmerged { branch } {
+        let _ = change_after(mut s, "Delete ${visible(branch)} anyway?", "It has commits that aren't merged. Without the branch they are hard to find again.", "Delete anyway", .DeleteBranch { name: branch.clone(), force: true })
+        return true
+    }
+    let .Some(f) = form else { return false }
+    let words = explain(fault).output
+    if words.len() > LONGEST_REASON { words = "${words[0..std.text.floor_char_boundary(words, LONGEST_REASON)]}…" }
+    show_form(mut s, Form { act: f.act, text: f.text.clone(), tick: f.tick, at: f.at.clone(), about: f.about.clone(), reason: words })
+    true
+}
+
+/// Picks something in the sidebar, or nothing. Its buttons take room from the list.
+fn choose_side(mut s: State, move to: Option<SidePick>) {
+    s.chosen = to
+    s.fit()
+}
+
+/// After a refresh: what was picked may be gone.
+fn check_choice(mut s: State) -> Vec<Do> {
+    let stash = s.chosen is .Some(.Stash { .. })
+    if s.chosen is .None || s.chosen_ref() is .Some(_) || s.chosen_stash() is .Some(_) { return [] }
+    choose_side(mut s, .None)
+    // Its files are in the working tree now, or nowhere.
+    if stash { pick_worktree(mut s) } else { [] }
+}
