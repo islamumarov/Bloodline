@@ -145,3 +145,39 @@ test "clicks on the start screen open and remove" {
     click_on(mut w, mut s, "second")?
     assert s.opening is .Some(o) && o.path == "/two/second"
 }
+
+test "a message typed before Amend was ticked waits for its repository too" {
+    let s = filled()
+    typed(mut s, "my new words")
+    let _ = update(mut s, .Amend)
+    assert s.amend is .Some(_)
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    assert s.message.text == "my new words"
+}
+
+test "the last commit's own message doesn't come back as a draft" {
+    let s = filled()
+    let _ = update(mut s, .Amend)
+    assert s.amend is .Some(last) && s.message.text == last && !last.is_empty()
+    let _ = apply(mut s, .Opened { place: some_place("/other") })
+    let _ = apply(mut s, .Opened { place: some_place("/r") })
+    assert s.message.text == ""
+}
+
+test "a folder picked while a push runs doesn't cut the push, and says why" {
+    let s = connected()
+    let _ = update(mut s, .Run { act: .OpenRepo })
+    let _ = update(mut s, .Run { act: .Push })
+    assert apply(mut s, .Picked { path: .Some("/b") }).len() == 0
+    assert s.is_pushing() && complaint(s).contains("/b") && complaint(s).contains("push")
+}
+
+test "the message about an old Git goes once the shell's Git is a newer one" {
+    let s = starting([])
+    let _ = open_path(mut s, ".", true)
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Io { message: "too old" } })
+    assert complaint(s) == "too old" && apply(mut s, .ShellReady).len() == 1
+    let _ = apply(mut s, .Failed { seq: 0, kind: .Open, fault: .Git { command: "git", output: "not a git repository", code: 128 } })
+    assert complaint(s) == ""
+}

@@ -390,7 +390,13 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
         .Missing { paths } => s.kept.missing = paths
         .Picked { path } => {
             s.kept.picking = false
-            if path is .Some(p) { return open_path(mut s, p) }
+            let .Some(p) = path else { return [] }
+            // The window goes on while the dialog is open, so a push can have been started since.
+            let why = why_not_open(s)
+            if why.is_empty() { return open_path(mut s, p) }
+            s.failure = .Some(Notice { output: "${visible(p)} wasn't opened. $why" })
+            s.failed = .Some(.Pick)
+            s.fit()
         }
         .Synced { seq } => {
             let .Some(n) = take_net(mut s, seq) else { return [] }
@@ -447,7 +453,7 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             // Opening isn't numbered, so its failure always counts.
             match kind {
                 // Git only says that there is no repository, and nobody claimed there was.
-                .Open => if s.opening is .Some(o) && o.quiet && fault is .Git { .. } { return check_recent(s) }
+                .Open => if s.opening is .Some(o) && o.quiet && fault is .Git { .. } { worked(mut s, .Open); return check_recent(s) }
                 .Pick => s.kept.picking = false
                 .Save | .Recent => {}
                 .History => { if seq != s.seq { return [] }; s.loading = false; s.fresh = .None }
@@ -503,7 +509,9 @@ priv fn let_go(s: State) -> Vec<Do> {
 /// Forgets the repository. Only the window and the numbers live on, so late answers are recognised.
 priv fn start_over(mut s: State, screen: Screen) {
     let kept = std.mem.replace(mut s.kept, Kept {})
-    if s.place is .Some(p) && s.amend is .None && !s.message.is_blank() { kept.drafts.insert(p.root.clone(), s.message.text.clone()) }
+    // What Amend filled in is in the repository anyway.
+    let filled_in = s.amend is .Some(last) && s.message.text == last
+    if s.place is .Some(p) && !filled_in && !s.message.is_blank() { kept.drafts.insert(p.root.clone(), s.message.text.clone()) }
     s = State {
         kept: move kept, sheet: std.mem.replace(mut s.sheet, .None)
         screen, size: s.size, focused: s.focused, panes: s.panes, now: s.now, diff: DiffPane { mode: s.diff.mode }
