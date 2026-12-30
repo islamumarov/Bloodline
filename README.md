@@ -10,7 +10,7 @@
 ![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-dc2626?style=flat-square)
 ![Status: early](https://img.shields.io/badge/status-early-fbbf24?style=flat-square)
 
-<img src="assets/history.png" width="900" alt="The main window: branches on the left, the commit graph on the right, and the picked commit's files and message below">
+<img src="assets/history.jpg" width="900" alt="The main window: branches on the left, the commit graph on the right, and the picked commit's file, message and diff below">
 
 </div>
 
@@ -33,17 +33,21 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 - **Settings.** Choose the editor that Edit opens, and which Git to run. Panel sizes and the window size are remembered.
 
 <div align="center">
-<img src="assets/search.png" width="900" alt="Searching for the word map leaves 4 of 23 commits">
+<img src="assets/search.jpg" width="900" alt="Searching for the word ship leaves 5 of 18 commits">
 </div>
 
 ## The working tree
 
 The first row above the history, "Working tree: 3 changed", opens it.
 
+<div align="center">
+<img src="assets/working-tree.jpg" width="900" alt="The working tree: staged and changed files, the commit box, and a diff with a Stage hunk button above each hunk">
+</div>
+
 - **Two lists.** Staged files and other changes, each file with its own diff. A file changed in both is in both.
 - **Staging.** Stage or unstage a file, a whole list or a single hunk.
 - **Discarding.** Puts a file back to its staged version, or to the last commit. It asks first, and untracked files are never deleted.
-- **Commit box.** Several lines, with selection and undo. The message stays while you look at other commits, and clears only once the commit is made.
+- **Commit box.** Several lines, with selection and undo. The message stays while you look at other commits, and clears only once the commit is made. Each repository keeps its own until you quit.
 - **Amend.** Fills in the last message. It is off, with the reason shown, when the commit is already on the upstream branch.
 - **Open in your editor.** Edit opens the file on screen in the Mac's default text editor, or in the one from the settings.
 - **Clear failures.** When Git or a hook refuses, you see the command and what it said, with a button to copy it.
@@ -62,7 +66,7 @@ The buttons are at the top, next to how far your branch is ahead and behind.
 - **Fetch.** Gets what is new. With several remotes, it asks which one.
 - **Pull.** Fetches, then merges or rebases, whichever your Git settings say. Without a setting, it asks when both sides have new commits. It never overwrites a file that Git ignores.
 - **Push.** Sends the current branch. The first push asks where to if there are several remotes, and the branch follows that one from then on. If the other side has commits you don't have, it offers to pull first. It never forces a push.
-- **Cancel.** Ends a fetch or push that hangs. You can keep browsing and committing while one runs.
+- **Cancel.** Ends a fetch or push that hangs. You can keep browsing and committing while one runs. Another repository can be opened once a push is done.
 - **Signing in.** Uses the SSH keys and saved passwords that Git already uses. Bloodline has no password window: if Git needs one it doesn't have, you see Git's message.
 
 ## Built to stay smooth
@@ -114,6 +118,7 @@ Without a path, it opens the repository you are in, or else the start screen.
 | ⌘C, ⌘E | copy the selected lines, edit the file |
 | ⌘B, ⇧⌘S | new branch, stash |
 | ⇧⌘F, ⇧⌘L, ⇧⌘P | fetch, pull, push |
+| Esc | close a dialog |
 
 ## What it can't do
 
