@@ -1,0 +1,92 @@
+/// Switching, merging and stashing. Once started, each of these runs to its end.
+namespace bloodline.repo
+
+/// Git replaces ignored files without a word otherwise, and guesses at names it doesn't know.
+priv const SWITCH: [str; 3] = ["switch", "--no-guess", "--no-overwrite-ignore"]
+
+priv fn switch_branch(g: Git, place: Place, r: bloodline.core.Ref) needs { std.sys.Process } fails { Fault } {
+    let args = SWITCH.to_vec()
+    match r.kind {
+        .Branch => args.push(r.name.clone())
+        .Remote => { args.push("--track"); args.push(r.full.clone()) }
+        .Tag => { args.push("--detach"); args.push(r.full.clone()) }
+    }
+    let _ = g.run(place.root, args)?
+}
+
+priv fn start_branch(g: Git, place: Place, name: str, at: str, go: bool) needs { std.sys.Process } fails { Fault } {
+    // Git answers with the name, or with another one for a short form such as "@{-1}".
+    let known = match try g.run(place.root, ["check-ref-format", "--branch", name.clone()]) {
+        .Ok(out) => std.sys.decode_utf8_lossy(out).trim() == name
+        .Err(.Git { .. }) => false
+        .Err(e) => fail e
+    }
+    if !known { fail .Blocked { reason: "Git can't use \"$name\" as the name of a branch." } }
+    let args: Vec<str> = ["branch"]
+    if go { args = SWITCH.to_vec(); args.push("-c") }
+    args.push(name.clone())
+    args.push(at.clone())
+    let _ = g.run(place.root, args)?
+}
+
+priv fn remove_branch(g: Git, place: Place, name: str, force: bool) needs { std.sys.Process } fails { Fault } {
+    let got = try g.run(place.root, ["branch", if force { "-D" } else { "-d" }, name.clone()])
+    if got is .Err(.Git { .. }) && !force && is_unmerged(g, place, name)? { fail .Unmerged { branch: name.clone() } }
+    let _ = got?
+}
+
+/// Whether Git keeps a branch because of its commits. It goes by the upstream if there is one.
+priv fn is_unmerged(g: Git, place: Place, name: str) -> bool needs { std.sys.Process } fails { Fault } {
+    for into in ["HEAD", "$name@{upstream}"] {
+        match try g.run(place.root, ["merge-base", "--is-ancestor", "refs/heads/$name", into.clone()]) {
+            .Err(.Git { code: 1, .. }) => return true
+            // There is no upstream, or no such branch.
+            .Err(.Git { .. }) => {}
+            .Err(e) => fail e
+            .Ok(_) => {}
+        }
+    }
+    false
+}
+
+priv fn merge_in(g: Git, place: Place, from: str) needs { std.sys.Process } fails { Fault } {
+    // Git puts the name in the message as it gets it. The short one can also mean a tag, so Git has
+    // to say which name means only this. For a commit it says nothing.
+    let short = std.sys.decode_utf8_lossy(g.run(place.root, ["rev-parse", "--abbrev-ref=strict", from.clone()])?).trim().clone()
+    let _ = g.run(place.root, ["merge", "--no-edit", "--no-overwrite-ignore", if short.is_empty() { from.clone() } else { short }])?
+}
+
+/// `how` is "--continue" or "--abort". Git would open an editor for the message, but none is set.
+priv fn go_on(g: Git, place: Place, kind: UnfinishedKind, how: str) needs { std.sys.Process } fails { Fault } {
+    let what = match kind { .Merge => "merge", .Rebase => "rebase", .CherryPick => "cherry-pick", .Revert => "revert" }
+    let _ = g.run(place.root, [what.clone(), how.clone()])?
+}
+
+priv fn save_stash(g: Git, place: Place, message: str, untracked: bool) needs { std.sys.Process } fails { Fault } {
+    let before = read_id(g, place, "refs/stash")?
+    let args: Vec<str> = ["stash", "push"]
+    if untracked { args.push("--include-untracked") }
+    if !message.is_empty() { args.push("-m"); args.push(message.clone()) }
+    let _ = g.run(place.root, args)?
+    // Git calls it a success when there was nothing to stash.
+    if read_id(g, place, "refs/stash")? == before { fail .Blocked { reason: if untracked { "There is nothing to stash." } else { "There is nothing to stash but new files." } } }
+}
+
+priv fn apply_stash(g: Git, place: Place, s: bloodline.core.Stash, drop: bool) needs { std.sys.Process } fails { Fault } {
+    if drop { check_stash(g, place, s)? }
+    let _ = g.run(place.root, if drop { ["stash", "pop", s.name.clone()] } else { ["stash", "apply", s.commit.clone()] })?
+}
+
+priv fn drop_stash(g: Git, place: Place, s: bloodline.core.Stash) needs { std.sys.Process } fails { Fault } {
+    check_stash(g, place, s)?
+    let _ = g.run(place.root, ["stash", "drop", s.name.clone()])?
+}
+
+/// The numbers shift whenever a stash is made or dropped, also from the terminal.
+priv fn check_stash(g: Git, place: Place, s: bloodline.core.Stash) needs { std.sys.Process } fails { Fault } {
+    match try g.run(place.root, ["rev-parse", "-q", "--verify", s.name.clone()]) {
+        .Ok(id) => if std.sys.decode_utf8_lossy(id).trim() != s.commit { fail .Stale }
+        .Err(.Git { .. }) => fail .Stale
+        .Err(e) => fail e
+    }
+}

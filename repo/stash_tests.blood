@@ -1,0 +1,94 @@
+namespace bloodline.repo
+
+/// One commit, then an edit in `a` and a new file `new`.
+priv fn with_work(mut t: TestRepo) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("a", "2\n")?
+    t.write("new", "mine\n")?
+}
+
+priv fn changed(mut t: TestRepo) -> str needs { std.sys.Process } fails { std.sys.IoError } { t.git(["status", "--porcelain"])? }
+
+test "stashing with and without new files" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    with_work(mut t)?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stash_save(t.place(), "just edits", false)?
+        assert changed(mut t)? == "?? new" && t.read("a")? == "1\n"
+        t.write("a", "3\n")?
+        Repo.stash_save(t.place(), "", true)?
+        assert changed(mut t)? == ""
+        let all = Repo.stashes(t.place())?
+        assert all.len() == 2 && all[0].message.starts_with("WIP on main") && all[0].untracked is .Some(_)
+        assert all[1].message == "On main: just edits" && all[1].untracked is .None
+    }
+} }
+
+test "stashing when there is nothing to stash says so" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    provide { Repo.Live("git", t.live_env()) } {
+        // Git calls this a success.
+        assert (try Repo.stash_save(t.place(), "x", true)) is .Err(.Blocked { .. })
+        t.write("new", "mine\n")?
+        assert (try Repo.stash_save(t.place(), "x", false)) is .Err(.Blocked { .. })
+        assert Repo.stashes(t.place())?.len() == 0
+        Repo.stash_save(t.place(), "x", true)?
+        t.write("newer", "mine\n")?
+        assert (try Repo.stash_save(t.place(), "x", false)) is .Err(.Blocked { .. })
+    }
+} }
+
+test "applying keeps the stash and popping drops it" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    with_work(mut t)?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stash_save(t.place(), "work", true)?
+        let s = Repo.stashes(t.place())?[0].clone()
+        Repo.stash_apply(t.place(), s, false)?
+        assert changed(mut t)? == "M a\n?? new" && Repo.stashes(t.place())?.len() == 1
+        Repo.discard(t.place(), ["a"])?
+        let _ = t.run("rm", ["new"])?
+        Repo.stash_apply(t.place(), s, true)?
+        assert changed(mut t)? == "M a\n?? new" && t.read("a")? == "2\n" && Repo.stashes(t.place())?.len() == 0
+    }
+} }
+
+test "a pop that conflicts keeps the stash" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    with_work(mut t)?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stash_save(t.place(), "work", false)?
+        let _ = t.git(["rm", "-q", "-f", "--ignore-unmatch", "new"])?
+        let _ = t.commit("a", "other\n", "two")?
+        let got = try Repo.stash_apply(t.place(), Repo.stashes(t.place())?[0].clone(), true)
+        assert got is .Err(.Git { output, .. }) && output.contains("CONFLICT")
+        assert Repo.stashes(t.place())?.len() == 1 && t.read("a")?.contains("<<<<<<<")
+    }
+} }
+
+test "dropping a stash that has moved gives Stale" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    provide { Repo.Live("git", t.live_env()) } {
+        for text in ["2\n", "3\n", "4\n"] { t.write("a", text)?; Repo.stash_save(t.place(), text.trim(), false)? }
+        let seen_before = Repo.stashes(t.place())?
+        // From the terminal. "2" is stash@{1} from now on, and "3" is stash@{0}.
+        let _ = t.git(["stash", "drop", "-q", "stash@{0}"])?
+        for s in seen_before {
+            assert (try Repo.stash_drop(t.place(), s)) is .Err(.Stale) && (try Repo.stash_apply(t.place(), s, true)) is .Err(.Stale)
+        }
+        assert Repo.stashes(t.place())?.len() == 2 && t.read("a")? == "1\n"
+        // Applying goes by the commit, so it can't take the wrong one.
+        Repo.stash_apply(t.place(), seen_before[2], false)?
+        assert t.read("a")? == "2\n"
+        // With the right name it works.
+        Repo.stash_drop(t.place(), Repo.stashes(t.place())?[1].clone())?
+        assert Repo.stashes(t.place())?.len() == 1 && Repo.stashes(t.place())?[0].message == "On main: 3"
+    }
+} }

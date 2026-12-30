@@ -86,3 +86,218 @@ test "an untracked folder that is a repository of its own is marked" { provide {
         assert marks == "linked/ true\nown/ true\nplain/ false\n"
     }
 } }
+
+/// A branch, remote branch or tag, as the window knows it.
+priv fn ref_of(t: TestRepo, full: str) -> bloodline.core.Ref needs { Repo } fails { Fault } {
+    for r in Repo.refs(t.place())? { if r.full == full { return r.clone() } }
+    fail .Io { message: "there is no $full" }
+}
+
+priv fn on_branch(mut t: TestRepo) -> str needs { std.sys.Process } fails { std.sys.IoError } { t.git(["branch", "--show-current"])? }
+
+test "switching with a conflicting edit shows Git's message and keeps the edit" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    let _ = t.commit("b", "1\n", "more")?
+    provide { Repo.Live("git", t.live_env()) } {
+        t.write("a", "edited\n")?
+        let got = try Repo.switch_to(t.place(), ref_of(t, "refs/heads/other")?)
+        assert got is .Err(.Git { output, .. }) && output.contains("would be overwritten")
+        assert on_branch(mut t)? == "main" && t.read("a")? == "edited\n"
+        // An edit that is in nobody's way comes along.
+        t.write("a", "ours\n")?
+        t.write("new", "mine\n")?
+        Repo.switch_to(t.place(), ref_of(t, "refs/heads/other")?)?
+    }
+    assert on_branch(mut t)? == "other" && t.read("a")? == "theirs\n" && t.read("new")? == "mine\n"
+} }
+
+test "switching to a remote branch makes a branch that follows it" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    push_main(mut t)?
+    let _ = t.git(["push", "-q", "origin", "main:fix/deep"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.switch_to(t.place(), ref_of(t, "refs/remotes/origin/fix/deep")?)?
+        assert on_branch(mut t)? == "fix/deep" && t.git(["rev-parse", "--abbrev-ref", "@{upstream}"])? == "origin/fix/deep"
+        // There is one already, and it may be somewhere else.
+        let got = try Repo.switch_to(t.place(), ref_of(t, "refs/remotes/origin/main")?)
+        assert got is .Err(.Git { output, .. }) && output.contains("already exists")
+    }
+    assert on_branch(mut t)? == "fix/deep"
+} }
+
+test "a branch wins over a tag of the same name, and a tag is checked out by itself" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let first = t.commit("a", "1\n", "one")?
+    let _ = t.git(["tag", "other"])?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    let _ = t.commit("a", "2\n", "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.switch_to(t.place(), ref_of(t, "refs/heads/other")?)?
+        assert on_branch(mut t)? == "other" && t.read("a")? == "2\n"
+        Repo.switch_to(t.place(), ref_of(t, "refs/tags/other")?)?
+        assert on_branch(mut t)? == "" && t.git(["rev-parse", "HEAD"])? == first
+        Repo.switch_to(t.place(), ref_of(t, "refs/heads/main")?)?
+        // Merging takes the branch, too, and says so.
+        Repo.merge(t.place(), "refs/heads/other")?
+    }
+    assert t.read("a")? == "2\n"
+} }
+
+test "switching and merging leave an ignored file alone" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit(".gitignore", ".env\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    t.write(".env", "theirs\n")?
+    let _ = t.git(["add", "-f", ".env"])?
+    let _ = t.git(["commit", "-q", "-m", "two"])?
+    let _ = t.git(["checkout", "-q", "main"])?
+    t.write(".env", "mine\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        // Git would replace it without a word.
+        assert (try Repo.switch_to(t.place(), ref_of(t, "refs/heads/other")?)) is .Err(.Git { output, .. }) && output.contains(".env")
+        assert (try Repo.create_branch(t.place(), "third", "other", true)) is .Err(.Git { .. })
+        assert (try Repo.merge(t.place(), "refs/heads/other")) is .Err(.Git { .. })
+    }
+    assert on_branch(mut t)? == "main" && t.read(".env")? == "mine\n"
+} }
+
+test "a new branch starts at any commit" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let first = t.commit("a", "1\n", "one")?
+    let second = t.commit("a", "2\n", "two")?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.create_branch(t.place(), "stay", first, false)?
+        assert on_branch(mut t)? == "main" && t.git(["rev-parse", "stay"])? == first
+        Repo.create_branch(t.place(), "feature/go", first, true)?
+        assert on_branch(mut t)? == "feature/go" && t.read("a")? == "1\n"
+        let got = try Repo.create_branch(t.place(), "main", first, false)
+        assert got is .Err(.Git { output, .. }) && output.contains("already exists")
+    }
+    assert t.git(["rev-parse", "main"])? == second
+} }
+
+test "a name that Git can't use is refused" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let first = t.commit("a", "1\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "before"])?
+    let _ = t.git(["checkout", "-q", "main"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        // Git takes the last one for "before", the branch that was checked out last.
+        for name in ["bad name", "a..b", "-x", "HEAD", "", "end.lock", "@{-1}"] {
+            for go in [false, true] {
+                assert (try Repo.create_branch(t.place(), name, first, go)) is .Err(.Blocked { reason }) && reason.contains(name)
+            }
+        }
+    }
+    assert t.git(["branch", "--format=%(refname:short)"])? == "before\nmain" && on_branch(mut t)? == "main"
+} }
+
+test "deleting an unmerged branch gives Unmerged, and force works" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    let _ = t.git(["branch", "done"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.delete_branch(t.place(), "done", false)?
+        assert (try Repo.delete_branch(t.place(), "other", false)) is .Err(.Unmerged { branch: "other" })
+        assert t.git(["branch", "--format=%(refname:short)"])? == "main\nother"
+        Repo.delete_branch(t.place(), "other", true)?
+        // Any other reason is Git's own, and force wouldn't help.
+        assert (try Repo.delete_branch(t.place(), "main", false)) is .Err(.Git { .. })
+        assert (try Repo.delete_branch(t.place(), "missing", false)) is .Err(.Git { .. })
+    }
+    assert t.git(["branch", "--format=%(refname:short)"])? == "main"
+} }
+
+test "a branch with commits its upstream doesn't have is unmerged" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    push_main(mut t)?
+    let _ = t.git(["checkout", "-q", "-b", "topic"])?
+    let _ = t.git(["push", "-q", "-u", "origin", "topic"])?
+    let _ = t.commit("a", "2\n", "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    let _ = t.git(["merge", "-q", "topic"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        // It is in main, but Git goes by the upstream.
+        assert (try Repo.delete_branch(t.place(), "topic", false)) is .Err(.Unmerged { .. })
+        Repo.delete_branch(t.place(), "topic", true)?
+    }
+} }
+
+test "a clean merge makes a merge commit" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.git(["checkout", "-q", "-b", "other"])?
+    let _ = t.commit("b", "2\n", "two")?
+    let _ = t.git(["checkout", "-q", "main"])?
+    let _ = t.commit("c", "3\n", "three")?
+    let _ = t.git(["config", "core.editor", "false"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.merge(t.place(), "refs/heads/other")?
+        assert Repo.unfinished(t.place()) is .None
+    }
+    assert last_message(mut t)? == "Merge branch 'other'" && t.git(["log", "-1", "--format=%P"])?.len == 81
+} }
+
+test "a conflicting merge is finished after staging the solution" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    let _ = t.git(["config", "core.editor", "false"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let got = try Repo.merge(t.place(), "refs/heads/other")
+        assert got is .Err(.Git { output, .. }) && output.contains("CONFLICT") && Repo.unfinished(t.place()) == .Some(.Merge)
+        // Not solved yet.
+        assert (try Repo.resume(t.place(), .Merge)) is .Err(.Git { .. }) && Repo.unfinished(t.place()) == .Some(.Merge)
+        t.write("a", "both\n")?
+        Repo.stage(t.place(), ["a"])?
+        Repo.resume(t.place(), .Merge)?
+        assert Repo.unfinished(t.place()) is .None
+    }
+    assert last_message(mut t)? == "Merge branch 'other'" && t.git(["show", "HEAD:a"])? == "both"
+} }
+
+test "giving up restores the files" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    let before = t.git(["rev-parse", "HEAD"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        for (args, kind) in [(["merge", "other"], UnfinishedKind.Merge), (["rebase", "other"], .Rebase), (["cherry-pick", "other"], .CherryPick), (["revert", "HEAD~1"], .Revert)] {
+            assert (try t.git(args)) is .Err(_) && Repo.unfinished(t.place()) == .Some(kind)
+            assert t.git(["status", "--porcelain"])? != ""
+            Repo.abort(t.place(), kind)?
+            assert Repo.unfinished(t.place()) is .None && t.read("a")? == "ours\n"
+            assert t.git(["rev-parse", "main"])? == before && on_branch(mut t)? == "main"
+        }
+    }
+} }
+
+test "a rebase, a cherry-pick and a revert go on after staging the solution" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    diverge(mut t)?
+    let _ = t.git(["config", "core.editor", "false"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        for (args, kind, solved) in [(["rebase", "other"], UnfinishedKind.Rebase, "1\n"), (["revert", "HEAD~1"], .Revert, "2\n"), (["cherry-pick", "other~1"], .CherryPick, "3\n")] {
+            assert (try t.git(args)) is .Err(_)
+            t.write("a", solved)?
+            Repo.stage(t.place(), ["a"])?
+            Repo.resume(t.place(), kind)?
+            assert Repo.unfinished(t.place()) is .None && t.git(["show", "HEAD:a"])? == solved.trim()
+        }
+    }
+    assert t.git(["status", "--porcelain"])? == "" && on_branch(mut t)? == "main"
+} }

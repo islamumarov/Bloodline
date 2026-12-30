@@ -79,7 +79,16 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn discard(place: Place, paths: Vec<str>) fails { Fault } { discard_paths(git_now(settings, stopping), place, paths)? }
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { stage_some(git_now(settings, stopping), place, d, chosen)? }
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { unstage_some(git_now(settings, stopping), place, d, chosen)? }
+    fn switch_to(place: Place, r: bloodline.core.Ref) fails { Fault } { switch_branch(git_now(settings, stopping), place, r)? }
+    fn create_branch(place: Place, name: str, at: str, switch: bool) fails { Fault } { start_branch(git_now(settings, stopping), place, name, at, switch)? }
+    fn delete_branch(place: Place, name: str, force: bool) fails { Fault } { remove_branch(git_now(settings, stopping), place, name, force)? }
+    fn merge(place: Place, from: str) fails { Fault } { merge_in(git_now(settings, stopping), place, from)? }
     fn unfinished(place: Place) -> Option<UnfinishedKind> { find_unfinished(place) }
+    fn resume(place: Place, kind: UnfinishedKind) fails { Fault } { go_on(git_now(settings, stopping), place, kind, "--continue")? }
+    fn abort(place: Place, kind: UnfinishedKind) fails { Fault } { go_on(git_now(settings, stopping), place, kind, "--abort")? }
+    fn stash_save(place: Place, message: str, untracked: bool) fails { Fault } { save_stash(git_now(settings, stopping), place, message, untracked)? }
+    fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault } { apply_stash(git_now(settings, stopping), place, s, drop)? }
+    fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault } { drop_stash(git_now(settings, stopping), place, s)? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { make_commit(git_now(settings, stopping), place, message, amend)? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { why_no_amend(git_now(settings, stopping), place)? }
     fn stop() { stopping.store(true, .Release) }
@@ -112,8 +121,11 @@ priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodl
 priv fn unreadable(what: str) -> Fault { .Io { message: "Git wrote $what this app can't read" } }
 
 /// Changes ask for this too, so closing the window doesn't end it.
-priv fn read_head(g: Git, place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } {
-    match try g.run(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
+priv fn read_head(g: Git, place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } { read_id(g, place, "HEAD")? }
+
+/// The commit a ref is at, if there is such a ref.
+priv fn read_id(g: Git, place: Place, name: str) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    match try g.run(place.root, ["rev-parse", "-q", "--verify", name.clone()]) {
         .Ok(id) => .Some(std.sys.decode_utf8_lossy(id).trim().clone())
         .Err(.Git { code: 1, .. }) => .None
         .Err(e) => fail e

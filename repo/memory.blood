@@ -68,7 +68,16 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn discard(place: Place, paths: Vec<str>) fails { Fault } { act(script, "discard ${place.root} ${std.text.join(paths, " ")}")? }
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { act(script, "stage_hunks ${place.root} ${d.new.path} ${chosen.len()}")? }
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { act(script, "unstage_hunks ${place.root} ${d.new.path} ${chosen.len()}")? }
+    fn switch_to(place: Place, r: bloodline.core.Ref) fails { Fault } { act(script, "switch ${place.root} ${r.full}")? }
+    fn create_branch(place: Place, name: str, at: str, switch: bool) fails { Fault } { act(script, "create ${place.root} $name $at $switch")? }
+    fn delete_branch(place: Place, name: str, force: bool) fails { Fault } { act(script, "delete ${place.root} $name $force")? }
+    fn merge(place: Place, from: str) fails { Fault } { act(script, "merge ${place.root} $from")? }
     fn unfinished(place: Place) -> Option<UnfinishedKind> { script.unfinished }
+    fn resume(place: Place, kind: UnfinishedKind) fails { Fault } { act(script, "resume ${place.root} $kind")? }
+    fn abort(place: Place, kind: UnfinishedKind) fails { Fault } { act(script, "abort ${place.root} $kind")? }
+    fn stash_save(place: Place, message: str, untracked: bool) fails { Fault } { act(script, "stash ${place.root} $message $untracked")? }
+    fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault } { act(script, "apply ${place.root} ${s.name} $drop")? }
+    fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault } { act(script, "drop ${place.root} ${s.name}")? }
     fn commit(place: Place, message: str, amend: bool) fails { Fault } { act(script, "commit ${place.root} $message $amend")? }
     fn amend_block(place: Place) -> Option<str> fails { Fault } { script.amend_block.clone() }
     fn stop() {}

@@ -42,7 +42,28 @@ pub shareable service Repo {
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
     /// The way back, for hunks of a staged `work_diff`.
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
+    /// Checks out a branch. A remote branch gets a branch here that follows it, a tag gets none.
+    /// This and `merge` fail rather than lose an edit or replace a file that Git ignores.
+    fn switch_to(place: Place, r: bloodline.core.Ref) fails { Fault }
+    /// Starts a branch at the commit `at`. Fails with `Blocked` for a name that Git can't use.
+    fn create_branch(place: Place, name: str, at: str, switch: bool) fails { Fault }
+    /// Without `force` it fails with `Unmerged` when commits would be left without a branch.
+    fn delete_branch(place: Place, name: str, force: bool) fails { Fault }
+    /// Merges a ref, by its full name, or a commit. After a conflict it fails with what Git says about
+    /// it, and `unfinished` is `Merge`.
+    fn merge(place: Place, from: str) fails { Fault }
     fn unfinished(place: Place) -> Option<UnfinishedKind>
+    /// Goes on after the conflicts are solved and staged.
+    fn resume(place: Place, kind: UnfinishedKind) fails { Fault }
+    /// Gives up and brings back what was there before.
+    fn abort(place: Place, kind: UnfinishedKind) fails { Fault }
+    /// Puts all changes aside, new files only if `untracked`. Fails with `Blocked` when there are none.
+    /// An empty message leaves it to Git.
+    fn stash_save(place: Place, message: str, untracked: bool) fails { Fault }
+    /// Brings a stash back. With `drop` it is deleted afterwards, unless there was a conflict. That and
+    /// `stash_drop` fail with `Stale` when its number belongs to another stash by now.
+    fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault }
+    fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault }
     /// Commits what is staged, or replaces the last commit with it. Lines starting with # stay.
     fn commit(place: Place, message: str, amend: bool) fails { Fault }
     /// Why the last commit can't be replaced, or none if it can. `commit` fails with `Blocked` for the same.
