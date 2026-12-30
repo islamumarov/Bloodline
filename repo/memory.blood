@@ -8,6 +8,13 @@ pub struct Script {
     stashes: Vec<bloodline.core.Stash> = []
     head: Option<str> = .None
     files: Vec<bloodline.core.FileChange> = []
+    /// What every file holds before and after.
+    old_text: str = ""
+    new_text: str = ""
+}
+
+priv fn side(path: str, id: str, mode: u32, text: str) -> bloodline.core.Side {
+    bloodline.core.Side { path: path.clone(), id: id.clone(), mode, bytes: std.bytes.of_str(text) }
 }
 
 pub layer Repo.Memory(move script: Script): Repo {
@@ -24,5 +31,10 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn stashes(place: Place) -> Vec<bloodline.core.Stash> fails { Fault } { script.stashes.clone() }
     fn head(place: Place) -> Option<str> fails { Fault } { script.head.clone() }
     fn commit_files(place: Place, id: str, first_parent: Option<str>) -> Vec<bloodline.core.FileChange> fails { Fault } { script.files.clone() }
+    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool) -> bloodline.core.FileDiff fails { Fault } {
+        let old = side(change.old_path ?? change.path, change.old_id, change.old_mode, script.old_text)
+        let new = side(change.path, change.new_id, change.new_mode, script.new_text)
+        bloodline.core.build(change.kind, move old, move new, force)
+    }
     fn stop() {}
 }

@@ -3,8 +3,9 @@ namespace bloodline.repo
 priv const PART: u64 = 1000
 
 /// The real thing, over the user's own Git.
-pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys.Process } {
+pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys.Fs, std.sys.Process } {
     let git: Git = new_git(move program, move env)
+    let reader: std.sync.Mutex<Reader> = std.sync.Mutex.new(Reader.new())
     fn open(path: str) -> Place fails { Fault } { open_place(git, path)? }
     fn history(place: Place, halt: Halt, on_part: (move Vec<bloodline.core.Commit>) -> ()) fails { Fault } {
         read_history(git, place, halt, on_part)?
@@ -29,6 +30,9 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
         // On its own line, so `catch` can't swallow what Git says went wrong.
         let out = git.read(place.root, args)?
         bloodline.core.parse_diff_tree(out) catch { _ => fail unreadable("a list of files") }
+    }
+    fn commit_diff(place: Place, change: bloodline.core.FileChange, force: bool) -> bloodline.core.FileDiff fails { Fault } {
+        reader.with({ mut r => read_diff(git, mut r, place, change, force)? })
     }
     fn stop() { git.stop() }
 }

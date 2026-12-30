@@ -1,0 +1,227 @@
+namespace bloodline.repo
+
+struct Stored { id: str, kind: str, bytes: Vec<u8> }
+
+/// With this one, only what the reader finds by itself can be read.
+priv fn no_git() -> Git { Git { program: "/no/such/git", env: [] } }
+priv fn some_git(t: TestRepo) -> Git needs { std.sys.Env } { Git { program: "git", env: t.live_env() } }
+priv fn place_in(root: str) -> Place { Place { root: root.clone(), git_dir: "$root/.git", common_dir: "$root/.git" } }
+
+/// Everything in the repository, as Git reads it.
+priv fn everything(t: TestRepo) -> Vec<Stored> needs { std.sys.Env, std.sys.Process } fails { Fault } {
+    let out = some_git(t).run(t.root, ["cat-file", "--batch-all-objects", "--batch"])?
+    let all: Vec<Stored> = []
+    let at: u64 = 0
+    while at < out.len() {
+        let end = std.bytes.find_byte(out, at, out.len(), '\n')
+        let head: Vec<str> = []
+        for part in std.sys.decode_utf8_lossy(out[at..end].to_vec()).split(" ") { head.push(part.clone()) }
+        let size = std.num.parse_u64(head[2]) catch { _ => 0 }
+        all.push(Stored { id: head[0].clone(), kind: head[1].clone(), bytes: out[end + 1..end + 1 + size].to_vec() })
+        at = end + 2 + size
+    }
+    all
+}
+
+/// Bytes that don't compress, so a pack of them is as big as they are.
+priv fn noise(n: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    let x: u32 = 2_463_534_242
+    while out.len() < n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+        out.push(((x >> 24) & 255).to_u8())
+    }
+    out
+}
+
+/// 200 commits, each changing one of twenty files, and two versions of a file of 9 MB.
+priv fn two_hundred(t: TestRepo) needs { std.sys.Env, std.sys.Process } fails { Fault } {
+    let stream: Vec<u8> = []
+    let big = noise(9_000_000)
+    for i in 0..200u64 {
+        stream.push_str("commit refs/heads/main\ncommitter Ann <ann@example.com> ${1_700_000_000 + i} +0000\ndata 1\nm\n")
+        let text = ""
+        for line in 0..40 + i { text.push("line $line of file ${i % 20}, round ${i / 20}\n") }
+        stream.push_str("M 100644 inline folder/f${i % 20}\ndata ${text.len()}\n$text\n")
+        if i % 100 == 0 {
+            big[4_000_000 + i] = 7
+            stream.push_str("M 100755 inline big\ndata ${big.len()}\n")
+            stream.push_bytes(big)
+            stream.push_str("\n")
+        }
+    }
+    let _ = some_git(t).run_input(t.root, ["-c", "fastimport.unpackLimit=1000000", "fast-import", "--quiet"], stream)?
+}
+
+/// How many objects the package or the reader gives other bytes for than Git does.
+priv fn differences(t: TestRepo) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fault, git.Error, std.sys.IoError } {
+    let all = everything(t)?
+    assert all.len() >= 800
+    let store = git.object.Store.open_dir("${t.root}/.git/objects", .Sha1)?
+    let r = Reader.new()
+    let wrong: u64 = 0
+    for s in all {
+        let o = store.read(git.Oid.parse(s.id)?)?
+        if o.kind.name() != s.kind || o.data != s.bytes { wrong += 1 }
+        if s.kind == "blob" && r.blob(no_git(), t.place(), s.id)? != s.bytes { wrong += 1 }
+    }
+    wrong
+}
+
+@timeout(ms: 30000)
+test "same bytes as git cat-file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    two_hundred(t)?
+    assert differences(t)? == 0
+    let _ = t.git(["gc", "-q"])?
+    assert t.git(["count-objects"])? == "0 objects, 0 kilobytes"
+    assert differences(t)? == 0
+} }
+
+test "finds an object packed after opening" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "first", "one")?
+    let first = t.git(["rev-parse", "HEAD:a"])?
+    let r = Reader.new()
+    assert r.blob(no_git(), t.place(), first)? == std.bytes.of_str("first")
+    let _ = t.commit("a", "second", "two")?
+    let second = t.git(["rev-parse", "HEAD:a"])?
+    let _ = t.git(["gc", "-q"])?
+    assert r.blob(no_git(), t.place(), second)? == std.bytes.of_str("second")
+    // The pack from before is gone, and with it the place the first file was read from.
+    let _ = t.commit("a", "third", "three")?
+    let _ = t.git(["repack", "-q", "-a", "-d"])?
+    assert r.blob(no_git(), t.place(), first)? == std.bytes.of_str("first")
+} }
+
+test "an all-zero id is an empty file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let r = Reader.new()
+    assert r.blob(no_git(), t.place(), "0000000000000000000000000000000000000000")?.is_empty()
+} }
+
+test "switching place reopens the store" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "here", "one")?
+    let here = t.git(["rev-parse", "HEAD:a"])?
+    let _ = t.git(["init", "-q", "${t.base}/other"])?
+    std.sys.Fs.write("${t.base}/there", std.bytes.of_str("there"))?
+    let there = t.git(["-C", "${t.base}/other", "hash-object", "-w", "${t.base}/there"])?
+    let r = Reader.new()
+    assert r.blob(no_git(), t.place(), here)? == std.bytes.of_str("here")
+    assert r.blob(no_git(), place_in("${t.base}/other"), there)? == std.bytes.of_str("there")
+    assert (try r.blob(no_git(), place_in("${t.base}/other"), here)) is .Err(_)
+    assert r.blob(no_git(), t.place(), here)? == std.bytes.of_str("here")
+} }
+
+test "falls back to git" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "packed", "one")?
+    let id = t.git(["rev-parse", "HEAD:a"])?
+    let _ = t.git(["gc", "-q"])?
+    let _ = t.git(["multi-pack-index", "write"])?
+    let r = Reader.new()
+    assert r.blob(some_git(t), t.place(), id)? == std.bytes.of_str("packed")
+    // A clone that borrows from a clone that borrows. The package follows one step only.
+    let _ = t.git(["clone", "-q", "--shared", t.root.clone(), "${t.base}/near"])?
+    let _ = t.git(["clone", "-q", "--shared", "${t.base}/near", "${t.base}/far"])?
+    assert (try r.blob(no_git(), place_in("${t.base}/far"), id)) is .Err(_)
+    assert r.blob(some_git(t), place_in("${t.base}/far"), id)? == std.bytes.of_str("packed")
+} }
+
+test "an id nothing is stored under gives Git's own words" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let r = Reader.new()
+    let got = try r.blob(some_git(t), t.place(), "1234567890123456789012345678901234567890")
+    assert got is .Err(.Git { command, output, .. }) && command.starts_with("git cat-file") && output.contains("1234567890")
+    assert (try r.blob(some_git(t), t.place(), "HEAD")) is .Err(.Io { .. })
+} }
+
+test "contents that don't fit their id aren't taken for the file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "one", "one")?
+    let _ = t.commit("b", "two", "two")?
+    let one = t.git(["rev-parse", "HEAD:a"])?
+    let two = t.git(["rev-parse", "HEAD:b"])?
+    let objects = "${t.root}/.git/objects"
+    // Well-formed, but not what the name promises. Git doesn't notice, but this reader must: it is
+    // how a mistake in reading packs would show.
+    std.sys.Fs.remove("$objects/${one[0..2]}/${one[2..]}")?
+    std.sys.Fs.write("$objects/${one[0..2]}/${one[2..]}", std.sys.Fs.read("$objects/${two[0..2]}/${two[2..]}")?)?
+    let r = Reader.new()
+    assert (try r.blob(no_git(), t.place(), one)) is .Err(.Io { .. })
+} }
+
+test "a repository with long ids can be read" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let root = "${t.base}/long"
+    let _ = t.git(["init", "-q", "--object-format=sha256", root.clone()])?
+    std.sys.Fs.write("${t.base}/text", std.bytes.of_str("long"))?
+    let id = t.git(["-C", root.clone(), "hash-object", "-w", "${t.base}/text"])?
+    let r = Reader.new()
+    assert id.len() == 64 && r.blob(no_git(), place_in(root), id)? == std.bytes.of_str("long")
+} }
+
+test "a renamed file is compared with its old self" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let one = t.commit("old name", "1\n2\n3\n4\n5\n", "one")?
+    let _ = t.git(["mv", "old name", "new name"])?
+    let two = t.commit("new name", "1\n2\n3\n4\nfive\n", "two")?
+    let three = t.commit("extra", "x\n", "three")?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let renamed = Repo.commit_files(t.place(), two, .Some(one))?
+        let d = Repo.commit_diff(t.place(), renamed[0], false)?
+        assert d.kind == .Renamed && d.old.path == "old name" && d.new.path == "new name" && d.old.id == renamed[0].old_id && d.new.id == renamed[0].new_id
+        assert d.old.bytes == std.bytes.of_str("1\n2\n3\n4\n5\n") && d.new.bytes == std.bytes.of_str("1\n2\n3\n4\nfive\n") && d.old.mode == 0o100644
+        let added = Repo.commit_files(t.place(), three, .Some(two))?
+        let e = Repo.commit_diff(t.place(), added[0], false)?
+        assert e.kind == .Added && e.old.path == "extra" && e.old.bytes.is_empty() && e.new.bytes == std.bytes.of_str("x\n") && e.whole_only
+    }
+} }
+
+test "a large file is shown only when asked for" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let text = ""
+    for _ in 0..50_001u64 { text.push("x\n") }
+    let one = t.commit("a", text, "one")?
+    let program = "git"
+    let env = t.live_env()
+    provide { Repo.Live(move program, move env) } {
+        let f = Repo.commit_files(t.place(), one, .None)?
+        assert Repo.commit_diff(t.place(), f[0], false)?.body is .TooLarge
+        assert Repo.commit_diff(t.place(), f[0], true)?.body is .Text { .. }
+    }
+} }
+
+test "a submodule change reads no object" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let gone = "1234567890123456789012345678901234567890"
+    let program = "/no/such/git"
+    let env: Vec<str> = []
+    provide { Repo.Live(move program, move env) } {
+        let change = bloodline.core.FileChange { path: "lib", kind: .Modified, old_id: gone.clone(), new_id: gone.clone(), old_mode: 0o160000, new_mode: 0o160000 }
+        let d = Repo.commit_diff(t.place(), change, false)?
+        assert d.body is .Submodule && d.old.id == gone
+        // A file that became a submodule. Neither side is worth reading.
+        let became = bloodline.core.FileChange { path: "lib", kind: .TypeChanged, old_id: gone.clone(), new_id: gone.clone(), old_mode: 0o100644, new_mode: 0o160000 }
+        assert Repo.commit_diff(t.place(), became, false)?.body is .Submodule
+        // The same ids on a plain file are looked for, and a failure gets out.
+        let file = bloodline.core.FileChange { path: "lib", kind: .Modified, old_id: gone.clone(), new_id: gone.clone(), old_mode: 0o100644, new_mode: 0o100644 }
+        assert (try Repo.commit_diff(t.place(), file, false)) is .Err(.Io { .. })
+    }
+} }
