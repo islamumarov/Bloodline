@@ -1,0 +1,43 @@
+/// The folders in the sidebar. A name such as "features/login" is shown as "login" in "features".
+namespace bloodline
+
+/// The lines below the title of `group`, for the branches or tags in it. In each folder, folders come
+/// first. Otherwise the order stays.
+pub fn tree_rows(refs: [bloodline.core.Ref], group: Group, is_folded: (str) -> bool) -> Vec<SideRow> {
+    let all: Vec<u64> = []
+    for i in 0..refs.len { if group_of(refs[i].kind) == group { all.push(i) } }
+    let rows: Vec<SideRow> = []
+    // What is still to be listed, the next one last. A name can have more folders than calls can nest.
+    let left: Vec<Branch> = []
+    open_folder(refs, all, 0, 0, mut left)
+    while (try left.pop()) is .Ok(next) {
+        if next.refs.len() == 0 { rows.push(.Ref { at: next.at, depth: next.depth }); continue }
+        let path = refs[next.at].name[0..next.end].clone()
+        let folded = is_folded(path)
+        rows.push(.Folder { group, path, depth: next.depth, count: next.refs.len(), current: folded && next.refs.any({ i => refs[i].current }) })
+        if !folded { open_folder(refs, next.refs, next.end + 1, next.depth + 1, mut left) }
+    }
+    rows
+}
+
+/// A folder with the places of all `refs` in it, or a single ref if there are none. The path of a
+/// folder is what the name of the ref `at` has before `end`.
+priv struct Branch { at: u64, end: u64 = 0, depth: u64, refs: Vec<u64> = [] }
+
+/// Adds what is right inside a folder to `left`. All names of `inside` have its path before `start`.
+priv fn open_folder(refs: [bloodline.core.Ref], inside: [u64], start: u64, depth: u64, mut left: Vec<Branch>) {
+    let folders: Vec<Branch> = []
+    let places: std.Map<str, u64> = std.Map.new()
+    let single: Vec<u64> = []
+    for i in inside {
+        let name = refs[i].name
+        let end = std.text.find_byte_in(name, start, name.len(), '/')
+        if end >= name.len() { single.push(i); continue }
+        let at = places.ensure_str(name[start..end], folders.len())
+        let place = places.values_view()[at]
+        if place == folders.len() { folders.push(Branch { at: i, end, depth }) }
+        folders[place].refs.push(i)
+    }
+    while (try single.pop()) is .Ok(at) { left.push(Branch { at, depth }) }
+    while (try folders.pop()) is .Ok(f) { left.push(move f) }
+}

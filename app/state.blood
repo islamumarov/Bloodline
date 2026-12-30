@@ -10,9 +10,20 @@ pub enum Pick { WorkingTree, Commit { id: str } }
 @derive(Copy, Eq)
 pub enum Group { Branches, Remotes, Tags, Stashes }
 
-/// A line in the sidebar. `at` is a place in `refs` or `stashes`.
-@derive(Copy)
-pub enum SideRow { Title { group: Group, count: u64 }, Ref { at: u64 }, Stash { at: u64 }, Detached }
+/// A line in the sidebar. `at` is a place in `refs` or `stashes`, `depth` how many folders it is in.
+/// The path of a folder is all of it, such as "origin/features". `count` is how many branches or tags
+/// are in it, at any depth. `current` means that it is folded and hides the current branch.
+pub enum SideRow {
+    Title { group: Group, count: u64 }
+    Folder { group: Group, path: str, depth: u64, count: u64, current: bool }
+    Ref { at: u64, depth: u64 }
+    Stash { at: u64 }
+    Detached
+}
+
+/// A folder in the sidebar. A branch and a tag can be in folders of the same name.
+@derive(Eq)
+pub struct FolderAt { group: Group, path: str }
 
 /// A file in the working tree whose changes are on screen, staged or not.
 pub struct WorkPick { path: str, staged: bool }
@@ -70,6 +81,7 @@ pub struct State {
     side: Vec<SideRow> = []
     side_rows: RowList = RowList {}
     folded: Vec<Group> = []
+    folded_paths: Vec<FolderAt> = []
 
     pick: Pick = .WorkingTree
     /// The picked commit once it has been read.

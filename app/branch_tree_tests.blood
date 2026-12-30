@@ -1,0 +1,216 @@
+/// Folders in the sidebar: how names become a tree, and what a click on one does.
+namespace bloodline
+
+priv fn refs_named(kind: bloodline.core.RefKind, names: [str]) -> Vec<bloodline.core.Ref> {
+    let out: Vec<bloodline.core.Ref> = []
+    let from = match kind { .Branch => "refs/heads/", .Remote => "refs/remotes/", .Tag => "refs/tags/" }
+    for n in names { out.push(bloodline.core.Ref { full: "$from$n", name: n.clone(), kind, commit: "a" }) }
+    out
+}
+
+/// The lines of the sidebar as text, with a dot for each level.
+priv fn tree_text(refs: [bloodline.core.Ref], rows: [SideRow]) -> str {
+    let out = ""
+    for row in rows {
+        match row {
+            .Title { count, .. } => out.push("= $count;")
+            .Folder { path, depth, count, current, .. } => { for _ in 0..depth { out.push(".") }; out.push("$path/ $count${if current { "*" } else { "" }};") }
+            .Ref { at, depth } => { for _ in 0..depth { out.push(".") }; out.push("${refs[at].name};") }
+            .Stash { .. } => out.push("stash;")
+            .Detached => out.push("detached;")
+        }
+    }
+    out
+}
+
+/// The tree of some branches, with these folders folded.
+priv fn tree(names: [str], folded: [str]) -> str { folded_tree(refs_named(.Branch, names), folded) }
+
+priv fn folded_tree(refs: [bloodline.core.Ref], folded: [str]) -> str {
+    tree_text(refs, tree_rows(refs, .Branches, { path => std.slice.any(folded, { f => f == path }) }))
+}
+
+/// The window with these refs, as it is after Git was asked. With a `head` but no current branch, HEAD
+/// is detached.
+priv fn with_refs(move refs: Vec<bloodline.core.Ref>, head: Option<str> = .None) -> State {
+    let s = filled()
+    read_again(mut s, move refs, head)
+    s
+}
+
+priv fn read_again(mut s: State, move refs: Vec<bloodline.core.Ref>, head: Option<str> = .None) {
+    let _ = touch(mut s, false, true)
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs, stashes: [], head: head.clone() })
+}
+
+/// Whether exactly this is on screen, once.
+priv fn once(w: ui.Scene<Msg>, text: str) -> bool { (try only(w, text)) is .Ok(_) }
+
+priv fn side_text(s: State) -> str { tree_text(s.refs, s.side) }
+
+/// This text in the sidebar, wherever else it is.
+priv fn aside(w: ui.Scene<Msg>, s: State, text: str) -> Seen fails { std.NotFound } {
+    for t in seen(w) { if t.text == text && t.x < GAP + s.layout().sidebar && t.y > HEADER_HEIGHT { return t.clone() } }
+    fail std.NotFound {}
+}
+
+test "features/login and features/search share one folder" {
+    assert tree(["features/login", "features/search", "main"], []) == "features/ 2;.features/login;.features/search;main;"
+    // Also if something else is in between.
+    assert tree(["a/x", "b", "a/y"], []) == "a/ 2;.a/x;.a/y;b;"
+    assert tree(["a/x", "b/x", "a/y", "c/x", "b/y"], []) == "a/ 2;.a/x;.a/y;b/ 2;.b/x;.b/y;c/ 1;.c/x;"
+}
+
+test "folders nest to any depth" {
+    assert tree(["a/b/c/d", "a/b/e"], []) == "a/ 2;.a/b/ 2;..a/b/c/ 1;...a/b/c/d;..a/b/e;"
+    let deep = ""
+    for _ in 0..400 { deep.push("a/") }
+    deep.push("end")
+    let refs = refs_named(.Branch, [deep])
+    let rows = tree_rows(refs, .Branches, { _ => false })
+    assert rows.len() == 401 && rows[400] is .Ref { at: 0, depth: 400 }
+}
+
+test "origin is the outermost folder of its branches" {
+    let refs = refs_named(.Remote, ["origin/features/login", "origin/main", "up/main"])
+    refs.append_move(refs_named(.Branch, ["main"]))
+    refs.append_move(refs_named(.Tag, ["v/1"]))
+    assert tree_text(refs, tree_rows(refs, .Remotes, { _ => false })) == "origin/ 2;.origin/features/ 1;..origin/features/login;.origin/main;up/ 1;.up/main;"
+    assert tree_text(refs, tree_rows(refs, .Tags, { _ => false })) == "v/ 1;.v/1;" && tree_text(refs, tree_rows(refs, .Branches, { _ => false })) == "main;"
+}
+
+test "folders come before branches" {
+    assert tree(["alpha", "delta/y", "delta/x/z", "gamma", "beta/x"], []) == "delta/ 2;.delta/x/ 1;..delta/x/z;.delta/y;beta/ 1;.beta/x;alpha;gamma;"
+}
+
+test "feature and features/x stay apart" {
+    assert tree(["feature", "features/x"], []) == "features/ 1;.features/x;feature;"
+    // Of two kinds of storage in Git, one allows this.
+    assert tree(["feature", "feature/x"], ["feature"]) == "feature/ 1;feature;"
+}
+
+test "a folded folder hides everything in it and counts it" {
+    let names: [str] = ["a/b/c", "a/b/d", "a/e", "f"]
+    assert tree(names, ["a"]) == "a/ 3;f;"
+    assert tree(names, ["a/b"]) == "a/ 3;.a/b/ 2;.a/e;f;"
+    // What is in it stays folded.
+    assert tree(names, ["a", "a/b"]) == "a/ 3;f;"
+    let s = with_refs(refs_named(.Branch, names))
+    let w = scene(s)
+    assert once(w, "a") && once(w, "4") && !once(w, "3")
+    click_on(mut w, mut s, "a")?
+    assert once(w, "3") && !once(w, "e") && once(w, "f")
+    click_on(mut w, mut s, "a")?
+    assert once(w, "e") && !once(w, "3")
+}
+
+test "a folded folder is marked when the current branch is in it" {
+    let refs = refs_named(.Branch, ["a/b/c", "a/d", "e/f"])
+    refs[0].current = true
+    assert folded_tree(refs, []) == "a/ 2;.a/b/ 1;..a/b/c;.a/d;e/ 1;.e/f;"
+    assert folded_tree(refs, ["a/b"]) == "a/ 2;.a/b/ 1*;.a/d;e/ 1;.e/f;"
+    // Only the outermost one is there.
+    assert folded_tree(refs, ["a", "a/b", "e"]) == "a/ 2*;e/ 1;"
+    let s = with_refs(refs.clone())
+    let w = scene(s)
+    let mark = only(w, "●")?
+    assert near(mark.y, only(w, "c")?.y)
+    click_on(mut w, mut s, "a")?
+    assert near(only(w, "●")?.y, only(w, "a")?.y)
+}
+
+test "folding a branch folder leaves a tag folder of the same name alone" {
+    let refs = refs_named(.Branch, ["x/one"])
+    refs.append_move(refs_named(.Tag, ["x/two"]))
+    let s = with_refs(move refs)
+    assert side_text(s) == "= 1;x/ 1;.x/one;= 1;x/ 1;.x/two;"
+    choose(mut s, 1)
+    assert side_text(s) == "= 1;x/ 1;= 1;x/ 1;.x/two;" && s.side_rows.count == 5
+    choose(mut s, 3)
+    assert side_text(s) == "= 1;x/ 1;= 1;x/ 1;"
+    choose(mut s, 1)
+    assert side_text(s) == "= 1;x/ 1;.x/one;= 1;x/ 1;"
+}
+
+test "folds stay after the branches are read again" {
+    let s = with_refs(refs_named(.Branch, ["a/b", "c/d"]))
+    choose(mut s, 1)
+    read_again(mut s, refs_named(.Branch, ["a/b", "a/new", "c/d"]))
+    assert side_text(s) == "= 3;a/ 2;c/ 1;.c/d;"
+    // Also if it was gone for a while, as during a rebase in a terminal.
+    read_again(mut s, refs_named(.Branch, ["c/d"]))
+    read_again(mut s, refs_named(.Branch, ["a/b", "c/d"]))
+    assert side_text(s) == "= 2;a/ 1;c/ 1;.c/d;"
+}
+
+test "the title counts branches, not folders" {
+    let refs = refs_named(.Branch, ["a/b/c", "a/d", "e"])
+    refs.append_move(refs_named(.Remote, ["origin/a/b", "origin/main"]))
+    let s = with_refs(move refs, .Some("c"))
+    let titles: Vec<u64> = []
+    for row in s.side { if row is .Title { count, .. } { titles.push(count) } }
+    assert titles == [3, 2]
+    // Nor is a commit that is checked out by itself a branch.
+    assert is_detached(s) && side_text(s).starts_with("= 3;detached;a/ 2;")
+    choose(mut s, 0)
+    assert s.side[0] is .Title { count: 3, .. }
+}
+
+test "a click on a folder folds it and picks nothing" {
+    let s = with_refs(refs_named(.Branch, ["a/b", "c"]), .Some("c"))
+    assert side_text(s) == "= 2;detached;a/ 1;.a/b;c;"
+    choose(mut s, 4)
+    let before = s.pick.clone()
+    assert s.chosen is .Some(.Ref { full }) && full == "refs/heads/c"
+    assert update(mut s, .Row { part: .Sidebar, row: 2 }).len() == 0
+    assert side_text(s) == "= 2;detached;a/ 1;c;" && s.pick == before && s.chosen is .Some(.Ref { full }) && full == "refs/heads/c"
+    // Nor has it a menu.
+    let _ = update(mut s, .Menu { part: .Sidebar, row: 2, x: 20.0, y: 100.0 })
+    assert s.menu is .None && side_text(s) == "= 2;detached;a/ 1;c;"
+}
+
+test "a click on a nested branch picks that branch" {
+    let refs = refs_named(.Branch, ["a/b/c", "a/d", "e"])
+    refs[0].commit = "b"
+    let s = with_refs(move refs)
+    let w = scene(s)
+    click_on(mut w, mut s, "c")?
+    assert s.chosen is .Some(.Ref { full }) && full == "refs/heads/a/b/c" && s.pick == .Commit { id: "b" }
+    // So does the other button of the mouse.
+    let at = s.side.len() - 1
+    let _ = update(mut s, .Menu { part: .Sidebar, row: at, x: 20.0, y: 100.0 })
+    assert s.menu is .Some(_) && s.chosen is .Some(.Ref { full }) && full == "refs/heads/e"
+}
+
+test "the sidebar shows the last part of a name, everything else all of it" {
+    let refs = refs_named(.Branch, ["a/b/login", "main"])
+    refs[0].current = true
+    refs[0].commit = "c"
+    let s = with_refs(move refs)
+    let w = scene(s)
+    // Each level is 12 points further in.
+    let folder = aside(w, s, "b")?
+    let name = aside(w, s, "login")?
+    assert near(folder.x - aside(w, s, "main")?.x, 12.0) && near(name.x - folder.x, 12.0)
+    // The label in the history and the header.
+    let full: u64 = 0
+    for t in seen(w) { if t.text == "a/b/login" { full += 1 } }
+    assert full == 2
+}
+
+test "a deep branch in a narrow sidebar keeps room for its name" {
+    let deep = ""
+    for _ in 0..40 { deep.push("a/") }
+    deep.push("a-rather-long-name-of-a-branch")
+    let refs = refs_named(.Branch, [deep])
+    let s = with_refs(move refs)
+    let wide = s.layout().sidebar
+    drag(mut s, .Sidebar, -1000.0)
+    assert s.layout().sidebar < wide
+    s.side_rows.reveal(s.side.len() - 1)
+    let w = scene(s)
+    let l = s.layout()
+    let some = false
+    for t in seen(w) { if t.text.starts_with("a-") && t.x < GAP + l.sidebar { some = true; assert t.room >= 60.0 && t.x + t.room <= GAP + l.sidebar } }
+    assert some
+}

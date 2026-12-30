@@ -22,7 +22,7 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 ## What works today
 
 - **Commit graph.** Every branch, tag and remote in one history, with coloured lines and labels.
-- **Sidebar.** Branches, remotes, tags and stashes in groups that fold. Click a branch to jump to its commit.
+- **Sidebar.** Branches, remotes, tags and stashes in groups that fold. Names with a `/`, such as `features/login`, are in folders. Click a branch to jump to its commit.
 - **Search.** Filter by message, author or the start of a commit id as you type.
 - **Commit details.** The changed files, renames included, and the full message.
 - **Diffs.** One column or side by side, with coloured code and changed words marked. Click and Shift-click select lines, Cmd-C copies them.

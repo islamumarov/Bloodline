@@ -21,11 +21,15 @@ pub fn draw_sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
 priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
     let current = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
     // What is left of the card beside the mark and the padding.
-    let room = s.layout().sidebar - 2.0 * CARD_PAD - 34.0
+    let all = s.layout().sidebar - 2.0 * CARD_PAD - 34.0
     let at = s.side_rows.shown()
     v.list("refs", ui.Box { h: .Fill }, at) { mut v =>
         for row in at.first..at.end {
-            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else { k.row } }) { mut v =>
+            let depth = match s.side[row] { .Folder { depth, .. } | .Ref { depth, .. } => depth, _ => 0 }
+            // However deep it is, some of the name has to be seen.
+            let indent = std.num.max(std.num.min(depth.to_f32() * INDENT, all - LEAST_NAME), 0.0)
+            let room = all - indent
+            v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0 + indent, right: 8.0 }, style: if is_chosen(s, s.side[row]) { k.picked } else { k.row } }) { mut v =>
                 match s.side[row] {
                     .Title { group, count } => {
                         v.system_symbol("fold", if s.folded.contains(group) { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.theme.subtle })
@@ -36,13 +40,22 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
                         v.text("mark", "●", current)
                         k.one_line(mut v, "name", where_head_is(s), .Fill, current)
                     }
-                    .Ref { at } => {
+                    .Folder { group, path, count, current: hides, .. } => {
+                        let folded = s.folded_paths.contains(FolderAt { group, path: path.clone() })
+                        v.system_symbol("fold", if folded { "chevron.right" } else { "chevron.down" }, 12.0, 8.0, 0u8, .Color { color: k.theme.subtle })
+                        if hides { v.text("mark", "●", current) }
+                        let number = "$count"
+                        let taken = (if hides { 18.0 } else { 0.0 }) + (if folded { v.measure_text(number, ui.Font.sized(11.0, 0)) + 6.0 } else { 0.0 })
+                        k.name(mut v, "name", last_part(path), room - taken, if hides { current } else { k.plain })
+                        if folded { v.text("count", number, k.title) }
+                    }
+                    .Ref { at, .. } => {
                         let r = s.refs[at]
                         let style = if r.current { current } else { k.plain }
                         v.text_box("mark", if r.current { "●" } else { "" }, .Fixed { pt: 12.0 }, .Hug, style)
                         let track = if r.ahead + r.behind > 0 { "↑${r.ahead} ↓${r.behind}" } else { "" }
                         let taken = if track.is_empty() { 0.0 } else { v.measure_text(track, ui.Font.sized(11.0, 0)) + 6.0 }
-                        k.name(mut v, "name", r.name, room - taken, style)
+                        k.name(mut v, "name", last_part(r.name), room - taken, style)
                         if !track.is_empty() { v.text("track", track, k.title) }
                     }
                     .Stash { at } => {
@@ -56,9 +69,14 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
+/// How much further in each folder is.
+priv const INDENT: f32 = 12.0
+/// What is left for a name, in however many folders it is.
+priv const LEAST_NAME: f32 = 72.0
+
 priv fn is_chosen(s: State, row: SideRow) -> bool {
     match row {
-        .Ref { at } => s.chosen is .Some(.Ref { full }) && s.refs[at].full == full
+        .Ref { at, .. } => s.chosen is .Some(.Ref { full }) && s.refs[at].full == full
         .Stash { at } => s.chosen is .Some(.Stash { commit }) && s.stashes[at].commit == commit
         _ => false
     }

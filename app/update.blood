@@ -161,7 +161,13 @@ priv fn side_click(mut s: State, row: u64) -> Vec<Do> {
             list_side(mut s)
             []
         }
-        .Ref { at } => {
+        .Folder { group, path, .. } => {
+            let on = FolderAt { group, path: path.clone() }
+            if s.folded_paths.find_index({ f => f == on }) is .Some(i) { let _ = try s.folded_paths.remove(i) } else { s.folded_paths.push(move on) }
+            list_side(mut s)
+            []
+        }
+        .Ref { at, .. } => {
             let id = s.refs[at].commit.clone()
             let to = SidePick.Ref { full: s.refs[at].full.clone() }
             let work = jump(mut s, id)
@@ -506,10 +512,12 @@ priv fn list_side(mut s: State) {
     for group in [Group.Branches, Group.Remotes, Group.Tags, Group.Stashes] {
         let rows: Vec<SideRow> = []
         if group == .Branches && is_detached(s) { rows.push(.Detached) }
-        for i in 0..s.refs.len() { if group_of(s.refs[i].kind) == group { rows.push(.Ref { at: i }) } }
+        rows.append_move(tree_rows(s.refs, group, { path => s.folded_paths.contains(FolderAt { group, path: path.clone() }) }))
         if group == .Stashes { for i in 0..s.stashes.len() { rows.push(.Stash { at: i }) } }
         if rows.len() == 0 { continue }
-        side.push(.Title { group, count: rows.len() })
+        let count = s.stashes.len()
+        if group != .Stashes { count = 0; for r in s.refs { if group_of(r.kind) == group { count += 1 } } }
+        side.push(.Title { group, count })
         if !s.folded.contains(group) { side.append_move(move rows) }
     }
     s.side = side
@@ -517,7 +525,7 @@ priv fn list_side(mut s: State) {
     s.fit()
 }
 
-priv fn group_of(kind: bloodline.core.RefKind) -> Group {
+fn group_of(kind: bloodline.core.RefKind) -> Group {
     match kind { .Branch => .Branches, .Remote => .Remotes, .Tag => .Tags }
 }
 

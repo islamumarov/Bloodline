@@ -81,9 +81,10 @@ test "remote branches can be switched to and merged, tags only merged" {
     main.current = true
     let _ = touch(mut s, false, true)
     let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [move main, move remote, move tag], stashes: [], head: .Some("c") })
-    choose(mut s, 3)
+    // Row 3 is the folder of the remote.
+    choose(mut s, 4)
     assert why(s, .Switch) == "" && why(s, .Merge) == "" && why(s, .DeleteBranch) != ""
-    choose(mut s, 5)
+    choose(mut s, 6)
     assert why(s, .Switch) != "" && why(s, .Merge) == "" && why(s, .DeleteBranch) != ""
 }
 
