@@ -104,7 +104,7 @@ pub fn Skin.paint(k: Skin) -> Paint {
         }
         .Vein => Paint {
             ground: rgb(0x0e0809), panel: rgb(0x181011), border: rgb(0x34201f), edge: rgb(0x6b4643)
-            text: rgb(0xf6ecea), quiet: rgb(0xb39a97), hint: rgb(0x9a807d), section: rgb(0xe0716c)
+            text: rgb(0xf6ecea), quiet: rgb(0xb39a97), hint: rgb(0x9f8582), section: rgb(0xe0716c)
             accent: rgb(0xc81e1e), accent_over: rgb(0xb01a1a), current: rgb(0xff8a80), wrong: rgb(0xff8a80)
             button: rgb(0x2c1a1a), button_over: rgb(0x432526), push_over: rgb(0x502627)
             row_over: rgb(0x261617), picked: rgb(0x3d1a1b), tip: rgb(0x34201f), banner: rgb(0x34181a)

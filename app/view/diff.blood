@@ -51,6 +51,8 @@ priv struct Code {
     minus: ui.StyleId
     plus: ui.StyleId
     digits: ui.StyleId
+    /// The same on a selected line, whose ground is brighter.
+    digits_on: ui.StyleId
     /// Behind a line: unchanged, removed, added, then the same three when selected.
     grounds: Vec<ui.StyleId>
     /// Behind a half without a line, and behind a gap.
@@ -86,6 +88,7 @@ priv fn Code.new(p: DiffPane, d: Painted, k: Look, mut v: ui.View<Msg>) -> Code 
         minus: v.style(ui.Style { color: .Some(coral), font })
         plus: v.style(ui.Style { color: .Some(green), font })
         digits: v.style(ui.Style { color: .Some(k.p.hint), font: ui.Font.aligned(k.z.small, ui.FACE_MONO, .Right), pad: ui.Insets { right: 8.0 } })
+        digits_on: v.style(ui.Style { color: .Some(if k.skin == .Vein { k.p.text } else { k.p.hint }), font: ui.Font.aligned(k.z.small, ui.FACE_MONO, .Right), pad: ui.Insets { right: 8.0 } })
         grounds
         empty: v.style(ui.Style { bg: .Some(k.p.panel) })
         clip: v.style(ui.Style { clip_children: true })
@@ -204,8 +207,8 @@ priv fn draw_lines(p: DiffPane, d: Painted, win: Win, does: str, k: Look, mut v:
                     .Line { op, old_line, new_line, .. } => {
                         let on = (op != .Removed && new_line is .Some(n) && marked.new(n)) || (op != .Added && old_line is .Some(n) && marked.old(n))
                         v.row_ix(row, ui.Box { h: .Fixed { pt: c.height }, style: c.ground(op, on) }) { mut v =>
-                            number(c, mut v, "old", old_line)
-                            number(c, mut v, "new", new_line)
+                            number(c, mut v, "old", old_line, on)
+                            number(c, mut v, "new", new_line, on)
                             line(d, c, mut v, op, op == .Removed, if op == .Removed { old_line } else { new_line }, left)
                         }
                         clicks(win, mut v, row, false)
@@ -261,15 +264,15 @@ fn wheel(win: Win, mut v: ui.View<Msg>) { v.on_input { move e => match e.kind { 
 priv fn side_line(d: Painted, win: Win, c: Code, mut v: ui.View<Msg>, key: str, row: u64, right: bool, op: bloodline.core.LineOp, at: Option<u64>, on: bool, left: u64) {
     v.row(key, ui.Box { w: .Fixed { pt: c.half }, h: .Fixed { pt: c.height }, style: if at is .Some(_) { c.ground(op, on) } else { c.empty } }) { mut v =>
         if at is .Some(_) {
-            number(c, mut v, "number", at)
+            number(c, mut v, "number", at, on)
             line(d, c, mut v, op, !right, at, left)
         }
     }
     clicks(win, mut v, row, right)
 }
 
-priv fn number(c: Code, mut v: ui.View<Msg>, key: str, line: Option<u64>) {
-    v.text_box(key, match line { .Some(n) => "$n", .None => "" }, .Fixed { pt: c.number }, .Fixed { pt: c.height }, c.digits)
+priv fn number(c: Code, mut v: ui.View<Msg>, key: str, line: Option<u64>, on: bool) {
+    v.text_box(key, match line { .Some(n) => "$n", .None => "" }, .Fixed { pt: c.number }, .Fixed { pt: c.height }, if on { c.digits_on } else { c.digits })
 }
 
 /// The sign and the code of a line. `at` counts in the old file when `old` is true.

@@ -349,3 +349,165 @@ test "the labels of buttons are in the middle of them" {
         assert std.text.join(too_high(w), ",") == ""
     }
 }
+
+/// How many upright lines in the window are 4 points wide, as only the vein is.
+priv fn thick(w: ui.Scene<Msg>) -> u64 {
+    let n: u64 = 0
+    for t in w.slab.v.decl.strokes {
+        let (from, to) = (t.ctrl.to_array(), t.end_w.to_array())
+        if near(to[2] * 100.0, 200.0) && from[0] == to[0] && from[1] != to[1] { n += 1 }
+    }
+    n
+}
+
+/// How many boxes on screen have this ground.
+priv fn grounds(w: ui.Scene<Msg>, c: ui.Color) -> u64 {
+    let n: u64 = 0
+    for i in 0..w.slab.v.decl.id.len() { if w.slab.shown.style[i].bg == .Some(c) { n += 1 } }
+    n
+}
+
+/// What the header says.
+priv fn header_words(w: ui.Scene<Msg>) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    for t in seen(w) { if t.y < Skin.Vein.sizes().header { out.push(t.clone()) } }
+    out
+}
+
+test "the vein is drawn as a thick line, only in Vein, from the checked-out commit down" {
+    assert thick(scene(filled())) == 0
+    // Three commits: down, through, and in.
+    let s = in_vein(filled())
+    assert thick(scene(s)) == 4
+    refs_at(mut s, s.refs_seq, "old", "b")
+    assert thick(scene(s)) == 2
+    let _ = update(mut s, .Search { text: "subject" })
+    assert thick(scene(s)) == 0
+}
+
+test "the vein stays while the history is read again after a commit" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Refresh })
+    refs_at(mut s, s.refs_seq, "main", "d")
+    assert vein_of(s) == "ooo"
+    let _ = apply(mut s, .History { seq: s.seq, part: [child("d", "c"), child("c", "b"), child("b", "a"), some_commit("a")] })
+    let _ = apply(mut s, .HistoryDone { seq: s.seq })
+    assert vein_of(s) == "oooo"
+}
+
+test "a diff window changes with the rest" {
+    let s = with_text("a\n", "b\n")
+    let id = show_file(mut s, "b.rs", "old\nsame\n", "new\nsame\n")
+    let _ = update(mut s, .Run { act: .Settings })
+    let _ = update(mut s, .Wear { skin: .Vein })
+    let p = pane_of(s, id)
+    assert p.rows.height == 20.0 && p.rows.view == 700.0 - 2.0 * CARD_PAD - 34.0
+    let w = open_scene(s, id)
+    assert grounds(w, Skin.Vein.paint().ground) > 0 && grounds(w, Skin.Classic.paint().ground) == 0
+    let _ = update(mut s, .Cancel)
+    assert pane_of(s, id).rows.height == LINE_HEIGHT && pane_of(s, id).rows.view == 700.0 - 2.0 * CARD_PAD - TITLE_HEIGHT
+    assert grounds(open_scene(s, id), Skin.Classic.paint().ground) > 0
+}
+
+test "every list has the rows of its look" {
+    let s = in_vein(filled())
+    assert s.rows.height == 30.0 && s.side_rows.height == 30.0 && s.file_rows.height == 30.0
+    assert s.message.shown.height == 20.0 && s.diff.rows.height == 20.0
+}
+
+test "a right click near the edge of a row is still in that row" {
+    for vein in [false, true] {
+        for by in [-1.0f32, 1.0] {
+            let s = long_line(60)
+            if vein { s = in_vein(move s) }
+            let near_edge = by * (s.sizes().row / 2.0 - 2.0)
+            let w = scene(s)
+            let at = only(w, "subject of c5")?
+            right_click(mut w, mut s, at.x + 2.0, at.y + near_edge)
+            assert s.pick == .Commit { id: "c5" }
+            let t = working([file_entry("one", .Same, .Modified), file_entry("two", .Same, .Modified)])
+            if vein { t = in_vein(move t) }
+            w = scene(t)
+            at = only(w, "one")?
+            right_click(mut w, mut t, at.x + 2.0, at.y + near_edge)
+            assert t.open_entry() is .Some(e) && e.path == "one"
+        }
+    }
+}
+
+test "in a small Vein window a running push can be read, and so can the name of the repository" {
+    let s = connected()
+    s.place = .Some(some_place("/r/a-repository-with-quite-a-long-name-of-its-own"))
+    s = in_vein(move s)
+    let _ = update(mut s, .Resized { w: LEAST_WINDOW.w, h: LEAST_WINDOW.h })
+    let named = false
+    for t in header_words(scene(s)) { if t.text.starts_with("a-re") && t.text.len() >= 8 { named = true } }
+    assert named
+    let _ = update(mut s, .Run { act: .Push })
+    // Seven points for each letter here.
+    assert only(scene(s), "Pushing")?.room >= 49.0
+}
+
+test "Vein has its own dialog, its row for the current branch, and drops on the start screen" {
+    let p = Skin.Vein.paint()
+    for vein in [false, true] {
+        let s = filled()
+        if vein { s = in_vein(move s) }
+        // Among them the row of the working tree or a pick would have another ground.
+        assert (grounds(scene(s), p.banner) == 1) == vein
+        let _ = update(mut s, .Run { act: .NewBranch })
+        assert (grounds(scene(s), p.ground.with_alpha(0.72)) == 1) == vein
+        let first = State.new()
+        let _ = update(mut first, .Resized { w: 1000.0, h: 800.0 })
+        if vein { first = in_vein(move first) }
+        // In the header, over the title, and where the repositories will be.
+        assert graphs(scene(first)) == (if vein { 3 } else { 0 })
+    }
+}
+
+test "Classic has the sizes it always had" {
+    let z = Skin.Classic.sizes()
+    assert [z.body, z.quiet, z.small, z.strong, z.huge, z.code] == [13.0f32, 12.0, 11.0, 15.0, 26.0, 12.0]
+    assert [z.row, z.line, z.header, z.title, z.banner, z.side_bar, z.commit_line, z.button] == [24.0f32, 18.0, 44.0, 28.0, 38.0, 48.0, 34.0, 26.0]
+    // The dot before a detached HEAD is as wide as the dot, not as the column of the branches.
+    let s = filled()
+    let _ = apply(mut s, .Refs { seq: s.refs_seq, refs: [some_branch("old", "a")], stashes: [], head: .Some("b") })
+    let w = scene(s)
+    let dot = only(w, "●")?
+    let name = Seen { text: "", x: 0.0, y: 0.0, h: 0.0, room: 0.0 }
+    for t in seen(w) { if t.text == "HEAD detached at b" && near(t.y, dot.y) { name = t.clone() } }
+    assert name.x - dot.x == 13.0
+}
+
+test "the author's column has room for every name, in any script" {
+    let s = in_vein(filled())
+    let _ = apply(mut s, .History { seq: s.seq, part: [bloodline.core.Commit { author: "Bob Smith", ..some_commit("y") }, bloodline.core.Commit { author: "山田太郎", ..some_commit("z") }] })
+    // Seven points for each letter here.
+    assert only(scene(s), "Bob Smith")?.room >= 63.0
+}
+
+test "the Commit button is inside its line, and the message ends where the state thinks" {
+    let s = in_vein(working([file_entry("a", .Same, .Modified)]))
+    let w = scene(s)
+    let b = only(w, "Commit")?
+    assert b.h == 30.0 && b.y + b.h / 2.0 <= s.size.h - GAP - CARD_PAD
+    let top = only(w, "Message")?
+    assert top.y - top.h / 2.0 + s.message.shown.view + BOX_PAD <= b.y - b.h / 2.0 && b.y - b.h / 2.0 - (top.y - top.h / 2.0 + s.message.shown.view + BOX_PAD) <= 8.5
+}
+
+test "the number of a selected line can be read in Vein" {
+    let s = in_vein(with_text("a\nb\n", "a\nc\n"))
+    let theme = ui.tokens.Theme.Dark
+    for row in 1..4 {
+        let _ = update(mut s, .Line { row, right: false, extend: false })
+        let w = scene(s)
+        let d = w.slab.v.decl
+        let checked: u64 = 0
+        for i in 0..d.id.len() {
+            if d.text_len[i] == 0 || w.slab.shown.style[i].font.effective_pt() != 12.0 || w.slab.shown.style[i].font.face != ui.FACE_MONO { continue }
+            let p = d.parent[i].to_u64()
+            if w.slab.shown.style[p].bg is .Some(ground) && w.slab.shown.style[i].color is .Some(ink) { checked += 1; assert contrast(ink, ground) >= 4.5 }
+        }
+        assert checked >= 3
+    }
+}

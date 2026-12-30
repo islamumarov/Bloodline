@@ -74,7 +74,7 @@ pub fn draw_commit_box(s: State, k: Look, mut v: ui.View<Msg>) {
     v.stack("commit", ui.Box { h: .Fill }) { mut v =>
         v.col("parts", ui.Box { h: .Fill }) { mut v =>
             draw_message_box(s, k, mut v)
-            v.row("line", ui.Box { h: .Fixed { pt: COMMIT_LINE }, gap: 8.0, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0 } }) { mut v =>
+            v.row("line", ui.Box { h: .Fixed { pt: k.z.commit_line }, gap: 8.0, align: .Center, pad: ui.Insets { left: 2.0, top: 6.0 } }) { mut v =>
                 let block = why_no_amend_now(s)
                 let amend = v.scope_id().child("amend")
                 k.tick(mut v, "amend", "Amend", s.amend is .Some(_), block is .None, .Amend)
@@ -85,7 +85,7 @@ pub fn draw_commit_box(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         // Over the message, where there is room for a sentence.
         if why is .Some(words) {
-            v.col("why", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: COMMIT_LINE } }) { mut v => k.tip(mut v, "tip", words) }
+            v.col("why", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: k.z.commit_line } }) { mut v => k.tip(mut v, "tip", words) }
         }
     }
 }

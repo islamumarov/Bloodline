@@ -58,7 +58,7 @@ priv fn draw_side_rows(s: State, k: Look, mut v: ui.View<Msg>) {
                     .Ref { at, .. } => {
                         let r = s.refs[at]
                         let style = if r.current { current } else { k.plain }
-                        if r.current { k.mark(mut v, current) } else { v.spacer("mark", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
+                        if r.current { k.mark(mut v, current, .Fixed { pt: 12.0 }) } else { v.spacer("mark", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
                         let track = if r.ahead + r.behind > 0 { "↑${r.ahead} ↓${r.behind}" } else { "" }
                         let taken = if track.is_empty() { 0.0 } else { v.measure_text(track, ui.Font.sized(k.z.small, 0)) + 6.0 }
                         k.name(mut v, "name", last_part(r.name), room - taken, style)
@@ -80,9 +80,9 @@ priv const INDENT: f32 = 12.0
 /// What is left for a name, in however many folders it is.
 priv const LEAST_NAME: f32 = 72.0
 
-/// Before the current branch: a dot in Classic, a drop in Vein.
-priv fn Look.mark(k: Look, mut v: ui.View<Msg>, style: ui.StyleId) {
-    if k.skin == .Vein { drop(mut v, "mark", 12.0, vein_color()) } else { v.text_box("mark", "●", .Fixed { pt: 12.0 }, .Hug, style) }
+/// Before the current branch: a dot in Classic, `w` wide, and a drop in Vein.
+priv fn Look.mark(k: Look, mut v: ui.View<Msg>, style: ui.StyleId, w: ui.Sizing = .Hug) {
+    if k.skin == .Vein { drop(mut v, "mark", 12.0, vein_color()) } else { v.text_box("mark", "●", w, .Hug, style) }
 }
 
 /// Whether this is what is checked out, or a folder that hides it.

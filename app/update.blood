@@ -593,7 +593,7 @@ priv fn show_fresh(mut s: State) -> Vec<Do> {
     s.vein = []
     s.traced = ""
     s.tracer = bloodline.core.Vein.new("")
-    s.longest_author = ""
+    s.authors = []
     s.trace()
     s.found = []
     filter(mut s, 0)

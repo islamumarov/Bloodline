@@ -56,16 +56,18 @@ priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
             v.text("name", "Bloodline", k.strong)
         }
         if s.screen == .Main {
-            k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch)
-            if !tight && current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {
-                let r = s.refs[i]
-                v.text("track", if r.gone { "upstream is gone" } else { "↑${r.ahead} ↓${r.behind}" }, k.quiet)
-            }
             // Why one of the buttons is off has the place of the count while the pointer is there.
             let why = ""
             for act in HEADER { if v.is_hovered(v.scope_id().child("$act")) { why = why_not(s, act) } }
             let words = if !why.is_empty() { why } else if s.net is .Some(n) { doing(n) } else { count_text(s) }
-            if tight { k.one_line(mut v, "count", if why.is_empty() && s.net is .None && s.query.is_empty() { "" } else { words }, .Fill, k.quiet) } else { v.text("count", words, k.quiet) }
+            // In a small window there is room for one of the two. The sidebar shows the branch as well.
+            let says_more = !why.is_empty() || s.net is .Some(_) || !s.query.is_empty()
+            if !tight || !says_more { k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch) }
+            if !tight && current_branch(s) is .Some(i) && s.refs[i].upstream is .Some(_) {
+                let r = s.refs[i]
+                v.text("track", if r.gone { "upstream is gone" } else { "↑${r.ahead} ↓${r.behind}" }, k.quiet)
+            }
+            if !tight { v.text("count", words, k.quiet) } else if says_more { k.one_line(mut v, "count", words, .Fill, k.quiet) }
             // Left of the others, so none of them moves when it comes.
             if s.net is .Some(_) { let _ = act_button(s, k, mut v, .Cancel, .Plain) }
             for act in HEADER {

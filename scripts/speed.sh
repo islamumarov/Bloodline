@@ -4,6 +4,8 @@
 # It works on a copy that shares nothing with REPO, and with settings of its own.
 set -e
 [ -d "$1" ] || { echo "usage: scripts/speed.sh REPO [Classic|Vein]" >&2; exit 1; }
+look=${2:-Classic}
+case $look in Classic | Vein) ;; *) echo "no look is called $look, only Classic and Vein" >&2; exit 1 ;; esac
 repo=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 bin=$PWD/build/Bloodline.app/Contents/MacOS/Bloodline
@@ -11,7 +13,7 @@ bin=$PWD/build/Bloodline.app/Contents/MacOS/Bloodline
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodline-speed.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/home/Library/Application Support/Bloodline" "$tmp/nothing"
-echo "{ \"look\": \"${2:-Classic}\" }" > "$tmp/home/Library/Application Support/Bloodline/settings.json"
+echo "{ \"look\": \"$look\" }" > "$tmp/home/Library/Application Support/Bloodline/settings.json"
 git clone -q --no-hardlinks "$repo" "$tmp/repo"
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 run() { HOME="$tmp/home" BLOODLINE_TRACE=1 "$bin" "$@" 2>&1; }

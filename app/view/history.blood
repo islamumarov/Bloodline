@@ -53,7 +53,9 @@ priv fn draw_graph(k: Look, g: bloodline.core.GraphRow, alone: bool, vein: Optio
 /// As wide as the longest name needs, up to a limit.
 priv fn Look.author_width(k: Look, s: State, mut v: ui.View<Msg>) -> f32 {
     if k.skin == .Classic { return k.z.author }
-    std.num.min(v.measure_text(visible(s.longest_author), ui.Font.sized(k.z.quiet, 0)).ceil() + 2.0, k.z.author)
+    let most: f32 = 0.0
+    for (_, name) in s.authors { most = std.num.max(most, v.measure_text(visible(name), ui.Font.sized(k.z.quiet, 0)).ceil() + 2.0) }
+    std.num.min(most, k.z.author)
 }
 
 /// With `vein`, commits are drops and the line of the checked-out branch is thick and red.

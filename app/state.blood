@@ -86,11 +86,11 @@ pub struct State {
     lines: Vec<bloodline.core.GraphRow> = []
     graph: bloodline.core.Graph = bloodline.core.Graph.new(MAX_LANES)
     /// Which rows the line of the checked-out branch goes through, as far as it has been traced, for
-    /// which commit, and the longest name of an author among these rows.
+    /// which commit, and the longest names of authors among these rows with their lengths, the longest first.
     vein: Vec<bloodline.core.VeinRow> = []
     tracer: bloodline.core.Vein = bloodline.core.Vein.new("")
     traced: str = ""
-    longest_author: str = ""
+    authors: Vec<(u64, str)> = []
     rows: RowList = RowList {}
     /// The commits a search leaves, as places in `commits`.
     query: str = ""
@@ -202,18 +202,46 @@ pub struct State {
 
 pub fn State.new() -> State { State {} }
 
+/// About how many letters wide a name is. Those of Chinese, Japanese and Korean count as two.
+priv fn letters(name: str) -> u64 {
+    let n: u64 = 0
+    for c in name.chars() { n += if c >= std.text.Char(0x1100) { 2 } else { 1 } }
+    n
+}
+
+/// Keeps the few names that may be the widest. Only drawing can measure them, and not thousands.
+priv fn note_author(mut names: Vec<(u64, str)>, name: str) {
+    let wide = letters(name)
+    if names.len() == MOST_NAMES && names[MOST_NAMES - 1].0 >= wide { return }
+    for have in names { if have.0 == wide && have.1 == name { return } }
+    if names.len() == MOST_NAMES { let _ = try names.pop() }
+    names.push((wide, name.clone()))
+    let at = names.len() - 1
+    while at > 0 && names[at - 1].0 < wide { names.swap(at - 1, at); at -= 1 }
+}
+
+priv const MOST_NAMES: u64 = 8
+
+priv fn has_commit(s: State, id: str) -> bool {
+    for c in s.commits { if c.id == id { return true } }
+    false
+}
+
 /// Traces the vein through the commits that are new, or through all if another one is checked out.
 pub fn State.trace(mut s: State) {
     let head = s.head.clone() ?? ""
+    // After a commit, its history is still to come. Until it is shown, the vein stays as it was.
+    let known = !s.loading || s.fresh is .Some(_)
+    if head != s.traced && !head.is_empty() && s.vein.len() > 0 && known && !has_commit(s, head) { return }
     if head != s.traced || s.vein.len() > s.commits.len() {
         s.vein = []
         s.tracer = bloodline.core.Vein.new(head)
         s.traced = head
-        s.longest_author = ""
+        s.authors = []
     }
     for i in s.vein.len()..s.commits.len() {
         s.vein.push(s.tracer.push(s.lines[i], s.commits[i].id, s.commits[i].parents))
-        if s.commits[i].author.len() > s.longest_author.len() { s.longest_author = s.commits[i].author.clone() }
+        note_author(mut s.authors, s.commits[i].author)
     }
 }
 
