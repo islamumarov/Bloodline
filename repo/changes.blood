@@ -171,7 +171,9 @@ priv fn put_in_index(g: Git, place: Place, path: str, id: str, bytes: Vec<u8>) n
     let _ = g.run(place.root, args)?
 }
 
-priv fn make_commit(g: Git, place: Place, message: str, amend: bool) needs { std.sys.Process } fails { Fault } {
+priv fn make_commit(g: Git, place: Place, message: str, amend: bool) needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    // The last commit can be somebody else's now, and a new one would lose the author of the one that is being moved.
+    if find_unfinished(place) == .Some(.Rebase) { fail .Blocked { reason: "Finish the rebase first." } }
     if amend && why_no_amend(g, place)? is .Some(reason) { fail .Blocked { reason } }
     // The message is UTF-8 and complete, whatever the user has set for an editor.
     let args: Vec<str> = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "-F", "-"]

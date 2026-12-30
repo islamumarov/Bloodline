@@ -144,3 +144,24 @@ test "commit with amend re-checks and refuses with Blocked" { provide { std.sys.
     }
     assert t.git(["rev-parse", "HEAD"])? == id && last_message(mut t)? == "one"
 } }
+
+test "neither commit nor amend works in the middle of a rebase" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "base\n", "base")?
+    push_main(mut t)?
+    let _ = t.commit("a", "theirs\n", "theirs")?
+    let _ = t.git(["push", "-q"])?
+    let _ = t.git(["checkout", "-q", "-B", "main", "HEAD~1"])?
+    let _ = t.commit("a", "ours\n", "ours")?
+    assert (try t.git(["rebase", "origin/main"])) is .Err(_)
+    provide { Repo.Live("git", t.live_env()) } {
+        t.write("a", "both\n")?
+        Repo.stage(t.place(), ["a"])?
+        // HEAD is somebody else's commit now, and the author would be lost.
+        assert (try Repo.commit(t.place(), "mine", true)) is .Err(.Blocked { reason }) && reason == "Finish the rebase first."
+        assert (try Repo.commit(t.place(), "mine", false)) is .Err(.Blocked { .. })
+        Repo.resume(t.place(), .Rebase)?
+    }
+    assert t.git(["log", "--format=%s"])? == "ours\ntheirs\nbase"
+} }

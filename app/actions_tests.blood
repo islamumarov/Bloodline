@@ -131,14 +131,15 @@ test "Continue is off while conflicts remain" {
     assert why(s, .Continue) != "" && why(s, .Abort) != ""
 }
 
-test "Continue takes the message from the box if there is one" {
+test "Continue takes the message Git made, and leaves the one in the box" {
     let s = working([])
+    typed(mut s, "WIP login form")
     let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Merge))
-    typed(mut s, "Bring in old")
-    assert change_of(mut s, .Continue) is .Some(.Commit { message: "Bring in old", amend: false })
+    // The box isn't even on screen now.
+    let _ = update(mut s, .Row { part: .History, row: 1 })
+    assert change_of(mut s, .Continue) is .Some(.Resume { kind: .Merge })
     let _ = made(mut s)
-    let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Merge))
-    assert s.message.text == "" && change_of(mut s, .Continue) is .Some(.Resume { kind: .Merge })
+    assert s.message.text == "WIP login form"
 }
 
 test "nothing else is started in the middle of a merge" {
@@ -429,4 +430,28 @@ test "the working tree's row opens its first file, also if it is shown already" 
     let _ = update(mut s, .Row { part: .Files, row: 3 })
     let _ = update(mut s, .Worktree)
     assert s.work is .Some(w) && w.path == "b"
+}
+
+test "a menu keeps meaning what it was opened on when a merge fails" {
+    let s = working([])
+    choose(mut s, 2)
+    let _ = update(mut s, .Run { act: .Merge })
+    let _ = update(mut s, .Menu { part: .History, row: 1, x: 400.0, y: 100.0 })
+    let _ = failed(mut s, .Git { command: "git merge", output: "CONFLICT", code: 1 })
+    let _ = apply(mut s, .Status { seq: s.status_seq, status: bloodline.core.Status { branch: .Some("main"), entries: [conflict("z")] }, unfinished: .Some(.Merge) })
+    assert s.menu is .Some(_) && s.pick == .Commit { id: "b" }
+}
+
+test "a file with a conflict has no button to stage it by accident" {
+    let s = working([file_entry("a", .Same, .Modified), conflict("b")])
+    let _ = update(mut s, .Worktree)
+    let w = scene(s)
+    let l = s.layout()
+    // The last button of a row.
+    let x = l.sidebar + 2.0 * GAP + l.files - CARD_PAD - 14.0
+    let y = HEADER_HEIGHT + l.history + GAP + CARD_PAD + TITLE_HEIGHT
+    click(mut w, mut s, x, y + 3.5 * ROW_HEIGHT)
+    assert s.change_seq == 0 && s.work is .Some(open) && open.path == "b"
+    click(mut w, mut s, x, y + 2.5 * ROW_HEIGHT)
+    assert s.change_seq == 1
 }

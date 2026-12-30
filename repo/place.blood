@@ -18,7 +18,7 @@ priv fn there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(pa
 
 /// Git leaves files behind for whatever it is in the middle of. A rebase picks commits too, so it
 /// comes first.
-priv fn find_unfinished(place: Place) -> Option<UnfinishedKind> needs { std.sys.Fs } {
+fn find_unfinished(place: Place) -> Option<UnfinishedKind> needs { std.sys.Fs } {
     let dir = place.git_dir.clone()
     if there("$dir/rebase-merge") || there("$dir/rebase-apply") { return .Some(.Rebase) }
     if there("$dir/MERGE_HEAD") { return .Some(.Merge) }

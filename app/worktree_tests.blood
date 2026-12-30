@@ -443,3 +443,46 @@ test "a working file can be opened in the editor" {
     // There is nothing to open.
     assert update(mut s, .Run { act: .EditFile }).len() == 0
 }
+
+test "what is staged of a file that is gone from the folder never goes without a question" {
+    for staged in [bloodline.core.Change.Added, .Modified] {
+        let entries: Vec<bloodline.core.Entry> = [file_entry("a", staged, .Deleted), file_entry("b", .Same, .Modified)]
+        for click in [Msg.Stage { path: "a" }, .Unstage { path: "a" }, .MoveAll { staged: false }, .MoveAll { staged: true }] {
+            let s = working(entries.clone())
+            assert update(mut s, click.clone()).len() == 0 && s.confirm is .Some(c) && c.body.contains("only copy")
+            assert the_change(update(mut s, .Confirm)) is .Some(_)
+        }
+        // One hunk of it, from either list.
+        for row in [1u64, 3] {
+            let s = working(entries.clone())
+            let _ = update(mut s, .Row { part: .Files, row })
+            let _ = apply(mut s, .Diff { seq: s.diff_seq, painted: painted("a", "1\n", "2\n") })
+            assert update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq }).len() == 0 && s.confirm is .Some(_)
+            // After a no, the button is still there. After a yes, it can't be clicked twice.
+            let _ = update(mut s, .Cancel)
+            assert s.has_hunk_buttons()
+            let _ = update(mut s, .MoveHunk { hunk: 0, of: s.painted_seq })
+            assert the_change(update(mut s, .Confirm)) is .Some(_) && !s.has_hunk_buttons()
+        }
+    }
+    // A deletion that is staged, or nothing staged at all, loses nothing.
+    let s = working([file_entry("a", .Same, .Deleted), file_entry("b", .Deleted, .Same)])
+    assert the_change(update(mut s, .Stage { path: "a" })) is .Some(_) && the_change(update(mut s, .Unstage { path: "b" })) is .Some(_)
+}
+
+test "a link and an only copy are both in the question" {
+    let own = file_entry("own", .Same, .Untracked)
+    own.submodule = true
+    let s = working([file_entry("a", .Added, .Deleted), move own])
+    assert update(mut s, .MoveAll { staged: false }).len() == 0
+    assert s.confirm is .Some(c) && c.title.contains("a") && c.body.contains("only copy") && c.body.contains("own")
+}
+
+test "in the middle of a rebase only Continue makes commits" {
+    let s = working([file_entry("a", .Modified, .Same)])
+    typed(mut s, "mine")
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Rebase))
+    assert why_no_commit(s) == .Some("Finish the rebase first.") && why_no_amend_now(s) == .Some("Finish the rebase first.")
+    let _ = report(mut s, [file_entry("a", .Modified, .Same)], .Some(.Merge))
+    assert why_no_commit(s) is .None
+}

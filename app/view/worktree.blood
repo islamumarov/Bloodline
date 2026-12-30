@@ -41,7 +41,8 @@ priv fn work_file(s: State, k: Look, mut v: ui.View<Msg>, row: u64, e: bloodline
     let (letter, ink) = mark(if staged { e.staged } else { e.unstaged })
     let sign = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(12.0, 0) })
     let undo = !staged && is_discardable(e)
-    let move_it = is_movable(e, staged)
+    // Staging would mean that the conflict is solved. "Mark resolved" says so.
+    let move_it = is_movable(e, staged) && !e.conflict
     let left = room - (if undo { ROW_BUTTON } else { 0.0 }) - (if move_it { ROW_BUTTON } else { 0.0 })
     v.row_ix(row, ui.Box { h: .Fixed { pt: ROW_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 4.0 }, style: if open { k.picked } else { k.row } }) { mut v =>
         v.text_box("kind", letter, .Fixed { pt: 12.0 }, .Hug, sign)

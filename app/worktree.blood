@@ -14,6 +14,11 @@ pub fn is_discardable(e: bloodline.core.Entry) -> bool {
     e.readable && !e.conflict && !e.submodule && (e.unstaged == .Modified || e.unstaged == .Deleted || e.unstaged == .TypeChanged)
 }
 
+/// Whether the file is gone from the folder, so that what is staged of it is nowhere else.
+priv fn is_last_copy(e: bloodline.core.Entry) -> bool { e.unstaged == .Deleted && e.staged != .Same && e.staged != .Deleted }
+
+priv const LAST_COPY: str = "The file isn't in the folder any more. What is staged is the only copy, and this can't be undone."
+
 /// Works out both lists after a new status.
 fn list_work(mut s: State) {
     s.work_rows = []
@@ -85,7 +90,12 @@ fn open_work(mut s: State, row: u64) -> Vec<Do> {
 /// Sends work that changes something, with a number of its own.
 fn go(mut s: State, move d: Do) -> Vec<Do> {
     match move d {
-        .Write(.Change { place, change, .. }) => { s.change_seq += 1; if change.moves() { s.moving_seq = s.change_seq }; [.Write(.Change { seq: s.change_seq, place, change })] }
+        .Write(.Change { place, change, .. }) => {
+            s.change_seq += 1
+            if change.moves() { s.moving_seq = s.change_seq }
+            if change is .StageHunks { .. } || change is .UnstageHunks { .. } { s.hunks_sent = true }
+            [.Write(.Change { seq: s.change_seq, place, change })]
+        }
         other => [move other]
     }
 }
@@ -126,20 +136,27 @@ fn stage(mut s: State, only: Option<str>) -> Vec<Do> {
     let files = some_of(s, false, only)
     if files.len() == 0 { return [] }
     let links: Vec<str> = []
-    for e in files { if e.submodule && e.unstaged == .Untracked { links.push(e.path.clone()) } }
+    let last: Vec<str> = []
+    for e in files {
+        if e.submodule && e.unstaged == .Untracked { links.push(e.path.clone()) }
+        if is_last_copy(e) { last.push(e.path.clone()) }
+    }
     let paths = names(files, false)
-    if links.len() == 0 { return change(mut s, .Stage { paths }) }
-    change_after(mut s, "Stage ${listed(links)} as a link?", "It is a repository of its own. Git records only which commit it is at, not its files.", "Stage link", .Stage { paths })
+    if links.len() == 0 && last.len() == 0 { return change(mut s, .Stage { paths }) }
+    let link = "It is a repository of its own. Git records only which commit it is at, not its files."
+    if last.len() == 0 { return change_after(mut s, "Stage ${listed(links)} as a link?", link, "Stage link", .Stage { paths }) }
+    let body = if links.len() == 0 { LAST_COPY.clone() } else { "$LAST_COPY\n\n${listed(links)}: $link" }
+    change_after(mut s, "Stage that ${listed(last)} is deleted?", body, "Stage anyway", .Stage { paths })
 }
 
 fn unstage(mut s: State, only: Option<str>) -> Vec<Do> {
     let files = some_of(s, true, only)
     if files.len() == 0 { return [] }
     let last: Vec<str> = []
-    for e in files { if e.unstaged == .Deleted && (e.staged == .Added || e.staged == .Renamed || e.staged == .Copied) { last.push(e.path.clone()) } }
+    for e in files { if is_last_copy(e) { last.push(e.path.clone()) } }
     let paths = names(files, true)
     if last.len() == 0 { return change(mut s, .Unstage { paths }) }
-    change_after(mut s, "Unstage ${listed(last)}?", "The file isn't in the folder any more. What is staged is the only copy, and this can't be undone.", "Unstage anyway", .Unstage { paths })
+    change_after(mut s, "Unstage ${listed(last)}?", LAST_COPY, "Unstage anyway", .Unstage { paths })
 }
 
 fn discard(mut s: State, path: str) -> Vec<Do> {
@@ -171,7 +188,9 @@ fn move_hunk(mut s: State, hunk: u64, of: u64) -> Vec<Do> {
     let .Some(p) = s.painted else { return [] }
     let d = p.diff.clone()
     let c: Change = if w.staged { .UnstageHunks { d, chosen: [hunk] } } else { .StageHunks { d, chosen: [hunk] } }
-    s.hunks_sent = true
+    if s.open_entry() is .Some(e) && is_last_copy(e) {
+        return change_after(mut s, if w.staged { "Unstage a part of ${visible(e.path)}?" } else { "Stage that a part of ${visible(e.path)} is deleted?" }, LAST_COPY, if w.staged { "Unstage anyway" } else { "Stage anyway" }, move c)
+    }
     change(mut s, move c)
 }
 
@@ -191,6 +210,7 @@ pub fn why_no_commit(s: State) -> Option<str> {
     if s.committing is .Some(_) { return .Some("Committing") }
     if s.is_busy() { return .Some("Git is still at work.") }
     if s.status is .None { return .Some("Reading the files") }
+    if s.unfinished is .Some(.Rebase) { return .Some("Finish the rebase first.") }
     if s.conflicts > 0 { return .Some("There are conflicts") }
     // The result of a merge can be what was there before.
     if s.staged_count == 0 && s.amend is .None && s.unfinished != .Some(.Merge) { return .Some("Nothing is staged") }
@@ -201,8 +221,8 @@ pub fn why_no_commit(s: State) -> Option<str> {
 pub fn why_no_amend_now(s: State) -> Option<str> {
     if !s.refs_ready { return .Some("The branches are still being read.") }
     if s.amend_block is .Some(reason) { return .Some(reason.clone()) }
-    // In the middle of the others, Git allows it.
-    if s.unfinished is .Some(kind) && (kind == .Merge || kind == .CherryPick) { .Some("Finish the ${noun(kind)} first.") } else { .None }
+    // In the middle of a revert, the last commit is still the user's own.
+    if s.unfinished is .Some(kind) && kind != .Revert { .Some("Finish the ${noun(kind)} first.") } else { .None }
 }
 
 fn commit(mut s: State) -> Vec<Do> {

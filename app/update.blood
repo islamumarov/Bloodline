@@ -327,7 +327,8 @@ pub fn apply(mut s: State, move a: Answer) -> Vec<Do> {
             if s.look_for_conflicts {
                 // One that was asked for before the failure may know nothing of them yet.
                 if s.conflicts > 0 || !s.status_run.again { s.look_for_conflicts = false }
-                if s.conflicts > 0 { work.append_move(show_conflict(mut s)) }
+                // A menu goes on meaning what it was opened on.
+                if s.conflicts > 0 && s.menu is .None { work.append_move(show_conflict(mut s)) }
             }
             work.append_move(status_done(mut s))
             return work

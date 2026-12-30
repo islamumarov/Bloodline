@@ -212,8 +212,6 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
         }
         .Continue => {
             let .Some(kind) = s.unfinished else { return [] }
-            // Git would take a message of its own and leave the one in the box.
-            if kind == .Merge && why_no_commit(s) is .None { return commit(mut s) }
             change(mut s, .Resume { kind })
         }
         .Abort => {
