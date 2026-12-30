@@ -2,6 +2,9 @@
 namespace bloodline
 
 pub const HEADER_HEIGHT: f32 = 44.0
+/// What the buttons to close, minimize and zoom take at the top left of a window. They are drawn over
+/// what is there, and end at 69 points.
+pub const WINDOW_BUTTONS: f32 = 80.0
 /// The space around and between cards. Between two of them it is also the divider.
 pub const GAP: f32 = 8.0
 /// Space above and below the rows inside a card.

@@ -18,7 +18,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn draw_header(s: State, k: Look, mut v: ui.View<Msg>) {
     let branch = v.style(ui.Style { color: .Some(k.theme.accent), font: ui.Font.sized(13.0, 0) })
-    v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: GAP } }) { mut v =>
+    v.row("header", ui.Box { h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0, align: .Center, pad: ui.Insets { left: WINDOW_BUTTONS, right: GAP } }) { mut v =>
         v.text("name", match s.place { .Some(p) => visible(last_part(p.root)), .None => "Bloodline" }, k.strong)
         if s.screen == .Main {
             k.one_line(mut v, "branch", if s.refs_ready { where_head_is(s) } else { "" }, .Fill, branch)

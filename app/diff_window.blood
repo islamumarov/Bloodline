@@ -10,10 +10,15 @@ pub enum Win { Main, Diff { id: u64 } }
 @derive(Eq)
 pub enum DiffSource { Commit { id: str, change: bloodline.core.FileChange }, Work { path: str, staged: bool } }
 
+/// How large a window with a diff is when it opens.
+pub const DIFF_WINDOW: ui.app.Size = ui.app.Size { w: 900.0, h: 700.0 }
+
 pub struct DiffWindow {
     id: u64
     source: DiffSource
     pane: DiffPane = DiffPane {}
+    /// Its lower left corner when it opens, once that is decided. As on macOS, y goes up.
+    origin: Option<ui.app.Point> = .None
     /// As in `State`.
     focused: bool = true
 }
@@ -126,6 +131,36 @@ fn open_diff(mut s: State, move source: DiffSource) -> Vec<Do> {
     read_window(mut s, s.windows.len() - 1)
 }
 
+/// Decides where new windows open: each a step down and to the left of the one before, starting where
+/// they stick out of the main window. Otherwise they would all cover each other in the middle.
+/// `screen` is what the menu bar and the Dock leave free. As on macOS, y goes up.
+fn place_windows(mut s: State, main: ui.Rect, screen: ui.Rect) {
+    let room_x = std.num.max(screen.w - DIFF_WINDOW.w, 0.0)
+    let room_y = std.num.max(screen.h - DIFF_WINDOW.h, 0.0)
+    let right = std.num.min(main.x + main.w + STICKS_OUT - DIFF_WINDOW.w - screen.x, room_x)
+    let down = screen.y + screen.h - main.y - main.h + STEP
+    for at in 0..s.windows.len() {
+        if s.windows[at].origin is .Some(_) { continue }
+        for n in 0..MOST_PLACES {
+            let by = STEP * n.to_f32()
+            let p = ui.app.Point { x: screen.x + around(right - by, room_x), y: screen.y + screen.h - DIFF_WINDOW.h - around(down + by, room_y) }
+            s.windows[at].origin = .Some(p)
+            if !s.windows.any({ w => w.id != s.windows[at].id && w.origin == .Some(p) }) { break }
+        }
+    }
+}
+
+/// How far a window is from the one before, and the first one from the right edge of the main one.
+priv const STEP: f32 = 30.0
+priv const STICKS_OUT: f32 = 120.0
+priv const MOST_PLACES: u64 = 200
+
+/// Keeps `v` between 0 and `most`. What leaves on one side comes back on the other.
+priv fn around(v: f32, most: f32) -> f32 {
+    let all = most + 1.0
+    std.num.min(v - (v / all).floor() * all, most)
+}
+
 fn close_diff(mut s: State, id: u64) -> Vec<Do> {
     let .Some(at) = s.window_at(id) else { return [] }
     let seq = s.windows[at].pane.seq
@@ -206,11 +241,11 @@ fn in_window(mut s: State, id: u64, move m: Msg) -> Vec<Do> {
     []
 }
 
-/// What the bar at its top says.
+/// What the system calls it, such as in the Window menu.
 pub fn DiffWindow.title(w: DiffWindow) -> str {
-    let (path, place) = match w.source {
-        .Commit { id, change } => (change.path.clone(), short(id))
-        .Work { path, staged } => (path.clone(), if staged { "staged" } else { "changes" })
-    }
-    "${visible(last_part(path))} — $place"
+    let path = match w.source { .Commit { change, .. } => change.path.clone(), .Work { path, .. } => path.clone() }
+    "${visible(last_part(path))} — ${w.source.version()}"
 }
+
+/// Which version of the file it is.
+pub fn DiffSource.version(d: DiffSource) -> str { match d { .Commit { id, .. } => short(id), .Work { staged, .. } => if staged { "staged" } else { "changes" } } }

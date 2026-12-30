@@ -247,8 +247,11 @@ test "it says when nothing is changed any more" {
     let _ = report(mut s, [file_entry("a", .Modified, .Same)])
     assert s.windows.len() == 2
     let w = open_scene(s, a)
-    assert says(w, "no more changes") && says(w, "a") && !says(w, "new") && !says(w, "Split")
+    // The changes aren't gone.
+    assert says(w, "All changes to this file are staged") && says(w, "a") && !says(w, "new") && !says(w, "Split")
     assert says(open_scene(s, b), "Nothing of this file is staged")
+    let _ = report(mut s, [])
+    assert says(open_scene(s, a), "This file has no more changes")
     // Changed again, it is back.
     let work = report(mut s, [file_entry("a", .Modified, .Modified)])
     assert work.len() == 1 && work[0] is .Read(.WorkDiff { staged: false, .. }) && says(open_scene(s, a), "Reading the file")
@@ -345,9 +348,72 @@ test "the title names the file and where it is from" {
     let _ = update(mut s, .OpenDiff { source: .Commit { id: HEAD, change: some_file("lib/b\u{202e}.rs") } })
     assert s.windows[0].title() == "a.rs — staged" && s.windows[1].title() == "a.rs — changes"
     assert s.windows[2].title() == r"b\u{202e}.rs — 1234567"
-    // Inside there is room for all of it.
-    sized(mut s, 1)
-    assert says(open_scene(s, 1), "src/a.rs")
+    // macOS doesn't show it, so the window says it as well, with all of the path.
+    for id in [1u64, 2, 3] { sized(mut s, id) }
+    assert says(open_scene(s, 1), "src/a.rs") && says(open_scene(s, 1), "staged") && !says(open_scene(s, 1), "changes")
+    assert says(open_scene(s, 2), "src/a.rs") && says(open_scene(s, 2), "changes") && says(open_scene(s, 3), "1234567")
+}
+
+test "nothing is under the buttons that close a window" {
+    let s = with_text("a\n", "b\n")
+    let id = show_file(mut s, "src/a.rs", "a\n", "b\n")
+    // They end at 69 points, measured on macOS 26.
+    assert only(open_scene(s, id), "src/a.rs")?.x >= 76.0
+    assert only(scene(s), "r")?.x >= 76.0
+}
+
+test "each window opens beside the others, and on the screen" {
+    let s = with_text("a\n", "b\n")
+    // A laptop: the menu bar and the Dock take the rest. The y axis goes up.
+    let screen = ui.Rect.new(0.0, 78.0, 1512.0, 871.0)
+    let main = ui.Rect.new(156.0, 120.0, 1200.0, 800.0)
+    for i in 0..40u64 { let _ = show_file(mut s, "f$i", "a\n", "b\n") }
+    place_windows(mut s, main, screen)
+    for i in 0..s.windows.len() {
+        assert s.windows[i].origin is .Some(p) && p.x >= 0.0 && p.x + DIFF_WINDOW.w <= 1512.0 && p.y >= 78.0 && p.y + DIFF_WINDOW.h <= 949.0
+        for j in 0..i { assert s.windows[j].origin != s.windows[i].origin }
+    }
+    let sh = ui.app.Shell.new<Win, Msg>()
+    declare(s, mut sh)
+    assert sh.items[1].spec.kind is .Standard { initial_origin, .. } && initial_origin == s.windows[0].origin
+    // The first ones stick out of the main window, so they are seen when that is in front.
+    for i in 0..3u64 { assert s.windows[i].origin is .Some(p) && p.x + DIFF_WINDOW.w > 1356.0 }
+    // The next one leaves the top of the one before it free.
+    assert s.windows[0].origin is .Some(a) && s.windows[1].origin is .Some(b) && a.y - b.y >= TITLE_HEIGHT
+}
+
+test "a window that is opened again stays where it was, and gives its place back when closed" {
+    let s = with_text("a\n", "b\n")
+    let screen = ui.Rect.new(0.0, 78.0, 1512.0, 871.0)
+    let main = ui.Rect.new(156.0, 120.0, 1200.0, 800.0)
+    let a = show_file(mut s, "a", "a\n", "b\n")
+    let _ = show_file(mut s, "b", "a\n", "b\n")
+    place_windows(mut s, main, screen)
+    let first = s.windows[0].origin.clone()
+    let second = s.windows[1].origin.clone()
+    let _ = update(mut s, .OpenDiff { source: .Commit { id: "c", change: some_file("a") } })
+    place_windows(mut s, main, screen)
+    assert s.windows[0].origin == first && s.windows[1].origin == second && first is .Some(_)
+    let _ = update(mut s, .CloseDiff { id: a })
+    let _ = update(mut s, .CloseDiff { id: s.windows[0].id })
+    let _ = show_file(mut s, "c", "a\n", "b\n")
+    place_windows(mut s, main, screen)
+    assert s.windows[1].origin == first
+}
+
+test "beside a main window that fills the screen, the first one is at the right" {
+    let s = with_text("a\n", "b\n")
+    let _ = show_file(mut s, "a", "a\n", "b\n")
+    let screen = ui.Rect.new(0.0, 78.0, 1512.0, 871.0)
+    place_windows(mut s, screen, screen)
+    assert s.windows[0].origin is .Some(p) && p.x + DIFF_WINDOW.w == 1512.0
+}
+
+test "a window larger than the screen starts at its top left" {
+    let s = with_text("a\n", "b\n")
+    let _ = show_file(mut s, "a", "a\n", "b\n")
+    place_windows(mut s, ui.Rect.new(0.0, 60.0, 800.0, 540.0), ui.Rect.new(0.0, 60.0, 800.0, 540.0))
+    assert s.windows[0].origin is .Some(p) && p.x == 0.0 && p.y + DIFF_WINDOW.h == 600.0
 }
 
 test "the menu of a working file opens its window too" {

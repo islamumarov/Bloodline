@@ -84,6 +84,10 @@ priv fn run(options: Options, shell: str, wake: Wake) -> u8 needs { bloodline.re
                 over = s.over
                 let _ = r.with_window(.Main, { mut w => let _ = w.set_cursor(pointer(over)) })
             }
+            if s.windows.any({ w => w.origin is .None }) {
+                // It opens in the next turn.
+                let _ = r.with_window(.Main, { mut w => if w.panel_origin() is .Some((x, y)) && w.window_display() is .Some(d) { place_windows(mut s, ui.Rect.new(x, y, s.size.w, s.size.h), d.visible_rect()) } })
+            }
             if s.clip is .Some(text) {
                 let _ = r.with_window(.Main, { mut w => let _ = w.clipboard_write(text) })
                 s.clip = .None
@@ -136,7 +140,7 @@ fn declare(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     sh.on_close(.Quit)
     for w in s.windows {
         let id = w.id
-        sh.window(.Diff { id }, w.title(), 900.0, 700.0)
+        sh.window_with(.Diff { id }, w.title(), ui.app.WindowSpec { kind: .Standard { initial_size: DIFF_WINDOW, initial_origin: w.origin } })
         sh.on_change({ info => .InWindow { id, msg: Box.new(Msg.Resized { w: info.w, h: info.h, focused: info.focused }) } })
         sh.on_close(.CloseDiff { id })
     }
