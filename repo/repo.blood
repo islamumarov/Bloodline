@@ -37,6 +37,10 @@ pub shareable service Repo {
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
     /// The way back, for hunks of a staged `work_diff`.
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault }
+    /// Commits what is staged, or replaces the last commit with it. Lines starting with # stay.
+    fn commit(place: Place, message: str, amend: bool) fails { Fault }
+    /// Why the last commit can't be replaced, or none if it can. `commit` fails with `Blocked` for the same.
+    fn amend_block(place: Place) -> Option<str> fails { Fault }
     /// Ends everything that only reads, now and from now on. For closing the window.
     fn stop()
 }

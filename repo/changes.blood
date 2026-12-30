@@ -58,13 +58,9 @@ priv fn is_replaced(g: Git, place: Place, path: str) -> bool needs { std.sys.Fs,
 priv fn unstage_paths(g: Git, place: Place, paths: [str]) needs { std.sys.Process } fails { Fault } {
     // Git would go ahead, and both sides of the conflict would be gone from the index.
     for line in read_index(g, place, paths)? { if line.stage != "0" { fail in_conflict(line.path) } }
-    let args: Vec<str> = match try g.run(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
-        .Ok(_) => ["restore", "--staged"]
-        // Before the first commit there is nothing to restore from. This leaves the file itself alone,
-        // and `-f` keeps Git from refusing because it was edited since.
-        .Err(.Git { code: 1, .. }) => ["rm", "--cached", "-q", "-f"]
-        .Err(e) => fail e
-    }
+    // Before the first commit there is nothing to restore from. `rm --cached` leaves the file itself
+    // alone, and `-f` keeps Git from refusing because it was edited since.
+    let args: Vec<str> = if read_head(g, place)? is .Some(_) { ["restore", "--staged"] } else { ["rm", "--cached", "-q", "-f"] }
     let _ = g.run_paths(place.root, args, paths)?
 }
 
@@ -164,4 +160,23 @@ priv fn put_in_index(g: Git, place: Place, path: str, id: str, bytes: Vec<u8>) n
     let args = AS_THEY_ARE.to_vec()
     for a in ["update-index", "--cacheinfo", "${now[0].mode},$stored,$path"] { args.push(a.clone()) }
     let _ = g.run(place.root, args)?
+}
+
+priv fn make_commit(g: Git, place: Place, message: str, amend: bool) needs { std.sys.Process } fails { Fault } {
+    if amend && why_no_amend(g, place)? is .Some(reason) { fail .Blocked { reason } }
+    // The message is UTF-8 and complete, whatever the user has set for an editor.
+    let args: Vec<str> = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "-F", "-"]
+    if amend { args.push("--amend") }
+    let _ = g.run_input(place.root, args, std.bytes.of_str(message))?
+}
+
+priv fn why_no_amend(g: Git, place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    if read_head(g, place)? is .None { return .Some("There is no commit to amend yet.") }
+    // It fails without an upstream, and when that is gone.
+    let upstream = g.run(place.root, ["rev-parse", "--abbrev-ref", "@{upstream}"]) catch { _ => return .None }
+    match try g.run(place.root, ["merge-base", "--is-ancestor", "HEAD", "@{upstream}"]) {
+        .Ok(_) => .Some("This commit is already on ${std.sys.decode_utf8_lossy(upstream).trim()}. Amending it would need a force push.")
+        .Err(.Git { code: 1, .. }) => .None
+        .Err(e) => fail e
+    }
 }

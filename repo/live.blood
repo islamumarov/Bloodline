@@ -75,6 +75,8 @@ pub layer Repo.Live(move program: str, move env: Vec<str>): Repo needs { std.sys
     fn discard(place: Place, paths: Vec<str>) fails { Fault } { discard_paths(git_now(settings, stopping), place, paths)? }
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { stage_some(git_now(settings, stopping), place, d, chosen)? }
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { unstage_some(git_now(settings, stopping), place, d, chosen)? }
+    fn commit(place: Place, message: str, amend: bool) fails { Fault } { make_commit(git_now(settings, stopping), place, message, amend)? }
+    fn amend_block(place: Place) -> Option<str> fails { Fault } { why_no_amend(git_now(settings, stopping), place)? }
     fn stop() { stopping.store(true, .Release) }
 }
 
@@ -104,8 +106,9 @@ priv fn read_history(g: Git, place: Place, halt: Halt, on_part: (move Vec<bloodl
 
 priv fn unreadable(what: str) -> Fault { .Io { message: "Git wrote $what this app can't read" } }
 
+/// Changes ask for this too, so closing the window doesn't end it.
 priv fn read_head(g: Git, place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } {
-    match try g.read(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
+    match try g.run(place.root, ["rev-parse", "-q", "--verify", "HEAD"]) {
         .Ok(id) => .Some(std.sys.decode_utf8_lossy(id).trim().clone())
         .Err(.Git { code: 1, .. }) => .None
         .Err(e) => fail e

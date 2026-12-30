@@ -12,6 +12,7 @@ pub struct Script {
     old_text: str = ""
     new_text: str = ""
     status: bloodline.core.Status = bloodline.core.Status {}
+    amend_block: Option<str> = .None
     /// Makes changes and the shell fail, saying what was asked and where. Each takes `slow_ns`.
     refuse: bool = false
     slow_ns: u64 = 0
@@ -66,5 +67,7 @@ pub layer Repo.Memory(move script: Script): Repo {
     fn discard(place: Place, paths: Vec<str>) fails { Fault } { act(script, "discard ${place.root} ${std.text.join(paths, " ")}")? }
     fn stage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { act(script, "stage_hunks ${place.root} ${d.new.path} ${chosen.len()}")? }
     fn unstage_hunks(place: Place, d: bloodline.core.FileDiff, chosen: Vec<u64>) fails { Fault } { act(script, "unstage_hunks ${place.root} ${d.new.path} ${chosen.len()}")? }
+    fn commit(place: Place, message: str, amend: bool) fails { Fault } { act(script, "commit ${place.root} $message $amend")? }
+    fn amend_block(place: Place) -> Option<str> fails { Fault } { script.amend_block.clone() }
     fn stop() {}
 }

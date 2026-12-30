@@ -1,0 +1,146 @@
+namespace bloodline.repo
+
+/// The last commit's message, as Git stored it.
+priv fn last_message(mut t: TestRepo) -> str needs { std.sys.Process } fails { std.sys.IoError } { t.git(["log", "-1", "--format=%B"])? }
+priv fn commit_count(mut t: TestRepo) -> str needs { std.sys.Process } fails { std.sys.IoError } { t.git(["rev-list", "--count", "HEAD"])? }
+
+priv fn add_hook(t: TestRepo, name: str, script: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${t.root}/.git/hooks")?
+    t.write(".git/hooks/$name", "#!/bin/sh\n$script\n")?
+    let _ = t.run("chmod", ["+x", ".git/hooks/$name"])?
+}
+
+/// Pushes `main` to a repository next to this one and follows it.
+priv fn push_main(mut t: TestRepo) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = t.git(["init", "-q", "--bare", "../origin.git"])?
+    let _ = t.git(["remote", "add", "origin", "../origin.git"])?
+    let _ = t.git(["push", "-q", "-u", "origin", "main"])?
+}
+
+test "a line starting with # is kept" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    // Someone who writes messages in an editor may have this set.
+    let _ = t.git(["config", "commit.cleanup", "strip"])?
+    t.write("a", "1\n")?
+    let _ = t.git(["add", "a"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.commit(t.place(), "#12 Fix it\n\n# not a comment\n", false)?
+    }
+    assert last_message(mut t)? == "#12 Fix it\n\n# not a comment"
+    assert t.git(["status", "--porcelain"])?.is_empty()
+} }
+
+test "a message keeps its letters whatever encoding Git is set to" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.git(["config", "i18n.commitEncoding", "ISO-8859-1"])?
+    t.write("a", "1\n")?
+    let _ = t.git(["add", "a"])?
+    provide { Repo.Live("git", t.live_env()) } { Repo.commit(t.place(), "Café für 東京", false)? }
+    assert t.git(["log", "-1", "--encoding=UTF-8", "--format=%s"])? == "Café für 東京"
+} }
+
+test "a failing hook shows its output and makes no commit" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    add_hook(t, "pre-commit", "echo 'two spaces in a'; echo 'fix them first' >&2; exit 1")?
+    t.write("a", "2\n")?
+    let _ = t.git(["add", "a"])?
+    provide { Repo.Live("git", t.live_env()) } {
+        let got = try Repo.commit(t.place(), "two", false)
+        assert got is .Err(.Git { command, output, .. }) && command.starts_with("git ") && output.contains("two spaces in a") && output.contains("fix them first")
+    }
+    assert commit_count(mut t)? == "1"
+    assert staged_names(mut t)? == "M\ta"
+} }
+
+test "a hook running git diff --cached --name-only -- '*.js' sees the staged .js file" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    add_hook(t, "pre-commit", "git diff --cached --name-only -- '*.js' > ../seen")?
+    t.write("app.js", "1\n")?
+    t.write("app.css", "1\n")?
+    let _ = t.git(["add", "-A"])?
+    provide { Repo.Live("git", t.live_env()) } { Repo.commit(t.place(), "one", false)? }
+    assert t.read("../seen")? == "app.js\n"
+} }
+
+test "a hook that leaves sleep 30 running doesn't delay the commit" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    add_hook(t, "post-commit", "sleep 30 &\necho $$! > ../pid")?
+    t.write("a", "1\n")?
+    let _ = t.git(["add", "a"])?
+    let before = std.sys.Clock.now()
+    provide { Repo.Live("git", t.live_env()) } { Repo.commit(t.place(), "one", false)? }
+    let took = std.sys.Clock.now() - before
+    let pid = t.read("../pid")?
+    // It is still there, so nothing else ended the wait.
+    let _ = t.run("kill", [pid.trim().clone()])?
+    assert took < 10_000_000_000
+    assert commit_count(mut t)? == "1"
+} }
+
+test "amend replaces the last commit" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.commit("a", "2\n", "tow")?
+    t.write("b", "1\n")?
+    let _ = t.git(["add", "b"])?
+    provide { Repo.Live("git", t.live_env()) } { Repo.commit(t.place(), "two", true)? }
+    assert commit_count(mut t)? == "2" && last_message(mut t)? == "two"
+    assert t.git(["show", "--format=", "--name-only", "HEAD"])? == "a\nb"
+} }
+
+test "amend is blocked once pushed" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    push_main(mut t)?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.amend_block(t.place())? == .Some("This commit is already on origin/main. Amending it would need a force push.")
+        let _ = t.commit("a", "2\n", "two")?
+        assert Repo.amend_block(t.place())? == .None
+        // Behind the upstream, it is still on it.
+        let _ = t.git(["push", "-q"])?
+        let _ = t.git(["reset", "-q", "--soft", "HEAD~1"])?
+        assert Repo.amend_block(t.place())? is .Some(_)
+    }
+} }
+
+test "amend is allowed with no upstream" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.amend_block(t.place())? == .None
+        push_main(mut t)?
+        // The branch still says what it follows, but that is gone.
+        let _ = t.git(["update-ref", "-d", "refs/remotes/origin/main"])?
+        assert Repo.amend_block(t.place())? == .None
+        let _ = t.git(["checkout", "-q", "--detach"])?
+        assert Repo.amend_block(t.place())? == .None
+    }
+} }
+
+test "amend before the first commit is blocked" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    provide { Repo.Live("git", t.live_env()) } {
+        assert Repo.amend_block(t.place())? == .Some("There is no commit to amend yet.")
+    }
+} }
+
+test "commit with amend re-checks and refuses with Blocked" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let id = t.commit("a", "1\n", "one")?
+    push_main(mut t)?
+    provide { Repo.Live("git", t.live_env()) } {
+        assert (try Repo.commit(t.place(), "other", true)) is .Err(.Blocked { reason }) && reason.contains("origin/main")
+    }
+    assert t.git(["rev-parse", "HEAD"])? == id && last_message(mut t)? == "one"
+} }
