@@ -17,7 +17,8 @@ pub fn update(mut s: State, move m: Msg) -> Vec<Do> {
             if s.work is .Some(_) { drop_diff(mut s); s.diff.force = true; return compare_again(mut s) }
             return if s.file is .Some(at) { ask_diff(mut s, at, true) } else { [] }
         }
-        .Worktree => return pick_worktree(mut s)
+        .Worktree => { s.active = .History; return pick_worktree(mut s) }
+        .Step { down } => return step(mut s, down)
         .Stage { path } => return stage(mut s, .Some(path))
         .Unstage { path } => return unstage(mut s, .Some(path))
         .Discard { path } => return discard(mut s, path)
@@ -127,6 +128,7 @@ priv fn is_allowed(s: State, m: Msg) -> bool {
 }
 
 fn click_row(mut s: State, part: Part, row: u64) -> Vec<Do> {
+    s.active = part
     match part {
         .Sidebar => side_click(mut s, row)
         .History => {
@@ -169,6 +171,7 @@ fn leave(mut s: State, move to: Pick) {
     s.file_rows.restart(0)
     s.file = .None
     s.work = .None
+    s.lost_work = .None
     choose_side(mut s, .None)
     drop_diff(mut s)
     // Other messages aren't about what was picked.
@@ -591,7 +594,7 @@ priv fn pick_late(mut s: State, from: u64) -> Vec<Do> {
 fn compare_again(mut s: State) -> Vec<Do> {
     let .Some(w) = s.work else { return [] }
     let .Some(place) = s.place else { return [] }
-    let .Some(entry) = s.open_entry() else { s.work = .None; drop_diff(mut s); return [] }
+    let .Some(entry) = s.open_entry() else { s.lost_work = std.mem.replace(mut s.work, .None); drop_diff(mut s); return [] }
     let seq = next_diff(mut s)
     if !s.diff.begin(seq) { return [] }
     [.Read(.WorkDiff { seq, place: place.clone(), entry, staged: w.staged, force: s.diff.force })]

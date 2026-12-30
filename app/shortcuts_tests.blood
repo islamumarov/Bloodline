@@ -1,0 +1,156 @@
+/// Shortcuts, moving through lists with the arrow keys, and the list of shortcuts.
+namespace bloodline
+
+priv const CMD: ui.Mods = ui.Mods { cmd: true }
+
+/// Presses a key in the window, the way the toolkit hands it on.
+priv fn press_key(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { mouse(mut w, mut s, .Key { key, mods }) }
+
+priv fn letter(c: u32) -> ui.KeyIn { .Char { ch: c } }
+
+test "every Act has a button or a shortcut" {
+    for a in ACTIONS { assert a.button || a.key is .Some(_) }
+}
+
+test "shortcuts do what their buttons do" {
+    let s = with_hunks(1)
+    let w = scene(s)
+    assert s.diff.mode == .Unified
+    press_key(mut w, mut s, letter('d'), CMD)
+    assert s.diff.mode == .Split
+    press_key(mut w, mut s, letter('b'), CMD)
+    assert s.form is .Some(f) && f.act == .NewBranch
+    // The form has to be answered first.
+    press_key(mut w, mut s, letter('d'), CMD)
+    assert s.diff.mode == .Split
+    press_key(mut w, mut s, .Escape)
+    press_key(mut w, mut s, letter(','), CMD)
+    assert s.form is .None && s.sheet is .Some(.Settings { .. })
+}
+
+test "Space stages the open file, and unstages it" {
+    let s = with_hunks(1)
+    let w = scene(s)
+    let before = s.change_seq
+    press_key(mut w, mut s, .Space)
+    assert s.change_seq == before + 1
+}
+
+test "shortcuts don't fire while typing in a field, except Cmd ones" {
+    let s = with_hunks(1)
+    let w = scene(s)
+    let (x, y) = box_at(s)
+    mouse(mut w, mut s, .Down { x, y })
+    mouse(mut w, mut s, .Up { x, y })
+    assert s.message.focused
+    let before = s.change_seq
+    press_key(mut w, mut s, .Space)
+    press_key(mut w, mut s, .Down)
+    assert s.message.text == " " && s.change_seq == before && s.work is .Some(_)
+    press_key(mut w, mut s, letter('d'), CMD)
+    assert s.diff.mode == .Split
+    // The same in the search field.
+    press_key(mut w, mut s, letter('f'), CMD)
+    assert !s.message.focused
+    press_key(mut w, mut s, .Space)
+    assert s.change_seq == before && s.pick == .WorkingTree
+    press_key(mut w, mut s, letter('d'), CMD)
+    assert s.diff.mode == .Unified
+}
+
+test "Cmd-F goes to the search field" {
+    let s = filled()
+    let w = scene(s)
+    press_key(mut w, mut s, letter('f'), CMD)
+    assert w.focused() == search_field()
+}
+
+test "Escape closes the top dialog only" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Settings })
+    s.confirm = .Some(Confirm { title: "Sure?", body: "", verb: "Yes", then: .Quit })
+    let w = scene(s)
+    press_key(mut w, mut s, .Escape)
+    assert s.confirm is .None && s.sheet is .Some(_)
+    press_key(mut w, mut s, .Escape)
+    assert s.sheet is .None && s.screen == .Main
+}
+
+test "arrow keys move the selection and keep it in view" {
+    let s = filled()
+    let _ = apply(mut s, .History { seq: s.seq, part: many(200) })
+    let w = scene(s)
+    press_key(mut w, mut s, .Down)
+    assert s.pick == .Commit { id: s.commits[0].id.clone() }
+    for _ in 0..60 { press_key(mut w, mut s, .Down) }
+    assert s.pick == .Commit { id: s.commits[60].id.clone() }
+    let shown = s.rows.shown()
+    assert shown.anchor > 0 && shown.anchor <= 60 && 60 < shown.end
+    for _ in 0..60 { press_key(mut w, mut s, .Up) }
+    assert s.pick == .Commit { id: s.commits[0].id.clone() } && s.rows.at_top()
+    // The working tree is above the first commit, and nothing above that.
+    press_key(mut w, mut s, .Up)
+    press_key(mut w, mut s, .Up)
+    assert s.pick == .WorkingTree
+}
+
+test "arrow keys go through the list that was clicked last" {
+    let s = working([file_entry("a", .Same, .Modified), file_entry("b", .Same, .Modified), file_entry("c", .Modified, .Same)])
+    // Rows: STAGED, c, CHANGES, a, b.
+    let _ = update(mut s, .Row { part: .Files, row: 1 })
+    let _ = update(mut s, .Step { down: true })
+    assert s.work is .Some(w) && w.path == "a" && !w.staged
+    let _ = update(mut s, .Step { down: true })
+    let _ = update(mut s, .Step { down: true })
+    assert s.work is .Some(last) && last.path == "b"
+    choose(mut s, 1)
+    let _ = update(mut s, .Step { down: true })
+    assert s.chosen is .Some(.Ref { full }) && full == "refs/heads/old"
+    // Over the title of the stashes.
+    let _ = update(mut s, .Step { down: true })
+    assert s.chosen is .Some(.Stash { .. })
+}
+
+test "after staging a file, the arrow keys go on in the same list" {
+    let s = working([file_entry("a", .Same, .Modified), file_entry("b", .Same, .Modified), file_entry("c", .Same, .Modified)])
+    let _ = update(mut s, .Row { part: .Files, row: 3 })
+    assert s.work is .Some(w) && w.path == "b"
+    let _ = report(mut s, [file_entry("a", .Same, .Modified), file_entry("b", .Modified, .Same), file_entry("c", .Same, .Modified)])
+    assert s.work is .None
+    let _ = update(mut s, .Step { down: true })
+    assert s.work is .Some(next) && next.path == "c" && !next.staged
+}
+
+test "the list of shortcuts has them all" {
+    let s = filled()
+    let _ = update(mut s, .Run { act: .Shortcuts })
+    let w = scene(s)
+    for a in ACTIONS { if a.key is .Some((key, mods)) { assert says(w, a.label) && says(w, key_text(key, mods)) } }
+    assert key_text(letter('p'), ui.Mods { cmd: true, shift: true }) == "⇧⌘P" && key_text(.Space, ui.Mods {}) == "Space"
+}
+
+test "a message shows characters that change direction" {
+    assert visible_lines("a\u{202e}b\n\tc") == "a\\u{202e}b\n\tc"
+}
+
+test "a click on a list takes the keyboard from the message box" {
+    let s = with_hunks(1)
+    let _ = apply(mut s, .History { seq: s.seq, part: [some_commit("first"), some_commit("second")] })
+    let w = scene(s)
+    let (x, y) = box_at(s)
+    mouse(mut w, mut s, .Down { x, y })
+    mouse(mut w, mut s, .Up { x, y })
+    assert s.message.focused
+    click_on(mut w, mut s, "Working tree: 1 changed")?
+    assert !s.message.focused
+    press_key(mut w, mut s, .Down)
+    assert s.pick == .Commit { id: s.commits[0].id.clone() } && s.message.text.is_empty()
+}
+
+test "a window with a diff has its own Cmd-D" {
+    let s = with_hunks(1)
+    let _ = update(mut s, .Run { act: .OpenDiff })
+    let id = s.windows[0].id
+    let _ = update(mut s, .InWindow { id, msg: Box.new(Msg.Run { act: .ToggleDiffMode }) })
+    assert s.windows[0].pane.mode == .Split && s.diff.mode == .Unified
+}

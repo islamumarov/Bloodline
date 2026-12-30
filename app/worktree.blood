@@ -42,6 +42,19 @@ fn list_work(mut s: State) {
         }
     }
     if s.pick == .WorkingTree { s.file_rows.count = s.work_rows.len(); s.fit() }
+    note_place(mut s)
+}
+
+/// Remembers where the open file is, for when it leaves the list.
+priv fn note_place(mut s: State) {
+    let .Some(w) = s.work else { return }
+    let n: u64 = 0
+    for row in 0..s.work_rows.len() {
+        if s.work_at(row) is .Some((e, staged)) && staged == w.staged {
+            if e.path == w.path { s.work_place = n; return }
+            n += 1
+        }
+    }
 }
 
 /// The working file in a row, and which half of it.
@@ -86,6 +99,8 @@ fn open_work(mut s: State, row: u64) -> Vec<Do> {
     if s.diff.failed is .Some(_) { s.failure = .None; s.fit() }
     drop_diff(mut s)
     s.work = .Some(WorkPick { path: e.path.clone(), staged })
+    s.lost_work = .None
+    note_place(mut s)
     compare_again(mut s)
 }
 

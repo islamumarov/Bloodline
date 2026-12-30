@@ -1,0 +1,92 @@
+/// Moving through the lists with the arrow keys.
+namespace bloodline
+
+/// Picks the next row of the list that was clicked last, or the one before, and brings it into view.
+fn step(mut s: State, down: bool) -> Vec<Do> {
+    if s.screen != .Main { return [] }
+    let part = s.active
+    let to = match part { .Sidebar => next_side(s, down), .History => next_commit(s, down), .Files => next_file(s, down) }
+    let .Some(row) = to else {
+        // The working tree has the row above the first commit.
+        return if part == .History && !down && s.commit_row() == .Some(0) { pick_worktree(mut s) } else { [] }
+    }
+    let work = click_row(mut s, part, row)
+    // A title just above comes into view as well.
+    let above = if row > 0 && is_title(s, part, row - 1) { row - 1 } else { row }
+    match part {
+        .Sidebar => { s.side_rows.reveal(above); s.side_rows.reveal(row) }
+        .History => s.rows.reveal(row)
+        .Files => { s.file_rows.reveal(above); s.file_rows.reveal(row) }
+    }
+    work
+}
+
+priv fn is_title(s: State, part: Part, row: u64) -> bool {
+    match part {
+        .Sidebar => s.side[row] is .Title { .. }
+        .History => false
+        .Files => s.pick == .WorkingTree && s.work_rows[row] is .Title { .. }
+    }
+}
+
+/// The nearest row after `from`, or before it, that can be picked. Without `from`, the first of all.
+priv fn nearest(from: Option<u64>, count: u64, down: bool, fits: (u64) -> bool) -> Option<u64> {
+    let .Some(at) = from else {
+        for row in 0..count { if fits(row) { return .Some(row) } }
+        return .None
+    }
+    if down { for row in at + 1..count { if fits(row) { return .Some(row) } } } else {
+        for back in 0..at { if fits(at - 1 - back) { return .Some(at - 1 - back) } }
+    }
+    .None
+}
+
+/// The row of the picked commit, if it is in the list.
+priv fn State.commit_row(s: State) -> Option<u64> {
+    let .Commit { id } = s.pick else { return .None }
+    for row in 0..s.rows.count { if s.commit_at(row) is .Some(at) && s.commits[at].id == id { return .Some(row) } }
+    .None
+}
+
+priv fn next_commit(s: State, down: bool) -> Option<u64> {
+    // Nothing is above the working tree.
+    if s.pick == .WorkingTree && !down { return .None }
+    nearest(s.commit_row(), s.rows.count, down, { _ => true })
+}
+
+/// Branches, tags and stashes. Titles and folders would only fold.
+priv fn next_side(s: State, down: bool) -> Option<u64> {
+    let at: Option<u64> = .None
+    if s.chosen is .Some(to) {
+        for row in 0..s.side.len() {
+            let same = match s.side[row] {
+                .Ref { at, .. } => to is .Ref { full } && s.refs[at].full == full
+                .Stash { at } => to is .Stash { commit } && s.stashes[at].commit == commit
+                _ => false
+            }
+            if same { at = .Some(row); break }
+        }
+    }
+    nearest(at, s.side.len(), down, { row => s.side[row] is .Ref { .. } || s.side[row] is .Stash { .. } })
+}
+
+priv fn next_file(s: State, down: bool) -> Option<u64> {
+    if s.pick != .WorkingTree { return nearest(s.file, s.files.len(), down, { _ => true }) }
+    if s.work is .None && s.lost_work is .Some(w) { return beside_lost(s, w.staged, down) }
+    let at: Option<u64> = .None
+    if s.work is .Some(w) {
+        for row in 0..s.work_rows.len() { if s.work_at(row) is .Some((e, staged)) && staged == w.staged && e.path == w.path { at = .Some(row); break } }
+    }
+    nearest(at, s.work_rows.len(), down, { row => s.work_rows[row] is .File { .. } })
+}
+
+/// The open file was staged or unstaged. Its neighbours are the ones in the list it was in, or
+/// Space, an arrow and Space again would take back what the first one did.
+priv fn beside_lost(s: State, staged: bool, down: bool) -> Option<u64> {
+    let rows: Vec<u64> = []
+    for row in 0..s.work_rows.len() { if s.work_rows[row] is .File { staged: in_staged, .. } && in_staged == staged { rows.push(row) } }
+    if rows.len() == 0 { return .None }
+    // The one after it has moved up into its place.
+    let at = if down { s.work_place } else { s.work_place.saturating_sub(1) }
+    .Some(rows[std.num.min(at, rows.len() - 1)])
+}

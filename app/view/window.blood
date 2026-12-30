@@ -3,6 +3,7 @@ namespace bloodline
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let k = Look.new(mut v)
     let ground = v.style(ui.Style { bg: .Some(k.theme.bg) })
+    shortcuts(s, mut v)
     v.stack("layers", ui.Box.fill()) { mut v =>
         v.col("window", ui.Box { h: .Fill, style: ground }) { mut v =>
             draw_header(s, k, mut v)
@@ -16,6 +17,19 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         draw_confirm(s, k, mut v)
     }
 }
+
+/// A field that has the keyboard takes the keys it can use first.
+priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
+    if s.confirm is .Some(_) || s.form is .Some(_) || s.sheet is .Some(_) { return }
+    for a in ACTIONS { if a.key is .Some((key, mods)) && why_not(s, a.act).is_empty() { v.key(key, mods, .Run { act: a.act }) } }
+    if s.screen == .Main && s.menu is .None {
+        v.key(.Up, ui.Mods {}, .Step { down: false })
+        v.key(.Down, ui.Mods {}, .Step { down: true })
+    }
+}
+
+/// Where the search field is, for giving it the keyboard.
+pub fn search_field() -> ui.Id { ui.key("layers").child("window").child("header").child("search") }
 
 priv const HEADER: [Act; 5] = [.Fetch, .Pull, .Push, .NewBranch, .StashSave]
 

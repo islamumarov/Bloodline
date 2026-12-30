@@ -111,11 +111,17 @@ pub struct State {
     files_ready: bool = false
     files_failed: bool = false
     file_rows: RowList = RowList {}
+    /// The list the arrow keys move through: the one that was clicked last.
+    active: Part = .History
 
     /// The branch and the changed files, once they have been read.
     status: Option<bloodline.core.Status> = .None
     work: Option<WorkPick> = .None
     work_rows: Vec<WorkRow> = []
+    /// The place of the open file in its list, and the file itself once it has left the list. The
+    /// arrow keys go on from there.
+    work_place: u64 = 0
+    lost_work: Option<WorkPick> = .None
     staged_count: u64 = 0
     conflicts: u64 = 0
     unfinished: Option<bloodline.repo.UnfinishedKind> = .None
@@ -203,6 +209,8 @@ pub enum Msg {
     Resized { w: f32, h: f32, focused: bool = true }
     /// A click on a row of a list.
     Row { part: Part, row: u64 }
+    /// An arrow key: the next row of the list that was clicked last, or the one before.
+    Step { down: bool }
     /// A click on a row of the diff. Side by side, `right` is the half it was in. With `extend` the
     /// selection grows to here.
     Line { row: u64, right: bool, extend: bool }

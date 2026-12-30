@@ -161,9 +161,9 @@ fn declare(s: State, mut sh: ui.app.Shell<Win, Msg>) {
 
 fn draw_in(win: Win, s: State, mut v: ui.View<Msg>) { match win { .Main => draw(s, mut v), .Diff { id } => draw_diff_window(s, id, mut v) } }
 
-/// A form that has just opened gets the keyboard.
+/// A form that has just opened gets the keyboard, or else the search field.
 fn give_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.wants_focus { s.wants_focus = false; cmds.focus(if s.sheet is .Some(_) { sheet_field() } else { form_field() }) }
+    if s.wants_focus { s.wants_focus = false; cmds.focus(if s.sheet is .Some(_) { sheet_field() } else if s.form is .Some(_) { form_field() } else { search_field() }) }
 }
 
 priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }

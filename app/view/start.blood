@@ -3,6 +3,7 @@ namespace bloodline
 
 priv const START_WIDTH: f32 = 560.0
 priv const RECENT_ROW: f32 = 46.0
+priv const SHORTCUT_ROW: f32 = 22.0
 
 pub fn draw_start(s: State, k: Look, mut v: ui.View<Msg>) {
     let big = v.style(ui.Style { color: .Some(k.theme.text), font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD) })
@@ -64,7 +65,23 @@ pub fn draw_sheet(s: State, k: Look, mut v: ui.View<Msg>) {
                     k.button(mut v, "send", "Save", .Main, true, .SheetSend)
                 }
             }
-            .Shortcuts => {}
+            .Shortcuts => {
+                v.text_box("title", "Shortcuts", .Fill, .Hug, title)
+                let all: Vec<(str, str)> = []
+                for a in ACTIONS { if a.key is .Some((key, mods)) { all.push((a.label.clone(), key_text(key, mods))) } }
+                all.push(("Move through a list", "↑ ↓"))
+                all.push(("Close a dialog", "Esc"))
+                v.scroll("list", ui.Box { h: .Fixed { pt: std.num.min(all.len().to_f32() * SHORTCUT_ROW, std.num.max(s.size.h - 180.0, SHORTCUT_ROW)) } }) { mut v =>
+                    for i in 0..all.len() {
+                        let (label, keys) = all[i]
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: SHORTCUT_ROW }, align: .Center }) { mut v =>
+                            k.one_line(mut v, "label", label, .Fill, k.plain)
+                            v.text("keys", keys, k.quiet)
+                        }
+                    }
+                }
+                v.row("buttons", ui.Box { h: .Hug, justify: .End }) { mut v => k.button(mut v, "close", "Close", .Plain, true, .Cancel) }
+            }
         }
     }
 }

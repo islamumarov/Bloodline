@@ -86,13 +86,18 @@ priv fn beginning(text: str) -> str {
 
 /// Text with characters written out that would hide or reorder parts of it, as in `a\u{202e}b`.
 /// Git allows them in names, so one file or branch could pass for another.
-pub fn visible(text: str) -> str {
+pub fn visible(text: str) -> str { write_out(text, false) }
+
+/// The same for a text with many lines, which keeps them and its tabs.
+pub fn visible_lines(text: str) -> str { write_out(text, true) }
+
+priv fn write_out(text: str, many: bool) -> str {
     let clean = true
     for c in std.text.chars(text) { if is_hidden(c) { clean = false; break } }
     if clean { return text.clone() }
     let out = ""
     for c in std.text.chars(text) {
-        if !is_hidden(c) { out.push_char(c) } else if c == 0x0a { out.push(r"\n") } else if c == 0x09 { out.push(r"\t") } else {
+        if !is_hidden(c) || (many && (c == 0x0a || c == 0x09 || c == 0x0d)) { out.push_char(c) } else if c == 0x0a { out.push(r"\n") } else if c == 0x09 { out.push(r"\t") } else {
             out.push(r"\u{")
             std.text.push_hex_u64(mut out, c.to_u64(), 0)
             out.push("}")

@@ -8,6 +8,7 @@ pub fn draw_diff_window(s: State, id: u64, mut v: ui.View<Msg>) {
     let k = Look.new(mut v)
     let win = Win.Diff { id }
     let p = w.pane
+    for a in ACTIONS { if (a.act == .Copy || a.act == .ToggleDiffMode) && a.key is .Some((key, mods)) { v.key(key, mods, win.send(.Run { act: a.act })) } }
     let name = match w.source {
         .Commit { change, .. } => file_text(change)
         .Work { path, staged } => if s.entry_of(path, staged) is .Some(e) { entry_text(e, staged) } else { path.clone() }

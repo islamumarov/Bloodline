@@ -229,6 +229,7 @@ fn in_window(mut s: State, id: u64, move m: Msg) -> Vec<Do> {
         .Line { row, right, extend } => s.windows[at].pane.select(row, right, extend)
         .Mode { mode } => s.windows[at].pane.switch_to(mode)
         .LoadAnyway => return read_window(mut s, at, true)
+        .Run { act: .ToggleDiffMode } => { let split = s.windows[at].pane.mode == .Split; s.windows[at].pane.switch_to(if split { .Unified } else { .Split }) }
         .Run { act: .Copy } => { let text = s.windows[at].pane.copied(); copy(mut s, text) }
         .Resized { w, h, focused } => {
             s.windows[at].pane.resize(w - 2.0 * CARD_PAD, h - 2.0 * CARD_PAD - TITLE_HEIGHT)

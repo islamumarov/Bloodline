@@ -189,7 +189,6 @@ priv fn draw_lines(p: DiffPane, d: Painted, win: Win, does: str, k: Look, mut v:
     let marked = if p.selection is .Some(sel) { chosen(d.diff, d.unified, sel) } else { Chosen {} }
     let at = p.rows.shown()
     let left = p.left.to_u64()
-    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, win.send(.Run { act: .Copy }))
     v.list("lines", ui.Box { h: .Fill, style: c.grounds[0] }, at) { mut v =>
         for row in at.first..at.end {
             if p.mode == .Unified {

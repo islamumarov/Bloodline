@@ -15,36 +15,39 @@ pub enum Menu { Commit, Branch, File, Stash }
 
 pub struct Action { act: Act, label: str, menu: Option<Menu> = .None, button: bool = false, key: Option<(ui.KeyIn, ui.Mods)> = .None }
 
+priv const CMD_ONLY: ui.Mods = ui.Mods { cmd: true }
+priv const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
+
 /// In the order the menus show them.
 pub const ACTIONS: [Action; 28] = [
-    Action { act: .OpenRepo, label: "Open repository" },
-    Action { act: .Refresh, label: "Refresh" },
-    Action { act: .Search, label: "Search" },
-    Action { act: .WorkingTree, label: "Working tree", button: true },
-    Action { act: .ToggleDiffMode, label: "Unified or split diff", button: true },
+    Action { act: .OpenRepo, label: "Open repository", key: .Some((.Char { ch: 'o' }, CMD_ONLY)) },
+    Action { act: .Refresh, label: "Refresh", key: .Some((.Char { ch: 'r' }, CMD_ONLY)) },
+    Action { act: .Search, label: "Search", key: .Some((.Char { ch: 'f' }, CMD_ONLY)) },
+    Action { act: .WorkingTree, label: "Working tree", button: true, key: .Some((.Char { ch: '1' }, CMD_ONLY)) },
+    Action { act: .ToggleDiffMode, label: "Unified or split diff", button: true, key: .Some((.Char { ch: 'd' }, CMD_ONLY)) },
     Action { act: .Switch, label: "Switch", menu: .Some(.Branch), button: true },
     Action { act: .Merge, label: "Merge", menu: .Some(.Branch), button: true },
     Action { act: .DeleteBranch, label: "Delete", menu: .Some(.Branch), button: true },
-    Action { act: .NewBranch, label: "New branch", menu: .Some(.Commit), button: true },
-    Action { act: .Copy, label: "Copy", menu: .Some(.Commit) },
-    Action { act: .StageToggle, label: "Stage or unstage", menu: .Some(.File), button: true },
+    Action { act: .NewBranch, label: "New branch", menu: .Some(.Commit), button: true, key: .Some((.Char { ch: 'b' }, CMD_ONLY)) },
+    Action { act: .Copy, label: "Copy", menu: .Some(.Commit), key: .Some((.Char { ch: 'c' }, CMD_ONLY)) },
+    Action { act: .StageToggle, label: "Stage or unstage", menu: .Some(.File), button: true, key: .Some((.Space, ui.Mods {})) },
     Action { act: .MarkResolved, label: "Mark resolved", menu: .Some(.File), button: true },
-    Action { act: .EditFile, label: "Edit", menu: .Some(.File), button: true },
-    Action { act: .OpenDiff, label: "Open diff in new window", menu: .Some(.File) },
+    Action { act: .EditFile, label: "Edit", menu: .Some(.File), button: true, key: .Some((.Char { ch: 'e' }, CMD_ONLY)) },
+    Action { act: .OpenDiff, label: "Open diff in new window", menu: .Some(.File), key: .Some((.Char { ch: 'd' }, CMD_SHIFT)) },
     Action { act: .Discard, label: "Discard changes", menu: .Some(.File), button: true },
-    Action { act: .Commit, label: "Commit", button: true },
-    Action { act: .StashSave, label: "Stash", button: true },
+    Action { act: .Commit, label: "Commit", button: true, key: .Some((.Enter, CMD_ONLY)) },
+    Action { act: .StashSave, label: "Stash", button: true, key: .Some((.Char { ch: 's' }, CMD_SHIFT)) },
     Action { act: .StashApply, label: "Apply", menu: .Some(.Stash), button: true },
     Action { act: .StashPop, label: "Pop", menu: .Some(.Stash), button: true },
     Action { act: .StashDrop, label: "Drop", menu: .Some(.Stash), button: true },
     Action { act: .Continue, label: "Continue", button: true },
     Action { act: .Abort, label: "Abort", button: true },
-    Action { act: .Fetch, label: "Fetch", button: true },
-    Action { act: .Pull, label: "Pull", button: true },
-    Action { act: .Push, label: "Push", button: true },
+    Action { act: .Fetch, label: "Fetch", button: true, key: .Some((.Char { ch: 'f' }, CMD_SHIFT)) },
+    Action { act: .Pull, label: "Pull", button: true, key: .Some((.Char { ch: 'l' }, CMD_SHIFT)) },
+    Action { act: .Push, label: "Push", button: true, key: .Some((.Char { ch: 'p' }, CMD_SHIFT)) },
     Action { act: .Cancel, label: "Cancel", button: true },
-    Action { act: .Settings, label: "Settings" },
-    Action { act: .Shortcuts, label: "Shortcuts" },
+    Action { act: .Settings, label: "Settings", key: .Some((.Char { ch: ',' }, CMD_ONLY)) },
+    Action { act: .Shortcuts, label: "Shortcuts", key: .Some((.Char { ch: '/' }, CMD_ONLY)) },
 ]
 
 /// What is picked in the sidebar. Its row can change with every refresh, so it goes by name.
@@ -97,14 +100,13 @@ fn why_not(s: State, act: Act) -> str {
     }
     if s.place is .None || s.screen == .Start { return "No repository is open." }
     match act {
-        .Refresh | .WorkingTree | .ToggleDiffMode => ""
+        .Refresh | .Search | .WorkingTree | .ToggleDiffMode => ""
         .Copy => if (s.menu is .Some(m) && m.menu == .Commit) || s.diff.selection is .Some(_) { "" } else { "Nothing is selected." }
         .StageToggle | .Discard | .EditFile | .MarkResolved => why_not_file(s, act)
         .OpenDiff => if s.picked_file() is .Some(_) { "" } else { "Pick a file first." }
         .Commit => why_no_commit(s) ?? ""
         .NewBranch | .Switch | .Merge | .DeleteBranch | .StashSave | .StashApply | .StashPop | .StashDrop | .Continue | .Abort => if s.is_busy() { "Git is still at work." } else { why_not_branch(s, act) }
         .Fetch | .Pull | .Push | .Cancel => why_not_network(s, act)
-        .Search => "Bloodline can't do this yet."
         .OpenRepo | .Settings | .Shortcuts => ""
     }
 }
@@ -175,6 +177,22 @@ pub fn label_of(act: Act) -> str {
     ""
 }
 
+/// A shortcut the way macOS writes it.
+pub fn key_text(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let out = ""
+    if mods.ctrl { out.push("⌃") }
+    if mods.opt { out.push("⌥") }
+    if mods.shift { out.push("⇧") }
+    if mods.cmd { out.push("⌘") }
+    match key {
+        .Space => out.push("Space")
+        .Enter => out.push("↩")
+        .Char { ch } => { let one = ""; one.push_char(std.text.Char(ch)); out.push(std.text.upper(one)) }
+        _ => {}
+    }
+    out
+}
+
 /// In a menu there is room to say what exactly it does.
 pub fn menu_label(s: State, act: Act) -> str {
     match act {
@@ -205,7 +223,7 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
     let on_commit = std.mem.replace(mut s.menu, .None) is .Some(m) && m.menu == .Commit
     match act {
         .Refresh => { let work = ask_status(mut s); work.append_move(ask_refs(mut s)); work }
-        .WorkingTree => pick_worktree(mut s)
+        .WorkingTree => { s.active = .Files; pick_worktree(mut s) }
         .ToggleDiffMode => { s.diff.switch_to(if s.diff.mode == .Split { .Unified } else { .Split }); [] }
         .Copy => {
             if on_commit { if s.pick is .Commit { id } { s.clip = .Some(id.clone()) } } else { let text = s.diff.copied(); copy(mut s, text) }
@@ -242,7 +260,8 @@ fn perform(mut s: State, act: Act) -> Vec<Do> {
         .OpenRepo => { s.kept.picking = true; [.PickFolder] }
         .Settings => { s.sheet = .Some(.Settings { editor: s.kept.settings.editor.clone(), git: s.kept.settings.git.clone(), reason: "" }); s.wants_focus = true; [] }
         .Shortcuts => { s.sheet = .Some(.Shortcuts); [] }
-        .Search => []
+        // `main` gives the keyboard to the field.
+        .Search => { s.wants_focus = true; [] }
     }
 }
 

@@ -73,6 +73,6 @@ pub fn draw_message(s: State, k: Look, mut v: ui.View<Msg>) {
         let who = if c.author.is_empty() { "" } else { "${c.author} <${c.email}>" }
         v.text_box("who", "${short(c.id)}  ${visible(who)}  ${ago(s.now, c.time)}", .Fill, .Hug, k.quiet)
         let text = if c.message.len() > MAX_MESSAGE { "${std.sys.decode_utf8_lossy(std.bytes.of_str(c.message)[0..MAX_MESSAGE].to_vec())}…" } else { c.message.clone() }
-        v.text_box("text", text, .Fill, .Hug, k.plain)
+        v.text_box("text", visible_lines(text), .Fill, .Hug, k.plain)
     }
 }
