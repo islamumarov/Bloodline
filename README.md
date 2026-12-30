@@ -8,7 +8,7 @@
 
 ![Platform: macOS 15+](https://img.shields.io/badge/macOS_15+-Apple_Silicon-18181b?style=flat-square)
 ![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-dc2626?style=flat-square)
-![Status: early, read-only](https://img.shields.io/badge/status-early,_read--only-fbbf24?style=flat-square)
+![Status: early](https://img.shields.io/badge/status-early-fbbf24?style=flat-square)
 
 <img src="assets/history.png" width="900" alt="The main window: branches on the left, the commit graph on the right, and the picked commit's files and message below">
 
@@ -17,7 +17,7 @@
 Bloodline starts from the everyday parts of a Git client. The goal is what comes after them: our own diff view, with AI features.
 
 > [!NOTE]
-> Bloodline is at an early stage. Today it shows a repository and never changes it. Staging and committing are still to come.
+> Bloodline is at an early stage. Browsing works. The working tree screen, which stages, discards and commits, is being finished now, so try it on a repository you can afford to lose.
 
 ## What works today
 
@@ -32,6 +32,18 @@ Bloodline starts from the everyday parts of a Git client. The goal is what comes
 <div align="center">
 <img src="assets/search.png" width="900" alt="Searching for the word map leaves 4 of 23 commits">
 </div>
+
+## Being finished now: the working tree
+
+The first row above the history, "Working tree: 3 changed", opens it.
+
+- **Two lists.** Staged files and other changes, each file with its own diff. A file changed in both is in both.
+- **Staging.** Stage or unstage a file, a whole list or a single hunk.
+- **Discarding.** Puts a file back to its staged version, or to the last commit. It asks first, and untracked files are never deleted.
+- **Commit box.** Several lines, with selection and undo. The message stays while you look at other commits, and clears only once the commit is made.
+- **Amend.** Fills in the last message. It is off, with the reason shown, when the commit is already on the upstream branch.
+- **Open in your editor.** Edit opens the file on screen in the Mac's default text editor.
+- **Clear failures.** When Git or a hook refuses, you see the command and what it said, with a button to copy it.
 
 ## Built to stay smooth
 
@@ -62,7 +74,7 @@ Without a path, it opens the repository you are in.
 
 - [x] Commit graph, search, branches, tags and stashes
 - [x] Diff view
-- [ ] Working tree: status, staging by file and hunk, committing
+- [ ] Working tree: status, staging by file and hunk, committing (in progress)
 - [ ] Branches, merging, stashing, fetch, pull and push
 - [ ] A proper `Bloodline.app` with settings and shortcuts
 - [ ] Custom diffs with AI
