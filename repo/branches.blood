@@ -82,8 +82,11 @@ priv fn save_stash(g: Git, place: Place, message: str, untracked: bool) needs { 
     if read_id(g, place, "refs/stash")? == before { fail .Blocked { reason: if untracked { "There is nothing to stash." } else { "There is nothing to stash but new files." } } }
 }
 
-priv fn apply_stash(g: Git, place: Place, s: bloodline.core.Stash, drop: bool) needs { std.sys.Process } fails { Fault } {
+priv fn apply_stash(g: Git, place: Place, s: bloodline.core.Stash, drop: bool) needs { std.sys.Process, std.sys.Fs } fails { Fault } {
     if drop { check_stash(g, place, s)? }
+    if first_in_the_way(g, place, coming_back(g, place, s)?)? is .Some(path) {
+        fail .Blocked { reason: "$path is in the way. Git ignores it here, and this stash would replace it. Move it somewhere else, then try again." }
+    }
     let _ = g.run(place.root, if drop { ["stash", "pop", s.name.clone()] } else { ["stash", "apply", s.commit.clone()] })?
 }
 

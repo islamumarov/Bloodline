@@ -92,3 +92,65 @@ test "dropping a stash that has moved gives Stale" { provide { std.sys.Host } {
         assert Repo.stashes(t.place())?.len() == 1 && Repo.stashes(t.place())?[0].message == "On main: 3"
     }
 } }
+
+test "a stash never replaces an ignored file with one that it adds" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    let _ = t.commit("a", "1\n", "one")?
+    t.write("secret", "stashed\n")?
+    let _ = t.git(["add", "secret"])?
+    let _ = t.git(["stash", "push", "-q"])?
+    t.write(".git/info/exclude", "secret\n")?
+    t.write("secret", "mine\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let s = Repo.stashes(t.place())?[0].clone()
+        for drop in [false, true] {
+            let got = try Repo.stash_apply(t.place(), s, drop)
+            assert t.read("secret")? == "mine\n"
+            assert got is .Err(.Blocked { reason }) && reason.contains("secret") && reason.contains("stash")
+            assert Repo.stashes(t.place())?.len() == 1 && changed(mut t)? == ""
+        }
+        // Out of the way, it stops nothing.
+        std.sys.Fs.rename("${t.root}/secret", "${t.base}/secret.mine")?
+        Repo.stash_apply(t.place(), s, true)?
+        assert t.read("secret")? == "stashed\n" && Repo.stashes(t.place())?.len() == 0
+    }
+} }
+
+/// A stash with `text` in the file `path`. After that `settings` was taken out of Git, which isn't
+/// committed yet, and goes on being used.
+priv fn stash_with_settings_out(mut t: TestRepo, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = t.commit("a", "1\n", "one")?
+    let _ = t.commit("settings", "old\n", "two")?
+    t.write(path, text)?
+    let _ = t.git(["stash", "push", "-q"])?
+    let _ = t.git(["rm", "-q", "--cached", "settings"])?
+    t.write(".git/info/exclude", "settings\n")?
+    t.write("settings", "mine\n")?
+}
+
+test "a stash never replaces a file that was taken out of Git since" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    stash_with_settings_out(mut t, "settings", "stashed\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        let s = Repo.stashes(t.place())?[0].clone()
+        for committed in [false, true] {
+            if committed { let _ = t.git(["commit", "-q", "-m", "three"])? }
+            let got = try Repo.stash_apply(t.place(), s, true)
+            assert t.read("settings")? == "mine\n"
+            assert got is .Err(.Blocked { reason }) && reason.contains("settings")
+            assert Repo.stashes(t.place())?.len() == 1 && changed(mut t)? == if committed { "" } else { "D  settings" }
+        }
+    }
+} }
+
+test "an ignored file that a stash doesn't touch is no reason to refuse it" { provide { std.sys.Host } {
+    let t = TestRepo.new()?
+    defer t.close()
+    stash_with_settings_out(mut t, "a", "stashed\n")?
+    provide { Repo.Live("git", t.live_env()) } {
+        Repo.stash_apply(t.place(), Repo.stashes(t.place())?[0].clone(), true)?
+        assert t.read("settings")? == "mine\n" && t.read("a")? == "stashed\n" && Repo.stashes(t.place())?.len() == 0
+    }
+} }

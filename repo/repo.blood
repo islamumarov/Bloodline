@@ -67,6 +67,7 @@ pub shareable service Repo {
     fn stash_save(place: Place, message: str, untracked: bool) fails { Fault }
     /// Brings a stash back. With `drop` it is deleted afterwards, unless there was a conflict. That and
     /// `stash_drop` fail with `Stale` when its number belongs to another stash by now.
+    /// Bringing one back fails with `Blocked` rather than replace a file that Git ignores.
     fn stash_apply(place: Place, s: bloodline.core.Stash, drop: bool) fails { Fault }
     fn stash_drop(place: Place, s: bloodline.core.Stash) fails { Fault }
     /// The names of the other repositories this one knows.

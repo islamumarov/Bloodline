@@ -97,22 +97,44 @@ priv fn way_to_join(g: Git, place: Place, branch: str, how: PullHow) -> Way need
 priv fn arriving(g: Git, place: Place, from: str, way: Way) -> Vec<str> needs { std.sys.Process } fails { Fault } {
     let to = from.clone()
     if way == .Merge {
-        // Git makes the merge without touching any file. It gives the result also after a conflict.
-        let made = match try g.run(place.root, ["merge-tree", "--write-tree", "--no-messages", "HEAD", from.clone()]) {
-            .Ok(out) => std.sys.decode_utf8_lossy(out)
-            .Err(.Git { code: 1, output, .. }) => output
-            // It can't be merged at all. Git will say why when it is told to.
-            .Err(.Git { .. }) => return []
-            .Err(e) => fail e
-        }
-        to = made.lines()[0].clone()
+        let .Some(tree) = merged(g, place, ["HEAD", from.clone()])? else { return [] }
+        to = tree
     }
-    let paths = names_in(g.run(place.root, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", to])?)
+    let paths = new_in(g, place, "HEAD", to)?
     if way == .Rebase {
         // It goes through each commit of one's own, and one of them may have a file the last one hasn't.
         paths.append_move(names_in(g.run(place.root, ["log", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=AMT", "$from..HEAD"])?))
     }
     paths
+}
+
+/// The same for a stash that is brought back. Its new files don't count: Git replaces nothing with those.
+priv fn coming_back(g: Git, place: Place, s: bloodline.core.Stash) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    // Git goes by the index here, not by the last commit. Before 2.45 it can only try a merge with
+    // commits, so the index gets one. It belongs to no branch, and Git tidies it up some day.
+    let tree = one_line(g.run(place.root, ["write-tree"])?)
+    let now = one_line(g.run(place.root, ["-c", "user.name=Bloodline", "-c", "user.email=bloodline@localhost", "commit-tree", "-m", "index", tree])?)
+    let .Some(to) = merged(g, place, ["--merge-base=${s.base}", now.clone(), s.commit.clone()])? else { return [] }
+    new_in(g, place, now, to)?
+}
+
+/// What a merge comes to, or none if Git can't merge these at all. It will say why when it is told to.
+priv fn merged(g: Git, place: Place, what: [str]) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    let args: Vec<str> = ["merge-tree", "--write-tree", "--no-messages"]
+    for a in what { args.push(a.clone()) }
+    // Git makes the merge without touching any file. It gives the result also after a conflict.
+    let made = match try g.run(place.root, args) {
+        .Ok(out) => std.sys.decode_utf8_lossy(out)
+        .Err(.Git { code: 1, output, .. }) => output
+        .Err(.Git { .. }) => return .None
+        .Err(e) => fail e
+    }
+    .Some(made.lines()[0].clone())
+}
+
+/// The files that are in `to` but not in `from`.
+priv fn new_in(g: Git, place: Place, from: str, to: str) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    names_in(g.run(place.root, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", from.clone(), to.clone()])?)
 }
 
 priv fn names_in(move bytes: Vec<u8>) -> Vec<str> {
